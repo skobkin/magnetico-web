@@ -1,0 +1,241 @@
+package metadata
+
+import (
+	"errors"
+	"io"
+	"net"
+	"os"
+	"sync/atomic"
+	"syscall"
+
+	"github.com/skobkin/magnetico-web/internal/netpolicy"
+	"github.com/skobkin/magnetico-web/metadata/btconn"
+)
+
+// FailureKind classifies a failed metadata retrieval attempt from one peer.
+// The categories are aggregate diagnostics; they never carry a peer address,
+// an info hash or text received from the peer.
+type FailureKind uint8
+
+const (
+	// FailureNone means the attempt did not fail.
+	FailureNone FailureKind = iota
+	// FailureConnection: no TCP connection was established (refused,
+	// unreachable, reset, a connect timeout, or refused by the egress policy).
+	FailureConnection
+	// FailureHandshake: the connection was established, but the BitTorrent
+	// handshake (MSE/RC4 and the BitTorrent header) or the BEP 10 extension
+	// handshake failed, for example because the peer closed the connection or
+	// does not offer ut_metadata.
+	FailureHandshake
+	// FailureTimeout: the connection was established, but the leech deadline
+	// expired before the metadata was complete.
+	FailureTimeout
+	// FailureProtocol: the handshake succeeded, but the metadata transfer
+	// failed: the peer rejected the request, sent malformed or out-of-range
+	// pieces, or the assembled metadata failed verification.
+	FailureProtocol
+	// FailureCancelled: the sink was terminated while the attempt ran. It is
+	// shutdown, not a peer failure.
+	FailureCancelled
+)
+
+// String returns the stable lower-case name used in logs.
+func (k FailureKind) String() string {
+	switch k {
+	case FailureNone:
+		return "none"
+	case FailureConnection:
+		return "connection"
+	case FailureHandshake:
+		return "handshake"
+	case FailureTimeout:
+		return "timeout"
+	case FailureProtocol:
+		return "protocol"
+	case FailureCancelled:
+		return "cancelled"
+	}
+	return "unknown"
+}
+
+// Stage is the step of an attempt at which it failed.
+type Stage uint8
+
+const (
+	StageUnknown Stage = iota
+	// StageConnect is the TCP connection.
+	StageConnect
+	// StageHandshake is the MSE/RC4 and BitTorrent handshake.
+	StageHandshake
+	// StageExtHandshake is the BEP 10 extension handshake.
+	StageExtHandshake
+	// StageTransfer is requesting and receiving the metadata pieces.
+	StageTransfer
+	// StageVerify is the SHA-1 check and parsing of the assembled metadata.
+	StageVerify
+)
+
+// String returns the stable lower-case name used in logs.
+func (s Stage) String() string {
+	switch s {
+	case StageConnect:
+		return "connect"
+	case StageHandshake:
+		return "bt_handshake"
+	case StageExtHandshake:
+		return "ext_handshake"
+	case StageTransfer:
+		return "transfer"
+	case StageVerify:
+		return "verify"
+	}
+	return "unknown"
+}
+
+// AttemptError is the error a leech reports through OnError. Error() is the
+// historical message; Stage and Cause are controlled values for diagnostics.
+type AttemptError struct {
+	Stage Stage
+	// Cause is a fixed token set at the call site when the stage alone is not
+	// specific enough (for example "peer_rejected"); empty otherwise.
+	Cause string
+	Err   error
+}
+
+func (e *AttemptError) Error() string { return e.Err.Error() }
+func (e *AttemptError) Unwrap() error { return e.Err }
+
+// AttemptFailure is the classified outcome of one failed attempt.
+type AttemptFailure struct {
+	Kind  FailureKind
+	Stage Stage
+	// Cause is a token from a fixed vocabulary (see errCause); never text
+	// received from the peer.
+	Cause string
+}
+
+// ClassifyAttempt classifies an error reported by a leech. cancelled reports
+// whether the sink was terminating, which wins over every other cause.
+func ClassifyAttempt(cancelled bool, err error) AttemptFailure {
+	var ae *AttemptError
+	f := AttemptFailure{Kind: FailureProtocol, Stage: StageUnknown}
+	if errors.As(err, &ae) {
+		f.Stage = ae.Stage
+		f.Cause = ae.Cause
+	}
+	if f.Cause == "" {
+		f.Cause = errCause(err)
+	}
+	switch {
+	case cancelled:
+		f.Kind = FailureCancelled
+	case f.Stage == StageConnect:
+		f.Kind = FailureConnection
+	case f.Cause == "deadline":
+		f.Kind = FailureTimeout
+	case f.Stage == StageHandshake || f.Stage == StageExtHandshake:
+		f.Kind = FailureHandshake
+	}
+	return f
+}
+
+// errCause maps an error chain to a fixed vocabulary.
+func errCause(err error) string {
+	var ne net.Error
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, netpolicy.ErrRefused):
+		return "denied"
+	case errors.Is(err, os.ErrDeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "deadline"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return "unreachable"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return "reset"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case errors.Is(err, net.ErrClosed):
+		return "closed"
+	}
+	return "other"
+}
+
+// dialStage tells the TCP connection apart from the handshake that follows it.
+func dialStage(err error) Stage {
+	var he *btconn.HandshakeError
+	if errors.As(err, &he) {
+		return StageHandshake
+	}
+	return StageConnect
+}
+
+// RetrievalStats is a snapshot of the sink's retrieval outcome counters.
+// Hash-level outcomes count each info hash once; attempt failures count each
+// peer that was tried and failed.
+type RetrievalStats struct {
+	// Succeeded: hashes whose metadata was retrieved and verified.
+	Succeeded uint64
+	// Exhausted: hashes for which every candidate peer failed.
+	Exhausted uint64
+	// Cancelled: hashes abandoned because the sink was terminated.
+	Cancelled uint64
+
+	// Attempt failures by category (FailureKind).
+	Connection uint64
+	Handshake  uint64
+	Timeout    uint64
+	Protocol   uint64
+}
+
+type retrievalCounters struct {
+	succeeded, exhausted, cancelled          atomic.Uint64
+	connection, handshake, timeout, protocol atomic.Uint64
+}
+
+func (c *retrievalCounters) attempt(k FailureKind) {
+	switch k {
+	case FailureConnection:
+		c.connection.Add(1)
+	case FailureHandshake:
+		c.handshake.Add(1)
+	case FailureTimeout:
+		c.timeout.Add(1)
+	case FailureProtocol:
+		c.protocol.Add(1)
+	}
+}
+
+func (c *retrievalCounters) snapshot() RetrievalStats {
+	return RetrievalStats{
+		Succeeded: c.succeeded.Load(), Exhausted: c.exhausted.Load(), Cancelled: c.cancelled.Load(),
+		Connection: c.connection.Load(), Handshake: c.handshake.Load(),
+		Timeout: c.timeout.Load(), Protocol: c.protocol.Load(),
+	}
+}
+
+// RetrievalOutcome is the kind of a RetrievalEvent.
+type RetrievalOutcome uint8
+
+const (
+	// OutcomeAttemptFailed: one peer was tried and failed (Failure is set).
+	OutcomeAttemptFailed RetrievalOutcome = iota + 1
+	// OutcomeSucceeded: the metadata of a hash was retrieved.
+	OutcomeSucceeded
+	// OutcomeExhausted: every candidate peer of a hash failed.
+	OutcomeExhausted
+)
+
+// RetrievalEvent is reported to SinkOptions.Observe. It carries counts and
+// controlled tokens only: no info hash, peer address or peer-supplied text.
+type RetrievalEvent struct {
+	Outcome RetrievalOutcome
+	Failure AttemptFailure // OutcomeAttemptFailed only
+	// Attempts is the number of peers tried for the hash so far.
+	Attempts int
+	// Size is the metadata size in bytes (OutcomeSucceeded only).
+	Size int
+}

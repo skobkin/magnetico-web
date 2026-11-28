@@ -125,12 +125,14 @@ func (c *Client) Exists(ctx context.Context, hashes [][20]byte) (ExistsResult, e
 	body, _ := json.Marshal(map[string][]string{"info_hashes": hx})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("/torrents/exists"), bytes.NewReader(body))
 	if err != nil {
-		return ExistsResult{}, err
+		return ExistsResult{}, errors.New("exists: cannot build the request")
 	}
 	c.decorate(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return ExistsResult{}, errors.New("exists request failed")
+		// The transport error names the URL and may carry peer text: report a
+		// fixed cause only.
+		return ExistsResult{}, fmt.Errorf("exists: request failed (%s)", transportCause(ctx, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -209,6 +211,9 @@ type SubmitResult struct {
 	ContentType string
 	BodySample  string // ≤ 200 sanitised printable bytes
 	Records     int
+	// Cause names a transport failure (no HTTP status) from a fixed
+	// vocabulary: "timeout", "cancelled", "connection error" or "request".
+	Cause string
 }
 
 // Submit posts the payloads (each a record v1 JSON document) as one request.
@@ -230,13 +235,14 @@ func (c *Client) Submit(ctx context.Context, payloads [][]byte) SubmitResult {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("/torrents"), &buf)
 	if err != nil {
-		res.Kind = SubmitRetryable
+		res.Kind, res.Cause = SubmitRetryable, "request"
 		return res
 	}
 	c.decorate(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		res.Kind = SubmitRetryable // timeout, reset, DNS, TLS: nothing is known
+		res.Cause = transportCause(ctx, err)
 		return res
 	}
 	defer resp.Body.Close()
@@ -266,6 +272,18 @@ func (c *Client) Submit(ctx context.Context, payloads [][]byte) SubmitResult {
 		res.Kind = SubmitAmbiguous
 		return res
 	}
+}
+
+// transportCause names a failed request's cause from a fixed vocabulary.
+func transportCause(ctx context.Context, err error) string {
+	var ne net.Error
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "timeout"
+	case errors.Is(ctx.Err(), context.Canceled):
+		return "cancelled"
+	}
+	return "connection error"
 }
 
 // recordSpecific reports the three codes that blame one record.

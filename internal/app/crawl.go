@@ -111,10 +111,17 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		}()
 	}
 
+	level, err := crawler.ParseLevel(opFlags.LogLevel)
+	if err != nil {
+		log.Printf("%v", err)
+		return 1
+	}
+	logger := crawler.NewLogger(level, log.Printf)
+
 	queue, err := crawlqueue.Open(crawlqueue.Options{
 		Dir:      opFlags.QueueDir,
 		MaxBytes: opFlags.QueueMaxBytes,
-		Logf:     log.Printf,
+		Logf:     logger.Warnf,
 	})
 	if err != nil {
 		log.Printf("could not open the local queue in %s: %v", opFlags.QueueDir, err)
@@ -153,16 +160,18 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		MaxPeersPerHash: int(opFlags.LeechMaxN),
 		MaxActive:       int(opFlags.LeechMaxActive),
 		Policy:          policy,
+		Observe:         crawler.RetrievalObserver(logger),
 	})
 	pipeline := crawler.New(crawler.Config{
 		Queue: queue, Client: client, Sink: sink, Limits: codec.DefaultLimits(),
-		Logf: log.Printf, OnInvalid: dropInvalidRecord,
+		Log: logger, OnInvalid: dropInvalidRecord,
 	})
 	pipeline.Start()
-	log.Printf("crawler started: delivering to %s, local queue %s (limit %d bytes), %d active leeches at most",
-		redactDatabaseURL(opFlags.IngestURL), opFlags.QueueDir, opFlags.QueueMaxBytes, opFlags.LeechMaxActive)
+	log.Printf("crawler started: delivering to %s, local queue %s (limit %d bytes), %d active leeches at most, log level %s, summary every %s",
+		redactDatabaseURL(opFlags.IngestURL), opFlags.QueueDir, opFlags.QueueMaxBytes, opFlags.LeechMaxActive,
+		opFlags.LogLevel, opFlags.SummaryInterval)
 
-	summary := time.NewTicker(crawler.SummaryInterval)
+	summary := time.NewTicker(opFlags.SummaryInterval)
 	defer summary.Stop()
 
 	exitCode := 0
@@ -178,7 +187,7 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 			stopped = true
 
 		case <-summary.C:
-			log.Print(pipeline.Summary() + " | " + policy.Summary())
+			logger.Infof("%s", pipeline.Summary()+" | "+policy.Summary())
 
 		case result, ok := <-trawlingManager.Output():
 			if !ok {

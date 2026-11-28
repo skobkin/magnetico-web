@@ -28,7 +28,7 @@ type Enqueuer struct {
 	Counters *Counters
 	// OnInvalid is called for records rejected at the conversion boundary.
 	OnInvalid func(err error)
-	Logf      func(format string, args ...any)
+	Log       *Logger
 	// OnAppended is called after a row was committed (wakes the sender).
 	OnAppended func()
 
@@ -94,17 +94,17 @@ func (e *Enqueuer) dropped(ctx context.Context, err error) {
 	switch {
 	case errors.Is(err, crawlqueue.ErrQueueFull):
 		e.Counters.DroppedQueueFull.Add(1)
-		if e.Logf != nil && time.Since(e.lastFull) >= time.Minute {
+		if time.Since(e.lastFull) >= time.Minute {
 			e.lastFull = time.Now()
-			e.Logf("enqueue: the local queue is full; new metadata is dropped until the sender frees space (counted in crawl_dropped_queue_full)")
+			e.Log.Warnf("enqueue: the local queue is full; new metadata is dropped until the sender frees space (counted in crawl_dropped_queue_full)")
 		}
 	case errors.Is(err, crawlqueue.ErrClosed), ctx.Err() != nil:
 		e.Counters.DroppedShutdown.Add(1)
 	default:
 		e.Counters.EnqueueErrors.Add(1)
-		if e.Logf != nil && time.Since(e.lastFull) >= time.Minute {
+		if time.Since(e.lastFull) >= time.Minute {
 			e.lastFull = time.Now()
-			e.Logf("enqueue: writing to the local queue failed: %v", err)
+			e.Log.Errorf("enqueue: writing to the local queue failed: %v", err)
 		}
 	}
 }

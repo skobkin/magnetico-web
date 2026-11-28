@@ -29,6 +29,14 @@ func Dial(
 	return DialContext(context.Background(), nil, addr, deadline, ourExtensions, ih, ourID)
 }
 
+// HandshakeError wraps an error that occurred after the TCP connection was
+// established (encryption or BitTorrent handshake), so callers can tell a
+// failed connection from a failed handshake. Its message is the wrapped one.
+type HandshakeError struct{ Err error }
+
+func (e *HandshakeError) Error() string { return e.Err.Error() }
+func (e *HandshakeError) Unwrap() error { return e.Err }
+
 // DialControl is the signature of net.Dialer.ControlContext. It runs with the
 // final resolved address before the connection is attempted; an error aborts
 // the dial. A Policy's ControlContext method is one.
@@ -68,6 +76,11 @@ func DialContext(
 			conn.Close()
 		}
 	}(conn)
+	defer func() {
+		if err != nil {
+			err = &HandshakeError{Err: err}
+		}
+	}()
 
 	// Try to use MPTCP - https://www.mptcp.dev/
 	dialer.SetMultipathTCP(true)

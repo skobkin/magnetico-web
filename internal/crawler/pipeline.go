@@ -18,8 +18,6 @@ const (
 	SenderGrace = 30 * time.Second
 	// QueueCloseGrace bounds the final wait for the SQLite writer.
 	QueueCloseGrace = 10 * time.Second
-	// SummaryInterval is the period of the counter summary log line.
-	SummaryInterval = 5 * time.Minute
 )
 
 // ErrShutdownIncomplete is returned by Stop when the queue writer could not
@@ -64,7 +62,7 @@ type Config struct {
 	Client    *Client
 	Sink      *metadata.Sink
 	Limits    codec.Limits
-	Logf      func(format string, args ...any)
+	Log       *Logger
 	OnInvalid func(err error)
 
 	// Overrides for tests.
@@ -103,10 +101,10 @@ func New(cfg Config) *Pipeline {
 		cfg.EnqueueGrace = EnqueueGrace
 	}
 	p := &Pipeline{cfg: cfg, enqDone: make(chan struct{}), sendDone: make(chan struct{})}
-	p.pre = NewPrechecker(cfg.Client, cfg.Sink, queueGate{cfg.Queue}, &p.Counters, cfg.Logf)
-	p.sender = NewSender(cfg.Queue, cfg.Client, &p.Counters, cfg.Logf)
+	p.pre = NewPrechecker(cfg.Client, cfg.Sink, queueGate{cfg.Queue}, &p.Counters, cfg.Log)
+	p.sender = NewSender(cfg.Queue, cfg.Client, &p.Counters, cfg.Log)
 	p.enq = &Enqueuer{
-		Queue: cfg.Queue, Limits: cfg.Limits, Counters: &p.Counters, OnInvalid: cfg.OnInvalid, Logf: cfg.Logf,
+		Queue: cfg.Queue, Limits: cfg.Limits, Counters: &p.Counters, OnInvalid: cfg.OnInvalid, Log: cfg.Log,
 		OnAppended: p.sender.Wake,
 	}
 	return p
@@ -172,15 +170,18 @@ func (p *Pipeline) Stop() error {
 }
 
 // Summary renders the counters and queue state for the periodic log line.
+// Every counter is cumulative since the start of the process.
 func (p *Pipeline) Summary() string {
-	c, s := &p.Counters, p.cfg.Queue.Stats()
+	c, s, r := &p.Counters, p.cfg.Queue.Stats(), p.cfg.Sink.Outcomes()
 	return fmt.Sprintf(
 		"crawl summary: precheck requests=%d existing=%d unknown=%d errors=%d dropped=%d | leech started=%d joined=%d busy=%d gate=%d active=%d | "+
+			"retrieval succeeded=%d exhausted=%d cancelled=%d failed_connection=%d failed_handshake=%d failed_timeout=%d failed_protocol=%d | "+
 			"enqueue appended=%d duplicate=%d invalid=%d too_large=%d crawl_dropped_queue_full=%d crawl_dropped_shutdown=%d errors=%d | "+
 			"send batches=%d acked=%d quarantined=%d retryable=%d ambiguous=%d unauthorized=%d crawl_send_unrecognised_rejections=%d guard_trips=%d bisections=%d | "+
 			"queue records=%d bytes=%d quarantine records=%d bytes=%d max_bytes=%d",
 		c.PrecheckRequests.Load(), c.PrecheckExisting.Load(), c.PrecheckUnknown.Load(), c.PrecheckErrors.Load(), c.PrecheckDropped.Load(),
 		c.LeechStarted.Load(), c.LeechJoined.Load(), c.LeechBusy.Load(), c.LeechGate.Load(), p.cfg.Sink.Active(),
+		r.Succeeded, r.Exhausted, r.Cancelled, r.Connection, r.Handshake, r.Timeout, r.Protocol,
 		c.EnqueueAppended.Load(), c.EnqueueDuplicate.Load(), c.EnqueueInvalid.Load(), c.EnqueueTooLarge.Load(),
 		c.DroppedQueueFull.Load(), c.DroppedShutdown.Load(), c.EnqueueErrors.Load(),
 		c.SendBatches.Load(), c.SendAcked.Load(), c.SendQuarantined.Load(), c.SendRetryable.Load(), c.SendAmbiguous.Load(),

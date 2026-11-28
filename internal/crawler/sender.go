@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -49,7 +50,7 @@ type Sender struct {
 	Queue    SendQueue
 	Client   Submitter
 	Counters *Counters
-	Logf     func(format string, args ...any)
+	Log      *Logger
 
 	// Linger overrides SendLinger (tests).
 	Linger time.Duration
@@ -64,11 +65,15 @@ type Sender struct {
 	mu          sync.Mutex
 	lastDiag    map[string]time.Time
 	consecutive int // consecutive recognised-record quarantines without a 202
+
+	// health tracks delivery outages (ingest unreachable, rejecting the
+	// credentials or the requests) for the outage and recovery lines.
+	health health
 }
 
 // NewSender fills the defaults.
-func NewSender(q SendQueue, c Submitter, counters *Counters, logf func(string, ...any)) *Sender {
-	return &Sender{Queue: q, Client: c, Counters: counters, Logf: logf, wake: make(chan struct{}, 1),
+func NewSender(q SendQueue, c Submitter, counters *Counters, log *Logger) *Sender {
+	return &Sender{Queue: q, Client: c, Counters: counters, Log: log, wake: make(chan struct{}, 1),
 		lastDiag: map[string]time.Time{}}
 }
 
@@ -101,19 +106,58 @@ func (s *Sender) jitter(max time.Duration) time.Duration {
 	return time.Duration(rand.Int64N(int64(max) + 1))
 }
 
-// throttledLog emits at most one line per key per minute.
-func (s *Sender) throttledLog(key, format string, args ...any) {
+// throttledLog emits at most one line per key per minute and reports whether
+// it did.
+func (s *Sender) throttledLog(lv Level, key, format string, args ...any) bool {
 	s.mu.Lock()
 	now := time.Now()
 	if t, ok := s.lastDiag[key]; ok && now.Sub(t) < diagInterval {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.lastDiag[key] = now
 	s.mu.Unlock()
-	if s.Logf != nil {
-		s.Logf(format, args...)
+	s.Log.logf(lv, format, args...)
+	return true
+}
+
+// deliveryFailed records a failed delivery attempt and logs it: the first
+// failure of an outage at once (it bypasses the per-key throttle, which it
+// arms), later ones through the throttle. During shutdown nothing is recorded.
+func (s *Sender) deliveryFailed(ctx context.Context, key, format string, args ...any) {
+	if ctx.Err() != nil {
+		return
 	}
+	if start, _, _ := s.health.failed(time.Now()); start {
+		s.mu.Lock()
+		s.lastDiag[key] = time.Now()
+		s.mu.Unlock()
+		s.Log.Warnf(format, args...)
+		return
+	}
+	if s.throttledLog(LevelWarn, key, format, args...) {
+		s.health.reportedNow()
+	}
+}
+
+// deliverySucceeded ends an outage after ingest accepted a request and the
+// records were acknowledged locally.
+func (s *Sender) deliverySucceeded() {
+	if ok, attempts, d := s.health.succeeded(time.Now()); ok {
+		s.Log.Infof("send: delivery to ingest recovered after %d failed attempts over %s", attempts, d.Round(time.Second))
+	}
+}
+
+// retryableDetail describes a retryable outcome without peer-controlled text.
+func retryableDetail(res SubmitResult) string {
+	if res.Status == 0 {
+		cause := res.Cause
+		if cause == "" {
+			cause = "no response"
+		}
+		return "ingest unreachable (" + cause + ")"
+	}
+	return fmt.Sprintf("ingest unavailable (status %d)", res.Status)
 }
 
 type outcome int
@@ -162,7 +206,7 @@ func (s *Sender) Run(ctx context.Context, grace time.Duration) {
 		plan, err := s.Queue.PlanBatch(reqCtx, SendMaxRecords, SendMaxBytes)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.throttledLog("peek", "send: cannot read the local queue: %v", err)
+				s.throttledLog(LevelError, "peek", "send: cannot read the local queue: %v", err)
 				if !s.sleep(ctx, time.Second) {
 					return
 				}
@@ -196,7 +240,7 @@ func (s *Sender) Run(ctx context.Context, grace time.Duration) {
 		items, err := s.Queue.Fetch(reqCtx, plan)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.throttledLog("peek", "send: cannot read the local queue: %v", err)
+				s.throttledLog(LevelError, "peek", "send: cannot read the local queue: %v", err)
 				if !s.sleep(ctx, time.Second) {
 					return
 				}
@@ -314,30 +358,29 @@ func (s *Sender) deliver(ctx context.Context, items []crawlqueue.Item) outcome {
 	switch res.Kind {
 	case SubmitAccepted:
 		if err := s.Queue.Ack(ctx, ids(items)); err != nil {
-			s.throttledLog("ack", "send: acknowledging %d delivered records failed (they will be resent, which is idempotent): %v", len(items), err)
+			s.throttledLog(LevelError, "ack", "send: acknowledging %d delivered records failed (they will be resent, which is idempotent): %v", len(items), err)
 			return outcomeStop
 		}
 		s.mu.Lock()
 		s.consecutive = 0
 		s.mu.Unlock()
 		s.Counters.SendAcked.Add(uint64(len(items)))
+		s.deliverySucceeded()
 		return outcomeProgress
 
 	case SubmitUnauthorized:
 		s.Counters.SendUnauthorized.Add(1)
-		s.throttledLog("auth", "send: ingest answered HTTP %d: check the ingest token on both sides; records stay queued", res.Status)
+		s.deliveryFailed(ctx, "auth", "send: ingest answered HTTP %d: check the ingest token on both sides; records stay queued", res.Status)
 		return outcomeAuth
 
 	case SubmitRetryable:
 		s.Counters.SendRetryable.Add(1)
-		if ctx.Err() == nil {
-			s.throttledLog("retryable", "send: ingest unavailable (status %d); records stay queued, retrying with backoff", res.Status)
-		}
+		s.deliveryFailed(ctx, "retryable", "send: %s; records stay queued, retrying with backoff", retryableDetail(res))
 		return outcomeBackoff
 
 	case SubmitAmbiguous:
 		s.Counters.SendAmbiguous.Add(1)
-		s.throttledLog("ambiguous", "send: unexpected HTTP status %d; not acknowledged, records stay queued", res.Status)
+		s.deliveryFailed(ctx, "ambiguous", "send: unexpected HTTP status %d; not acknowledged, records stay queued", res.Status)
 		return outcomeBackoff
 
 	case SubmitRecordRejected:
@@ -347,7 +390,7 @@ func (s *Sender) deliver(ctx context.Context, items []crawlqueue.Item) outcome {
 		if len(items) > 1 {
 			return s.bisect(ctx, items)
 		}
-		return s.unrecognised(res)
+		return s.unrecognised(ctx, res)
 	}
 }
 
@@ -372,28 +415,28 @@ func (s *Sender) quarantineSingle(ctx context.Context, it crawlqueue.Item, res S
 	s.mu.Unlock()
 	if tripped {
 		s.Counters.SendGuardTrips.Add(1)
-		s.throttledLog("guard", "send: %d consecutive records were rejected as invalid without a single acceptance; "+
+		s.deliveryFailed(ctx, "guard", "send: %d consecutive records were rejected as invalid without a single acceptance; "+
 			"quarantining is suspended and the records are kept: the server is likely wrong (version or limit mismatch) — check the ingest deployment", GuardLimit)
 		return outcomePause60
 	}
 	if err := s.Queue.Quarantine(ctx, []int64{it.ID}, res.Code, res.Status); err != nil {
-		s.throttledLog("quarantine", "send: moving a rejected record to quarantine failed: %v", err)
+		s.throttledLog(LevelError, "quarantine", "send: moving a rejected record to quarantine failed: %v", err)
 		return outcomeStop
 	}
 	s.mu.Lock()
 	s.consecutive++
 	s.mu.Unlock()
 	s.Counters.SendQuarantined.Add(1)
-	s.throttledLog("quarantined", "send: ingest rejected a record as %s (HTTP %d); it was moved to the local quarantine", res.Code, res.Status)
+	s.throttledLog(LevelWarn, "quarantined", "send: ingest rejected a record as %s (HTTP %d); it was moved to the local quarantine", res.Code, res.Status)
 	return outcomeProgress
 }
 
 // unrecognised handles a single-record 400/413 that is not a recognised
 // record-specific error: the record is kept and an actionable diagnostic is
 // emitted (at most once a minute).
-func (s *Sender) unrecognised(res SubmitResult) outcome {
+func (s *Sender) unrecognised(ctx context.Context, res SubmitResult) outcome {
 	s.Counters.SendUnrecognised.Add(1)
-	s.throttledLog("unrecognised", "send: a rejection that does not identify the record was received "+
+	s.deliveryFailed(ctx, "unrecognised", "send: a rejection that does not identify the record was received "+
 		"(HTTP %d, content-type %q, ingest envelope parsed: %t, code %q, records in request: %d, body: %q); "+
 		"the record is kept. The server or a proxy in front of it rejected a request the crawler believes is valid: "+
 		"check the ingest version, client_max_body_size-style proxy limits and the TLS terminator",

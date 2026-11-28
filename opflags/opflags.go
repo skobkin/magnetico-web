@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/skobkin/magnetico-web/internal/netpolicy"
 )
@@ -194,6 +195,11 @@ type CrawlOptions struct {
 
 	PyroscopeURL string `long:"pyroscope" description:"URL of the Pyroscope server." default:"" yaml:"pyroscopeURL"`
 
+	// LogLevel filters the crawler's log lines; SummaryInterval is the period
+	// of the "crawl summary" line (Go duration syntax).
+	LogLevel        string        `long:"log-level" description:"Log level: debug, info, warn or error." default:"info" yaml:"logLevel"`
+	SummaryInterval time.Duration `long:"summary-interval" description:"Period of the crawl summary log line (Go duration, 10s-24h)." default:"5m" yaml:"summaryInterval"`
+
 	IndexerAddrs        []string `long:"indexer-addr" description:"Address(es) to be used by indexing DHT nodes." default:"0.0.0.0:0" yaml:"indexerAddrs"`
 	IndexerMaxNeighbors uint     `long:"indexer-max-neighbors" description:"Maximum number of neighbors of an indexer." default:"5000" yaml:"indexerMaxNeighbors"`
 
@@ -255,7 +261,27 @@ func (o *CrawlOptions) checkDelivery() error {
 	if o.LeechMaxActive == 0 || o.LeechMaxActive > 4096 {
 		return errors.New("leech-max-active must be between 1 and 4096")
 	}
+	return o.checkLogging()
+}
 
+// Bounds of the summary interval: shorter floods the log, longer hides an
+// outage for a day.
+const (
+	MinSummaryInterval = 10 * time.Second
+	MaxSummaryInterval = 24 * time.Hour
+)
+
+// checkLogging validates the log level and the summary interval.
+func (o *CrawlOptions) checkLogging() error {
+	switch o.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return errors.New("log-level must be one of: debug, info, warn, error (--log-level / MAGNETICO_CRAWL_LOG_LEVEL)")
+	}
+	if o.SummaryInterval < MinSummaryInterval || o.SummaryInterval > MaxSummaryInterval {
+		return fmt.Errorf("summary-interval must be between %s and %s (--summary-interval / MAGNETICO_CRAWL_SUMMARY_INTERVAL)",
+			MinSummaryInterval, MaxSummaryInterval)
+	}
 	return nil
 }
 

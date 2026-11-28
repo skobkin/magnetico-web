@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -29,6 +30,8 @@ func defaults() CrawlOptions {
 			"dht.tgragnato.it:6969", "dht.tgragnato.it:6881", "dht.tgragnato.it:25401",
 		},
 		FilterNodesCIDRs: []string{""},
+		LogLevel:         "info",
+		SummaryInterval:  5 * time.Minute,
 	}
 }
 

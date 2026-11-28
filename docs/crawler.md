@@ -173,6 +173,8 @@ Settings (environment, which is the recommended way in containers; every setting
 | `MAGNETICO_CRAWL_INDEXER_ADDR` | UDP bind address(es), see §5 | `0.0.0.0:0` |
 | `MAGNETICO_CRAWL_DENY_CIDRS` | extra ranges never contacted, see §5 ("Outbound address filter") | empty |
 | `MAGNETICO_CRAWL_ALLOW_NON_GLOBAL_ADDRS` | also contact non-globally-reachable addresses (lab use only), see §5 | `false` |
+| `MAGNETICO_CRAWL_LOG_LEVEL` | `debug`, `info`, `warn` or `error`, see §7 ("Logging") | `info` |
+| `MAGNETICO_CRAWL_SUMMARY_INTERVAL` | period of the `crawl summary` line, Go duration syntax (`1m`, `90s`, `1h`), 10 s to 24 h | `5m` |
 
 **The queue volume.** Mount a persistent volume at the queue directory (`/data` below). It must be a **local filesystem that honours `fsync`** (ext4 or xfs; not NFS or SMB). The directory is created `0700`, holds `queue.db` (+ WAL) and a `LOCK` file, and must be writable by the container's user. Provision disk beyond the byte limit: the limit counts payload bytes only, not WAL or index overhead. The crawler's memory use is small (about 30 MiB RSS measured); it needs no `GOMEMLIMIT`.
 
@@ -210,7 +212,7 @@ Keep `crawler.env` out of version control (it contains only `MAGNETICO_CRAWL_ING
 global option `--config-file-path`, which must precede the subcommand (`magnetico --config-file-path config.yaml
 crawl …`). Crawl keys: `ingestURL`, `queueDir`, `queueMaxBytes`, `leechMaxActive`, `pyroscopeURL`, `indexerAddrs`,
 `indexerMaxNeighbors`, `leechDeadline`, `leechMaxN`, `maxRPS`, `bootstrappingNodes`, `filterNodesCIDRs`, `denyCIDRs`,
-`allowNonGlobalAddrs`. The token is
+`allowNonGlobalAddrs`, `logLevel`, `summaryInterval`. The token is
 never read from the file or a flag, and the former `databaseURL` key was removed. The other crawler flags are unchanged
 from upstream.
 
@@ -251,9 +253,32 @@ How to read the three lists:
 
 **Start:** `docker compose -f docker-compose.crawler.yml up -d`. There is no health endpoint on the crawler either; use the logs.
 
-- At start the crawler logs `crawler started: delivering to https://ingest.example.org, local queue /data (limit … bytes), 32 active leeches at most` (credentials and query strings are never included).
-- Every 5 minutes it logs `crawl summary: …`. After the first hour look for `leech started` and `joined` growing, `enqueue appended` growing, `send acked` growing, **`send … unauthorized=0`**, and `queue records=` staying small (it grows while delivery is blocked and drains afterwards). `quarantine records=` should stay 0 (§9).
+- At start the crawler logs `crawler started: delivering to https://ingest.example.org, local queue /data (limit … bytes), 32 active leeches at most, log level info, summary every 5m0s` (credentials and query strings are never included).
+- Every `MAGNETICO_CRAWL_SUMMARY_INTERVAL` (5 minutes by default) it logs `crawl summary: …`. After the first hour look for `leech started` and `joined` growing, `enqueue appended` growing, `send acked` growing, **`send … unauthorized=0`**, and `queue records=` staying small (it grows while delivery is blocked and drains afterwards). `quarantine records=` should stay 0 (§9).
 - On the main server, ingest logs `ingest summary: …` (also every 5 minutes: `submit requests/accepted/rejected`, `auth_failures`, `consumer stored`) and the queue state. `SELECT count(*) FROM magneticod.torrents;` rises; `SELECT count(*) FROM magnetico_ingest.queue;` stays near 0 while the consumer keeps up.
+
+**Logging.** `MAGNETICO_CRAWL_LOG_LEVEL` selects what is written:
+
+- `error`: local failures only (the queue cannot be read, written or acknowledged).
+- `warn`: also problems with ingest and the network: delivery and existence-lookup outages, rejected or quarantined records, a full local queue.
+- `info` (default): also the periodic `crawl summary` line and the recovery lines below. This is the production setting.
+- `debug`: also one line per retrieval event (below), for diagnosing a low download rate. Not meant to stay on.
+
+An outage of ingest is logged when it starts, then at most once a minute while it lasts, and once more when it ends. The end is logged only after the operation actually succeeded again, never on a guess:
+
+- `precheck: the ingest existence lookup failed (exists: HTTP 503); continuing without it (fail-open, …)` → `precheck: the ingest existence lookup recovered after 7 failed attempts over 2m10s; …`. While the lookup is paused between retries, discoveries are admitted fail-open without asking ingest; that is not a recovery.
+- `send: ingest unreachable (connection error); records stay queued, …` (or `ingest unavailable (status 503)`, `ingest answered HTTP 401`, …) → `send: delivery to ingest recovered after 12 failed attempts over 3m0s`, written after ingest accepted a request and the records were removed from the local queue.
+
+A service that keeps failing and recovering within a minute is reported once per minute, not once per flap.
+
+**Metadata retrieval counters.** The `retrieval` part of the summary counts what happened to the metadata downloads (`leech started` counts how many began). All counters are totals since the crawler started.
+
+- Per info hash: `succeeded` (metadata downloaded and verified), `exhausted` (every candidate peer failed), `cancelled` (stopped by shutdown).
+- Per peer that was tried and failed: `failed_connection` (no TCP connection: refused, unreachable, connect timeout, refused by the egress filter), `failed_handshake` (connected, but the encrypted BitTorrent handshake or the extension handshake failed: the peer closed the connection, does not offer metadata exchange or answered nonsense), `failed_timeout` (connected, but `--leech-deadline` expired before the metadata was complete) and `failed_protocol` (handshake done, but the peer refused the metadata, sent invalid pieces, or the result failed verification).
+
+On the live DHT most attempts fail: many announced peers are behind NAT, gone, or do not offer metadata. Read the counters as proportions. If `active` stays at `MAGNETICO_CRAWL_LEECH_MAX_ACTIVE`, `busy` grows and `failed_timeout` dominates, slow peers hold the slots for the whole deadline; a shorter `MAGNETICO_CRAWL_LEECH_DEADLINE` frees them sooner. Almost nothing but `failed_connection`, with `succeeded` near zero, can point to outbound TCP being filtered by the provider or a firewall.
+
+At `debug` the crawler adds lines such as `debug: leech: attempt 1 failed: category=timeout stage=transfer cause=deadline`, `debug: leech: metadata retrieved (23456 bytes) after 3 attempts` and `debug: leech: every candidate peer failed after 4 attempts`. They contain fixed words and counts only: no info hash, peer address, torrent name or text received from a peer. At most one line per distinct event is written every 10 seconds, and the next one says how many were suppressed (`(41 similar lines suppressed)`).
 
 **Shutdown.** Stop with `docker compose stop` (SIGTERM; give it `stop_grace_period: 60s`). The crawler stops the DHT, cancels leeches, commits what is buffered (5 s), lets the sender finish its request (30 s) and closes the queue (10 s wait). Queued records are never discarded on shutdown. Exit status 3 means the SQLite writer was stuck in the operating system: the process exits and SQLite recovers the queue at the next start.
 
@@ -279,7 +304,7 @@ Log lines are quoted as the crawler prints them; the crawler's log lines never i
 | Crawler exits at start: `MAGNETICO_CRAWL_INGEST_TOKEN is required and must be at least 32 bytes long` | Token missing in the container's environment, too short, or not passed (`env_file` path). Check with `docker compose config` (careful: it prints values; do not paste its output anywhere). |
 | Crawler exits at start: `unknown environment variable MAGNETICO_CRAWL_…` | A misspelt or invented `MAGNETICO_CRAWL_*` name (the message lists the known ones). `MAGNETICO_CRAWL_DATABASE` is refused too, with a pointer to `UPGRADE.md`. |
 | `send: ingest answered HTTP 401: check the ingest token on both sides; records stay queued` (and `unauthorized=` rising) | The crawler's token is not a valid registered credential: whitespace or a quote character in the env file, a token that was rotated away, or a disabled or unknown crawler (`magnetico ingest crawler list`). Ingest counts them as `auth_failures`. Retried with a long backoff; nothing is lost. |
-| `send: ingest unavailable (status 0)` | Status 0 is a transport failure: DNS, connection refused/timeout, TLS handshake or certificate error. Run the §7 `curl` from the crawler machine (`curl -v` shows the certificate and the failing step). Check the system clock (certificate validity), the certificate chain (Traefik must serve the full chain), `HTTPS_PROXY` in the container, a custom CA (`SSL_CERT_FILE`). Records stay queued and are retried with a backoff of 1 s growing to 60 s. |
+| `send: ingest unreachable (connection error)` or `(timeout)` | A transport failure: DNS, connection refused/timeout, TLS handshake or certificate error. Run the §7 `curl` from the crawler machine (`curl -v` shows the certificate and the failing step). Check the system clock (certificate validity), the certificate chain (Traefik must serve the full chain), `HTTPS_PROXY` in the container, a custom CA (`SSL_CERT_FILE`). Records stay queued and are retried with a backoff of 1 s growing to 60 s. |
 | `send: ingest unavailable (status 502/503/504)` | Traefik cannot reach ingest (container down, wrong port or network label) or ingest answered `503` (`queue_full`: the PostgreSQL queue passed `MAGNETICO_INGEST_QUEUE_MAX_BYTES`, so check that the consumer is running and PostgreSQL is healthy; `storage_unavailable`; `busy`). |
 | `send: unexpected HTTP status 301/302/307/308 …` | A redirect: wrong scheme or host in the URL, or Traefik redirecting. The crawler does not follow redirects. Use the exact final `https://` URL. |
 | `send: a rejection that does not identify the record was received (HTTP 413 …)` or `HTTP 400 …` with a non-ingest body | A proxy or the server rejected a request the crawler considers valid: a body limit below 17 MiB in Traefik or in front of it, or a version mismatch. The record is kept. |
@@ -290,6 +315,7 @@ Log lines are quoted as the crawler prints them; the crawler's log lines never i
 | `the local queue failed (…); committed records stay on disk. Shutting down.` (exit 1) | A disk error (full disk, I/O error, a filesystem that does not honour `fsync`). Fix the storage, run `check-queue`, restart. |
 | `crawl summary:` shows `leech started=0` for hours, process healthy | No DHT traffic reaches the crawler or it cannot fetch metadata: inbound UDP port not published or forwarded (§5), outbound UDP/TCP filtered by the provider, bootstrap host not resolving. |
 | `bootstrap node … resolves to …, which the egress policy refuses; skipping that address` | A bootstrap host resolves to a private or reserved address (split-horizon DNS, or your own node on a private network), or to a range in `MAGNETICO_CRAWL_DENY_CIDRS`. Use public bootstrap hosts; for a private DHT use filter mode (`MAGNETICO_CRAWL_FILTER_NODES_CIDRS`) with your own bootstrap nodes. Logged once per address and indexer address. |
-| `precheck: the ingest existence lookup failed; continuing without it (fail-open…)` | The existence endpoint is unreachable or erroring; the crawler keeps working (more duplicate downloads) and retries. Same causes as `status 0` above. |
+| `precheck: the ingest existence lookup failed (…); continuing without it (fail-open…)` | The existence endpoint is unreachable or erroring; the crawler keeps working (more duplicate downloads) and retries. The detail names the cause: `exists: HTTP 503` (ingest or Traefik answered), `exists: request failed (timeout)` or `(connection error)` (same causes as `ingest unreachable` above). A `… recovered after …` line follows once a lookup succeeds again. |
+| `crawl summary:` shows `active=` at the leech limit and few `retrieval succeeded=` | Normal on the live DHT up to a point; see §7 ("Metadata retrieval counters") for reading the `failed_*` counters, and run with `MAGNETICO_CRAWL_LOG_LEVEL=debug` for a while to see the failing stages. |
 | Ingest refuses to start (`import … incomplete`, `fsync`, schema missing) | Finish and verify the torrent import first (`docs/migration_0.8.0.md`), use PostgreSQL with `fsync=on`, run `magnetico migrate ingest-schema-init`. |
 | Torrents never appear although the queue is delivered | `SELECT count(*) FROM magnetico_ingest.queue` high: the single consumer is blocked or erroring (read ingest's log); `quarantine` on the ingest side non-empty: see §7 ("Quarantine"). |

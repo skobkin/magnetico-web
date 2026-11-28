@@ -41,7 +41,7 @@ type Prechecker struct {
 	Sink     LeechSink
 	Gate     Gate
 	Counters *Counters
-	Logf     func(format string, args ...any)
+	Log      *Logger
 
 	in chan dht.Result
 
@@ -55,11 +55,12 @@ type Prechecker struct {
 	pausedUntil time.Time
 	failures    int
 	lastLog     time.Time
+	health      health
 }
 
 // NewPrechecker builds a prechecker with the fixed-capacity input channel.
-func NewPrechecker(e Exister, sink LeechSink, gate Gate, c *Counters, logf func(string, ...any)) *Prechecker {
-	return &Prechecker{Exist: e, Sink: sink, Gate: gate, Counters: c, Logf: logf, in: make(chan dht.Result, PrecheckBuffer)}
+func NewPrechecker(e Exister, sink LeechSink, gate Gate, c *Counters, log *Logger) *Prechecker {
+	return &Prechecker{Exist: e, Sink: sink, Gate: gate, Counters: c, Log: log, in: make(chan dht.Result, PrecheckBuffer)}
 }
 
 // Offer hands a DHT result over without blocking; false means it was dropped.
@@ -147,9 +148,13 @@ func (p *Prechecker) process(ctx context.Context, batch []dht.Result) {
 			if ctx.Err() != nil {
 				return
 			}
-			p.fail()
+			p.fail(err)
 		} else {
 			p.failures = 0
+			if ok, attempts, d := p.health.succeeded(p.now()); ok {
+				p.Log.Infof("precheck: the ingest existence lookup recovered after %d failed attempts over %s; hashes that ingest already stores are skipped again",
+					attempts, d.Round(time.Second))
+			}
 			p.Counters.PrecheckExisting.Add(uint64(len(res.Exists)))
 			p.Counters.PrecheckUnknown.Add(uint64(len(res.Unknown)))
 			for _, h := range res.Exists {
@@ -182,17 +187,28 @@ func (p *Prechecker) process(ctx context.Context, batch []dht.Result) {
 }
 
 // fail records an unusable lookup: lookups pause for a jittered exponential
-// window while intake continues fail-open.
-func (p *Prechecker) fail() {
+// window while intake continues fail-open. The start of an outage is logged at
+// once, a reminder at most once a minute while it lasts, and its end by
+// process after the next successful lookup. err is controlled text (the
+// client never includes response bodies, URLs or credentials).
+func (p *Prechecker) fail(err error) {
 	p.Counters.PrecheckErrors.Add(1)
 	p.failures++
 	d := precheckPauseMin << min(p.failures-1, 6)
 	if d > precheckPauseMax {
 		d = precheckPauseMax
 	}
-	p.pausedUntil = p.now().Add(p.jitter(d))
-	if p.Logf != nil && p.now().Sub(p.lastLog) >= time.Minute {
-		p.lastLog = p.now()
-		p.Logf("precheck: the ingest existence lookup failed; continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff")
+	now := p.now()
+	p.pausedUntil = now.Add(p.jitter(d))
+	start, attempts, since := p.health.failed(now)
+	switch {
+	case start:
+		p.lastLog = now
+		p.Log.Warnf("precheck: the ingest existence lookup failed (%v); continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff", err)
+	case now.Sub(p.lastLog) >= time.Minute:
+		p.lastLog = now
+		p.health.reportedNow()
+		p.Log.Warnf("precheck: the ingest existence lookup is still failing (%v; %d failed attempts over %s); continuing fail-open",
+			err, attempts, since.Round(time.Second))
 	}
 }

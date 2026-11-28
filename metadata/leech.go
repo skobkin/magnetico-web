@@ -129,15 +129,21 @@ func (l *Leech) OnError(err error) {
 	l.ev.OnError(l.infoHash, err)
 }
 
+// fail reports a failed attempt as an *AttemptError carrying the stage and an
+// optional controlled cause token; the message stays the wrapped error's.
+func (l *Leech) fail(stage Stage, cause string, err error) {
+	l.OnError(&AttemptError{Stage: stage, Cause: cause, Err: err})
+}
+
 func (l *Leech) doExHandshake() error {
 	err := l.writeAll([]byte("\x00\x00\x00\x1a\x14\x00d1:md11:ut_metadatai1eee"))
 	if err != nil {
-		return errors.New("writeAll lHandshake " + err.Error())
+		return fmt.Errorf("writeAll lHandshake %w", err)
 	}
 
 	rExMessage, err := l.readExMessage()
 	if err != nil {
-		return errors.New("readExMessage " + err.Error())
+		return fmt.Errorf("readExMessage %w", err)
 	}
 
 	// Extension Handshake has the Extension Message ID = 0x00
@@ -149,13 +155,13 @@ func (l *Leech) doExHandshake() error {
 		return errors.New("extension handshake too large")
 	}
 	if err = bencode.CheckDepth(rExMessage[2:], MaxExtensionNesting); err != nil {
-		return errors.New("extension handshake " + err.Error())
+		return fmt.Errorf("extension handshake %w", err)
 	}
 
 	rRootDict := new(rootDict)
 	err = bencode.Unmarshal(rExMessage[2:], rRootDict)
 	if err != nil {
-		return errors.New("unmarshal rExMessage " + err.Error())
+		return fmt.Errorf("unmarshal rExMessage %w", err)
 	}
 
 	if rRootDict.MetadataSize <= 0 || rRootDict.MetadataSize >= MAX_METADATA_SIZE {
@@ -189,7 +195,7 @@ func (l *Leech) requestAllPieces() error {
 			Piece:   piece,
 		})
 		if err != nil { // ASSERT
-			return errors.New("marshal extDict " + err.Error())
+			return fmt.Errorf("marshal extDict %w", err)
 		}
 
 		err = l.writeAll(fmt.Appendf(nil,
@@ -199,7 +205,7 @@ func (l *Leech) requestAllPieces() error {
 			extDictDump,
 		))
 		if err != nil {
-			return errors.New("writeAll piece request " + err.Error())
+			return fmt.Errorf("writeAll piece request %w", err)
 		}
 	}
 
@@ -258,7 +264,7 @@ func (l *Leech) applyMetadataPiece(piece int, data []byte) error {
 func (l *Leech) readMessage() ([]byte, error) {
 	rLengthB, err := l.readExactly(4)
 	if err != nil {
-		return nil, errors.New("readExactly rLengthB " + err.Error())
+		return nil, fmt.Errorf("readExactly rLengthB %w", err)
 	}
 
 	rLength := uint(binary.BigEndian.Uint32(rLengthB))
@@ -273,7 +279,7 @@ func (l *Leech) readMessage() ([]byte, error) {
 
 	rMessage, err := l.readExactly(rLength)
 	if err != nil {
-		return nil, errors.New("readExactly rMessage " + err.Error())
+		return nil, fmt.Errorf("readExactly rMessage %w", err)
 	}
 
 	return rMessage, nil
@@ -286,7 +292,7 @@ func (l *Leech) readExMessage() ([]byte, error) {
 	for {
 		rMessage, err := l.readMessage()
 		if err != nil {
-			return nil, errors.New("readMessage " + err.Error())
+			return nil, fmt.Errorf("readMessage %w", err)
 		}
 
 		// Every extension message has at least 2 bytes.
@@ -309,7 +315,7 @@ func (l *Leech) readUmMessage() ([]byte, error) {
 	for {
 		rExMessage, err := l.readExMessage()
 		if err != nil {
-			return nil, errors.New("readExMessage " + err.Error())
+			return nil, fmt.Errorf("readExMessage %w", err)
 		}
 
 		if rExMessage[1] == 0x01 {
@@ -328,12 +334,12 @@ func decodeUmHeader(payload []byte) (*extDict, []byte, error) {
 		return nil, nil, errors.New("ut_metadata message too large")
 	}
 	if err := bencode.CheckDepth(payload, MaxExtensionNesting); err != nil {
-		return nil, nil, errors.New("ut_metadata header " + err.Error())
+		return nil, nil, fmt.Errorf("ut_metadata header %w", err)
 	}
 	buf := bytes.NewBuffer(payload)
 	d := new(extDict)
 	if err := bencode.NewDecoder(buf).Decode(d); err != nil {
-		return nil, nil, errors.New("could not decode ext msg in the loop " + err.Error())
+		return nil, nil, fmt.Errorf("could not decode ext msg in the loop %w", err)
 	}
 	return d, buf.Bytes(), nil
 }
@@ -355,7 +361,7 @@ func (l *Leech) DoContext(ctx context.Context, deadline time.Time) {
 		l.clientID,
 	)
 	if err != nil {
-		l.OnError(errors.New("btconn.Dial " + err.Error()))
+		l.fail(dialStage(err), "", fmt.Errorf("btconn.Dial %w", err))
 		return
 	}
 
@@ -367,37 +373,37 @@ func (l *Leech) DoContext(ctx context.Context, deadline time.Time) {
 
 	err = l.doExHandshake()
 	if err != nil {
-		l.OnError(errors.New("doExHandshake " + err.Error()))
+		l.fail(StageExtHandshake, "", fmt.Errorf("doExHandshake %w", err))
 		return
 	}
 
 	err = l.requestAllPieces()
 	if err != nil {
-		l.OnError(errors.New("requestAllPieces " + err.Error()))
+		l.fail(StageTransfer, "", fmt.Errorf("requestAllPieces %w", err))
 		return
 	}
 
 	for l.metadataReceived < l.metadataSize {
 		rUmMessage, err := l.readUmMessage()
 		if err != nil {
-			l.OnError(errors.New("readUmMessage " + err.Error()))
+			l.fail(StageTransfer, "", fmt.Errorf("readUmMessage %w", err))
 			return
 		}
 
 		rExtDict, pieceData, err := decodeUmHeader(rUmMessage[2:])
 		if err != nil {
-			l.OnError(err)
+			l.fail(StageTransfer, "malformed", err)
 			return
 		}
 
 		if rExtDict.MsgType == 2 { // reject
-			l.OnError(fmt.Errorf("remote peer rejected sending metadata"))
+			l.fail(StageTransfer, "peer_rejected", errors.New("remote peer rejected sending metadata"))
 			return
 		}
 
 		if rExtDict.MsgType == 1 { // data
 			if err := l.applyMetadataPiece(rExtDict.Piece, pieceData); err != nil {
-				l.OnError(fmt.Errorf("invalid metadata piece: %w", err))
+				l.fail(StageTransfer, "invalid_piece", fmt.Errorf("invalid metadata piece: %w", err))
 				return
 			}
 		}
@@ -409,7 +415,7 @@ func (l *Leech) DoContext(ctx context.Context, deadline time.Time) {
 
 	extracted, err := extractMetadata(l.metadata, l.infoHash, time.Now())
 	if err != nil {
-		l.OnError(err)
+		l.fail(StageVerify, "verify_failed", err)
 		return
 	}
 

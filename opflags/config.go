@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/goccy/go-yaml"
 	"github.com/jessevdk/go-flags"
@@ -99,6 +100,19 @@ var crawlSettings = []crawlSetting{
 		longName: "pyroscope", yamlKey: "pyroscopeURL", envName: "MAGNETICO_CRAWL_PYROSCOPE",
 		copyFrom:      func(dst, src *CrawlOptions) { dst.PyroscopeURL = src.PyroscopeURL },
 		setFromString: func(o *CrawlOptions, v string) error { o.PyroscopeURL = v; return nil },
+	},
+	{
+		longName: "log-level", yamlKey: "logLevel", envName: "MAGNETICO_CRAWL_LOG_LEVEL",
+		copyFrom:      func(dst, src *CrawlOptions) { dst.LogLevel = src.LogLevel },
+		setFromString: func(o *CrawlOptions, v string) error { o.LogLevel = strings.TrimSpace(v); return nil },
+	},
+	{
+		longName: "summary-interval", yamlKey: "summaryInterval", envName: "MAGNETICO_CRAWL_SUMMARY_INTERVAL",
+		copyFrom: func(dst, src *CrawlOptions) { dst.SummaryInterval = src.SummaryInterval },
+		setFromString: func(o *CrawlOptions, v string) (err error) {
+			o.SummaryInterval, err = time.ParseDuration(strings.TrimSpace(v))
+			return err
+		},
 	},
 	{
 		longName: "indexer-addr", yamlKey: "indexerAddrs", envName: "MAGNETICO_CRAWL_INDEXER_ADDR",

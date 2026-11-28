@@ -191,7 +191,7 @@ func newUnstartedRun(t *testing.T, linger time.Duration, sub *countingSubmitter)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = q.Close() })
-	s := NewSender(q, sub, &Counters{}, func(string, ...any) {})
+	s := NewSender(q, sub, &Counters{}, nil)
 	s.Linger = linger
 	s.Sleep = func(ctx context.Context, d time.Duration) bool { // backoff: short, still cancellable
 		select {

@@ -221,8 +221,9 @@ func main() {
 		log.Fatalf("client: %v", err)
 	}
 	counters := &crawler.Counters{}
-	sender := crawler.NewSender(q, client, counters, log.Printf)
-	enq := &crawler.Enqueuer{Queue: q, Limits: codec.DefaultLimits(), Counters: counters, Logf: log.Printf, OnAppended: sender.Wake}
+	logger := crawler.NewLogger(crawler.LevelInfo, log.Printf)
+	sender := crawler.NewSender(q, client, counters, logger)
+	enq := &crawler.Enqueuer{Queue: q, Limits: codec.DefaultLimits(), Counters: counters, Log: logger, OnAppended: sender.Wake}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -269,7 +270,7 @@ func main() {
 	if *preRate > 0 {
 		// The real prechecker (the exists endpoint's batching) fed with synthetic
 		// discoveries; the leech sink is a stub (nothing to fetch without a DHT).
-		pre := crawler.NewPrechecker(client, discardSink{}, openGate{}, counters, log.Printf)
+		pre := crawler.NewPrechecker(client, discardSink{}, openGate{}, counters, logger)
 		go pre.Run(ctx)
 		go func() {
 			t := time.NewTicker(time.Duration(float64(time.Second) / *preRate))

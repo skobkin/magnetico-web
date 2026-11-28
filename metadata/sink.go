@@ -67,6 +67,10 @@ type SinkOptions struct {
 	// netpolicy.Default(). It is applied when peers are added and again when
 	// a connection is dialled.
 	Policy *netpolicy.Policy
+	// Observe, when set, receives every retrieval event (debug diagnostics).
+	// It is called from the leech goroutines and must not block. Events carry
+	// no info hash, peer address or peer-supplied text.
+	Observe func(RetrievalEvent)
 }
 
 // Sink fetches torrent metadata from peers. It is context-aware: Terminate
@@ -90,6 +94,8 @@ type Sink struct {
 	closed bool
 
 	droppedShutdown atomic.Uint64
+	outcomes        retrievalCounters
+	observe         func(RetrievalEvent)
 }
 
 // NewSink keeps the historical signature; the active-leech limit is
@@ -108,6 +114,7 @@ func NewSinkWithOptions(o SinkOptions) *Sink {
 	}
 	ms := new(Sink)
 	ms.policy = o.Policy
+	ms.observe = o.Observe
 	ms.PeerID = randomID()
 	ms.deadline = o.Deadline
 	ms.drain = make(chan Metadata, drainCapacity)
@@ -119,6 +126,15 @@ func NewSinkWithOptions(o SinkOptions) *Sink {
 
 // Active is the number of running leeches.
 func (ms *Sink) Active() int { return len(ms.sem) }
+
+// Outcomes returns a snapshot of the retrieval outcome counters.
+func (ms *Sink) Outcomes() RetrievalStats { return ms.outcomes.snapshot() }
+
+func (ms *Sink) emit(ev RetrievalEvent) {
+	if ms.observe != nil {
+		ms.observe(ev)
+	}
+}
 
 // DroppedOnShutdown counts results discarded because the sink was terminating
 // while the drain channel had no reader capacity.
@@ -181,20 +197,37 @@ func (ms *Sink) run(infoHash [20]byte, token uint64, peer net.TCPAddr) {
 	defer ms.incomingInfoHashes.release(infoHash, token)
 
 	next := &peer
+	attempts := 0
 	for next != nil && ms.ctx.Err() == nil {
 		var result *Metadata
+		var failure error
 		leech := NewLeech(infoHash, next, ms.PeerID, LeechEventHandlers{
 			OnSuccess: func(m Metadata) { result = &m },
-			OnError:   func([20]byte, error) {},
+			OnError:   func(_ [20]byte, err error) { failure = err },
 		})
 		leech.dialControl = ms.policy.ControlContext
 		leech.DoContext(ms.ctx, time.Now().Add(ms.deadline))
+		attempts++
 		if result != nil {
+			ms.outcomes.succeeded.Add(1)
+			ms.emit(RetrievalEvent{Outcome: OutcomeSucceeded, Attempts: attempts, Size: len(leech.metadata)})
 			ms.deliver(*result)
 			return
 		}
+		f := ClassifyAttempt(ms.ctx.Err() != nil, failure)
+		if f.Kind == FailureCancelled {
+			break
+		}
+		ms.outcomes.attempt(f.Kind)
+		ms.emit(RetrievalEvent{Outcome: OutcomeAttemptFailed, Failure: f, Attempts: attempts})
 		next = ms.incomingInfoHashes.pop(infoHash, token)
 	}
+	if ms.ctx.Err() != nil {
+		ms.outcomes.cancelled.Add(1)
+		return
+	}
+	ms.outcomes.exhausted.Add(1)
+	ms.emit(RetrievalEvent{Outcome: OutcomeExhausted, Attempts: attempts})
 }
 
 // deliver hands a result to the drain channel. It never blocks past

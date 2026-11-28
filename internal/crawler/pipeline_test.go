@@ -107,7 +107,7 @@ func TestEnqueuerCountsFullQueueDropsAndQuarantinesTooLarge(t *testing.T) {
 	}
 	defer q.Close()
 	var invalid int
-	e := &Enqueuer{Queue: q, Limits: limits, Counters: cnt, OnInvalid: func(error) { invalid++ }, Logf: func(string, ...any) {}}
+	e := &Enqueuer{Queue: q, Limits: limits, Counters: cnt, OnInvalid: func(error) { invalid++ }}
 
 	drain := make(chan metadata.Metadata, 32)
 	for i := 1; i <= 12; i++ {
@@ -133,7 +133,7 @@ func TestEnqueuerQuarantinesRecordTooLargeIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	e := &Enqueuer{Queue: q, Limits: limits, Counters: cnt, Logf: func(string, ...any) {}}
+	e := &Enqueuer{Queue: q, Limits: limits, Counters: cnt}
 	// NUL-free names; the JSON of many large files exceeds 16 MiB.
 	big := metadata.Metadata{InfoHash: func() []byte { h := hashN(1); return h[:] }(), Name: "huge", DiscoveredOn: 1700000000}
 	big.TotalSize = 1
@@ -245,7 +245,7 @@ func TestPrecheckFailOpenAndBackoff(t *testing.T) {
 	ex := &fakeExist{err: errors.New("down")}
 	sink := &fakeSink{}
 	now := time.Unix(1000, 0)
-	p := NewPrechecker(ex, sink, gate(true), &Counters{}, func(string, ...any) {})
+	p := NewPrechecker(ex, sink, gate(true), &Counters{}, nil)
 	p.Now = func() time.Time { return now }
 	p.Jitter = func(max time.Duration) time.Duration { return max }
 

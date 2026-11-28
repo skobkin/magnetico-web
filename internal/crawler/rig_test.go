@@ -133,11 +133,11 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.sender = NewSender(q, r.client, r.cnt, func(f string, a ...any) {
+	r.sender = NewSender(q, r.client, r.cnt, NewLogger(LevelDebug, func(f string, a ...any) {
 		r.logMu.Lock()
 		r.logs = append(r.logs, fmt.Sprintf(f, a...))
 		r.logMu.Unlock()
-	})
+	}))
 	r.sender.Sleep = func(_ context.Context, d time.Duration) bool { r.sleeps = append(r.sleeps, d); return true }
 	r.sender.Jitter = func(max time.Duration) time.Duration { return max }
 	return r

@@ -1,0 +1,201 @@
+package crawler
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/skobkin/magnetico-web/metadata"
+)
+
+// Level is a crawler log level.
+type Level int8
+
+const (
+	LevelDebug Level = iota
+	LevelInfo
+	LevelWarn
+	LevelError
+)
+
+// ParseLevel accepts debug, info, warn and error.
+func ParseLevel(s string) (Level, error) {
+	switch strings.TrimSpace(s) {
+	case "debug":
+		return LevelDebug, nil
+	case "info":
+		return LevelInfo, nil
+	case "warn":
+		return LevelWarn, nil
+	case "error":
+		return LevelError, nil
+	}
+	return LevelInfo, fmt.Errorf("unknown log level %q (want debug, info, warn or error)", s)
+}
+
+// Logger filters crawler log lines by level. Lines keep their historical text;
+// only debug lines get a "debug: " prefix. A nil *Logger discards everything.
+type Logger struct {
+	min    Level
+	printf func(format string, args ...any)
+}
+
+// NewLogger returns a logger that writes lines at min or above through printf
+// (log.Printf in production).
+func NewLogger(min Level, printf func(format string, args ...any)) *Logger {
+	return &Logger{min: min, printf: printf}
+}
+
+// Enabled reports whether lines at lv are written.
+func (l *Logger) Enabled(lv Level) bool {
+	return l != nil && l.printf != nil && lv >= l.min
+}
+
+func (l *Logger) logf(lv Level, format string, args ...any) {
+	if !l.Enabled(lv) {
+		return
+	}
+	if lv == LevelDebug {
+		format = "debug: " + format
+	}
+	l.printf(format, args...)
+}
+
+func (l *Logger) Debugf(format string, args ...any) { l.logf(LevelDebug, format, args...) }
+func (l *Logger) Infof(format string, args ...any)  { l.logf(LevelInfo, format, args...) }
+func (l *Logger) Warnf(format string, args ...any)  { l.logf(LevelWarn, format, args...) }
+func (l *Logger) Errorf(format string, args ...any) { l.logf(LevelError, format, args...) }
+
+// health tracks one remote operation (the existence lookup, delivery) across
+// failures and recoveries so that the log shows each outage once and its end
+// once. A recovery is reported only after an actual success, and only when
+// the outage itself was reported.
+type health struct {
+	mu        sync.Mutex
+	failing   bool
+	since     time.Time // first failure of the current outage
+	attempts  uint64    // failed attempts in the current outage
+	reported  bool      // a failure line of the current outage was written
+	lastStart time.Time // when the last outage start was reported
+}
+
+// startInterval bounds how often the start of an outage is reported, so a
+// flapping service cannot produce a pair of lines per flap.
+const startInterval = time.Minute
+
+// failed records a failed attempt. start is true for the first failure after
+// a healthy period when its report is allowed now; the caller then writes the
+// outage line and calls reportedNow.
+func (h *health) failed(now time.Time) (start bool, attempts uint64, d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.failing {
+		h.failing, h.since, h.attempts, h.reported = true, now, 1, false
+		start = h.lastStart.IsZero() || now.Sub(h.lastStart) >= startInterval
+		if start {
+			h.lastStart = now
+			h.reported = true
+		}
+		return start, h.attempts, 0
+	}
+	h.attempts++
+	return false, h.attempts, now.Sub(h.since)
+}
+
+// reportedNow marks that a (throttled) failure line of the current outage was
+// written, so its recovery will be reported too.
+func (h *health) reportedNow() {
+	h.mu.Lock()
+	if h.failing {
+		h.reported = true
+	}
+	h.mu.Unlock()
+}
+
+// succeeded records a success. recovered is true when it ends an outage that
+// was reported; attempts and d describe that outage.
+func (h *health) succeeded(now time.Time) (recovered bool, attempts uint64, d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.failing {
+		return false, 0, 0
+	}
+	recovered, attempts, d = h.reported, h.attempts, now.Sub(h.since)
+	h.failing, h.attempts, h.reported = false, 0, false
+	return recovered, attempts, d
+}
+
+// limiter bounds repetitive lines per key: at most one per interval, with the
+// number of suppressed lines reported on the next one. Keys come from a fixed
+// vocabulary, so the map stays small.
+type limiter struct {
+	mu         sync.Mutex
+	interval   time.Duration
+	last       map[string]time.Time
+	suppressed map[string]uint64
+}
+
+func newLimiter(interval time.Duration) *limiter {
+	return &limiter{interval: interval, last: map[string]time.Time{}, suppressed: map[string]uint64{}}
+}
+
+// allow reports whether a line for key may be written now and how many lines
+// for the key were suppressed since the last one written.
+func (l *limiter) allow(key string, now time.Time) (ok bool, suppressed uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if t, seen := l.last[key]; seen && now.Sub(t) < l.interval {
+		l.suppressed[key]++
+		return false, 0
+	}
+	l.last[key] = now
+	suppressed = l.suppressed[key]
+	delete(l.suppressed, key)
+	return true, suppressed
+}
+
+// RetrievalDebugInterval bounds the debug lines about metadata retrieval: at
+// most one per distinct event (outcome, category, stage, cause) per interval.
+const RetrievalDebugInterval = 10 * time.Second
+
+// RetrievalObserver returns the metadata.SinkOptions.Observe hook that writes
+// bounded debug lines about retrieval attempts, or nil when debug logging is
+// off (the sink then does no per-event work). The lines carry controlled
+// tokens and counts only: no info hash, peer address or peer-supplied text.
+func RetrievalObserver(log *Logger) func(metadata.RetrievalEvent) {
+	if !log.Enabled(LevelDebug) {
+		return nil
+	}
+	lim := newLimiter(RetrievalDebugInterval)
+	return func(ev metadata.RetrievalEvent) {
+		var key string
+		switch ev.Outcome {
+		case metadata.OutcomeAttemptFailed:
+			key = "failed/" + ev.Failure.Kind.String() + "/" + ev.Failure.Stage.String() + "/" + ev.Failure.Cause
+		case metadata.OutcomeSucceeded:
+			key = "succeeded"
+		case metadata.OutcomeExhausted:
+			key = "exhausted"
+		default:
+			return
+		}
+		ok, suppressed := lim.allow(key, time.Now())
+		if !ok {
+			return
+		}
+		suffix := ""
+		if suppressed > 0 {
+			suffix = fmt.Sprintf(" (%d similar lines suppressed)", suppressed)
+		}
+		switch ev.Outcome {
+		case metadata.OutcomeAttemptFailed:
+			log.Debugf("leech: attempt %d failed: category=%s stage=%s cause=%s%s",
+				ev.Attempts, ev.Failure.Kind, ev.Failure.Stage, ev.Failure.Cause, suffix)
+		case metadata.OutcomeSucceeded:
+			log.Debugf("leech: metadata retrieved (%d bytes) after %d attempts%s", ev.Size, ev.Attempts, suffix)
+		case metadata.OutcomeExhausted:
+			log.Debugf("leech: every candidate peer failed after %d attempts%s", ev.Attempts, suffix)
+		}
+	}
+}
