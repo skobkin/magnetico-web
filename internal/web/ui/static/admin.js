@@ -186,6 +186,30 @@
     return out;
   }
 
+  // stackBands: the uPlot bands of a group's stacked areas. Each visible stacked
+  // area is filled down to the nearest visible stacked line below it, never to
+  // a hidden one, so the bands always describe the stack that is drawn rather
+  // than relying on how uPlot treats a band against a hidden series. The lowest
+  // visible area gets no band and fills to zero.
+  function stackBands(lines, kinds, shown, fillOf) {
+    var out = [], below = -1;
+    lines.forEach(function (l, i) {
+      if (!l.stack || !isShown(shown, i)) return;
+      if (kinds[i] === "area" && below >= 0) out.push({ series: [i + 1, below + 1], fill: fillOf(i) });
+      below = i;
+    });
+    return out;
+  }
+
+  // sameShown: whether two visibility states are equal. uPlot also calls the
+  // setSeries hook when only the focused series changes (with cursor focus
+  // enabled), which must not restack anything.
+  function sameShown(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (isShown(a, i) !== isShown(b, i)) return false;
+    return true;
+  }
+
   var NOTE_TEXT = {
     approximate_counts: "queue or quarantine row counts are estimates in",
     incomplete_breakdown: "the storage breakdown is incomplete (a measure was unavailable), so no stack is drawn, in",
@@ -225,7 +249,7 @@
 
   var api = { hasData: hasData, bucketSeconds: bucketSeconds, groupsOf: groupsOf, plotData: plotData, legendValue: legendValue,
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
-    barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, notesText: notesText,
+    barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, problemMessage: problemMessage, fmtBytes: fmtBytes, NO_DATA: NO_DATA };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
   if (typeof document === "undefined" || !document.querySelectorAll) return;
@@ -405,9 +429,12 @@
     var stacked = group.lines.some(function (l) { return l.stack; });
     var bases = stackBases(group.lines, xs.length, shown);
     var groupedCount = kinds.filter(function (k) { return k === "grouped"; }).length, groupedIndex = 0;
-    var uSeries = [barred ? { value: function (u, v, si, i) { return i === null || i === undefined ? "–" : periodLabel(series.granularity, series.buckets[i]) + (partial[i] ? " (partial)" : ""); } } : {}], bands = [];
+    var uSeries = [barred ? { value: function (u, v, si, i) { return i === null || i === undefined ? "–" : periodLabel(series.granularity, series.buckets[i]) + (partial[i] ? " (partial)" : ""); } } : {}];
+    var colorOf = function (i) { return colors[(offset + i) % colors.length]; };
+    var areaFill = function (i) { return rgba(colorOf(i), 0.35); };
+    var areas = kinds.some(function (k) { return k === "area"; });
     group.lines.forEach(function (l, i) {
-      var c = colors[(offset + i) % colors.length], kind = kinds[i];
+      var c = colorOf(i), kind = kinds[i];
       var o = { label: l.label, stroke: c, width: 2, show: shown[i], spanGaps: false,
         // the legend shows the line's own value, also for a stacked line drawn at the cumulative height
         value: function (u, v, si, idx) { return legendValue(l, fmt, idx); } };
@@ -418,12 +445,12 @@
         o.fill = rgba(c, 0.75); o.width = 1; o.points = { show: false };
         o.paths = barPaths("stacked", starts, ends, 1, 0, function () { return bases[i]; });
       } else {
-        o.fill = kind === "area" ? rgba(c, 0.35) : undefined;
+        o.fill = kind === "area" ? areaFill(i) : undefined;
         o.points = { show: xs.length <= 40 };
       }
       uSeries.push(o);
-      if (kind === "area" && i > 0 && group.lines[i - 1].stack) bands.push({ series: [i + 1, i], fill: rgba(c, 0.35) });
     });
+    var bands = stackBands(group.lines, kinds, shown, areaFill);
     var width = Math.max(canvas.clientWidth || 320, 280);
     var xRange = [xs[0], ends[ends.length - 1]];
     var opts = {
@@ -439,9 +466,17 @@
       series: uSeries, bands: bands, legend: { live: true },
       hooks: { setSeries: [function (u) {
         // a stacked line hidden or shown in the legend: restack the visible lines
+        // and refill the areas between them. A focus change leaves the visibility
+        // as it was and redraws nothing.
         if (!stacked) return;
-        shown = group.lines.map(function (l, i) { return !!(u.series[i + 1] && u.series[i + 1].show); });
+        var next = group.lines.map(function (l, i) { return !!(u.series[i + 1] && u.series[i + 1].show); });
+        if (sameShown(next, shown)) return;
+        shown = next;
         bases = stackBases(group.lines, xs.length, shown);
+        if (areas) {
+          u.delBand(null);
+          stackBands(group.lines, kinds, shown, areaFill).forEach(function (b) { u.addBand(b); });
+        }
         u.setData(plotData(plotXs, group.lines, shown));
       }], drawClear: [function (u) {
         var ctx = u.ctx;

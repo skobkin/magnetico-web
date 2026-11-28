@@ -155,6 +155,22 @@ test("stackBasesAreTheCumulativeTotalBelowEachStackedLine", () => {
   assert.strictEqual(b[1], undefined);
 });
 
+test("stackBandsSkipHiddenAndUnstackedLines", () => {
+  const lines = [{ stack: true }, { stack: false }, { stack: true }, { stack: true }, { stack: true }];
+  const kinds = ["area", "line", "area", "area", "area"], fill = (i) => "f" + i;
+  assert.deepStrictEqual(pure.stackBands(lines, kinds, null, fill).map((b) => b.series), [[3, 1], [4, 3], [5, 4]],
+    "an unstacked line in between is skipped");
+  assert.deepStrictEqual(pure.stackBands(lines, kinds, [false, true, true, false, true], fill),
+    [{ series: [5, 3], fill: "f4" }], "a hidden area is never a band's lower edge, and the lowest visible area has no band");
+  assert.deepStrictEqual(pure.stackBands(lines, ["stacked", "line", "stacked", "stacked", "stacked"], null, fill), [], "stacked bars have no bands");
+});
+
+test("sameShownComparesVisibilityOnly", () => {
+  assert.ok(pure.sameShown([true, false], [true, false]));
+  assert.ok(!pure.sameShown([true, false], [true, true]));
+  assert.ok(!pure.sameShown([true], [true, true]));
+});
+
 test("tickAndLegendTimesAreUTCWhateverTheBrowserZoneIs", () => {
   const calls = [];
   const fake = { tzDate: (d, tz) => { calls.push([d.getTime(), tz]); return { tz }; } };
@@ -223,7 +239,11 @@ function runDom(responder) {
     uPlot: Object.assign(function (opts, data, target) {
       this.series = opts.series.map((x) => ({ show: x.show !== false }));
       this.data = data;
-      this.setData = (d) => { this.data = d; };
+      this.setDataCalls = 0;
+      this.setData = (d) => { this.data = d; this.setDataCalls++; };
+      this.bands = (opts.bands || []).slice();
+      this.addBand = (b) => { this.bands.push(b); };
+      this.delBand = (i) => { if (i === null || i === undefined) this.bands = []; else this.bands.splice(i, 1); };
       this.destroy = () => {};
       plots.push({ opts, data, target, u: this });
     }, { tzDate: (d, tz) => ({ d, tz }) }),
@@ -322,6 +342,37 @@ async function domTests() {
     p.u.series[2].show = true;
     o.hooks.setSeries.forEach((h) => h(p.u, 2, { show: true }));
     assert.deepStrictEqual(p.u.data[3], [16, 28, 40, 52], "showing it again restores the stack");
+  });
+
+  test("focusChangeOnAStackedChartRestacksNothing", () => {
+    const p = env.plots[0], o = p.opts, calls = p.u.setDataCalls, data = p.u.data;
+    // hovering a legend entry focuses its series: uPlot calls the same hook with {focus}
+    o.hooks.setSeries.forEach((h) => h(p.u, 3, { focus: true }));
+    o.hooks.setSeries.forEach((h) => h(p.u, null, { focus: false }));
+    assert.strictEqual(p.u.setDataCalls, calls, "no setData on a focus change");
+    assert.strictEqual(p.u.data, data);
+  });
+
+  const storage = { chart: "storage", granularity: "month", period: "2026-11", buckets: series.buckets, partial: series.partial,
+    lines: [{ key: "torrents_table", label: "Torrents table", unit: "bytes", group: "Size", stack: true, values: [100, 100, 100, 100] },
+      { key: "blobs_table", label: "File lists table", unit: "bytes", group: "Size", stack: true, values: [20, 20, 20, 20] },
+      { key: "indexes", label: "Indexes", unit: "bytes", group: "Size", stack: true, values: [3, 3, 3, 3] },
+      { key: "other", label: "Other", unit: "bytes", group: "Size", stack: true, values: [1, 1, 1, 1] }] };
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(storage) }));
+  await tick(); await tick();
+  test("stackedAreaBandsFollowTheVisibleLines", () => {
+    const p = env.plots[0], o = p.opts, toggle = (si, show) => { p.u.series[si].show = show; o.hooks.setSeries.forEach((h) => h(p.u, si, { show })); };
+    const pairs = () => p.u.bands.map((b) => b.series);
+    assert.deepStrictEqual(pairs(), [[2, 1], [3, 2], [4, 3]], "each area is filled down to the one below");
+    toggle(2, false); // hide an intermediate area
+    assert.deepStrictEqual(pairs(), [[3, 1], [4, 3]], "the area above a hidden one is filled down to the next visible one");
+    assert.deepStrictEqual(p.u.data[3], [103, 103, 103, 103]);
+    toggle(1, false); // and the bottom one
+    assert.deepStrictEqual(pairs(), [[4, 3]], "the lowest visible area fills to zero");
+    assert.deepStrictEqual(p.u.data[3], [3, 3, 3, 3]);
+    toggle(1, true); toggle(2, true);
+    assert.deepStrictEqual(pairs(), [[2, 1], [3, 2], [4, 3]], "showing them again restores every band");
+    assert.ok(p.u.bands.every((b, i) => b.fill === o.bands[i].fill), "each band keeps the fill of its upper area");
   });
 }
 
