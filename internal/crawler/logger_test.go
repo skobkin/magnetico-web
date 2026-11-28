@@ -147,18 +147,18 @@ func TestRetrievalObserver(t *testing.T) {
 	}
 	var out logSink
 	obs := RetrievalObserver(NewLogger(LevelDebug, out.printf))
-	fail := metadata.RetrievalEvent{Outcome: metadata.OutcomeAttemptFailed, Attempts: 1,
+	fail := metadata.RetrievalEvent{Outcome: metadata.OutcomeAttemptFailed, Attempts: 1, Elapsed: 600*time.Second + 1234567*time.Nanosecond,
 		Failure: metadata.AttemptFailure{Kind: metadata.FailureTimeout, Stage: metadata.StageTransfer, Cause: "deadline"}}
 	for range 5 {
 		obs(fail)
 	}
-	obs(metadata.RetrievalEvent{Outcome: metadata.OutcomeSucceeded, Attempts: 2, Size: 1234})
-	obs(metadata.RetrievalEvent{Outcome: metadata.OutcomeExhausted, Attempts: 3})
+	obs(metadata.RetrievalEvent{Outcome: metadata.OutcomeSucceeded, Attempts: 2, Size: 1234, Elapsed: 850 * time.Millisecond})
+	obs(metadata.RetrievalEvent{Outcome: metadata.OutcomeExhausted, Attempts: 3, Elapsed: 2 * time.Minute})
 	got := out.all()
 	want := []string{
-		"debug: leech: attempt 1 failed: category=timeout stage=transfer cause=deadline",
-		"debug: leech: metadata retrieved (1234 bytes) after 2 attempts",
-		"debug: leech: every candidate peer failed after 3 attempts",
+		"debug: leech: attempt 1 failed: category=timeout stage=transfer cause=deadline elapsed=10m0.001s",
+		"debug: leech: metadata retrieved (1234 bytes) after 2 attempts, last attempt elapsed=850ms",
+		"debug: leech: every candidate peer failed after 3 attempts, total elapsed=2m0s",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

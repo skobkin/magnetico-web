@@ -28,32 +28,33 @@ import (
 // logging.
 const invalidMetadataWarnInterval = time.Hour
 
-var invalidMetadataWarn struct {
+// invalidRecords handles rejected metadata records for one crawler process.
+type invalidRecords struct {
+	log     *crawler.Logger
 	mu      sync.Mutex
 	lastSec int64
 }
 
-// warnInvalidMetadata logs a throttled warning for a dropped record. The
+// warn writes a throttled warning (at level warn) for a dropped record. The
 // detail is controlled text only; no file paths, infohashes or error chains.
-func warnInvalidMetadata(err error) {
-	invalidMetadataWarn.mu.Lock()
-	defer invalidMetadataWarn.mu.Unlock()
+func (r *invalidRecords) warn(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	now := time.Now().Unix()
-	if invalidMetadataWarn.lastSec != 0 &&
-		now-invalidMetadataWarn.lastSec < int64(invalidMetadataWarnInterval/time.Second) {
+	if r.lastSec != 0 && now-r.lastSec < int64(invalidMetadataWarnInterval/time.Second) {
 		return
 	}
-	invalidMetadataWarn.lastSec = now
-	log.Printf("dropping an invalid metadata record: %s", controlledErrorDetail(err))
+	r.lastSec = now
+	r.log.Warnf("dropping an invalid metadata record: %s", controlledErrorDetail(err))
 }
 
-// dropInvalidRecord handles a rejected metadata record: the throttled
-// warning plus the per-cause metric (the UTF-8/NUL bucket keeps its
-// dedicated counter). Used for every ErrInvalidMetadata drop, whether the
-// record was rejected at the conversion boundary or by AddTorrent; it is
-// never a database failure.
-func dropInvalidRecord(err error) {
-	warnInvalidMetadata(err)
+// drop handles a rejected metadata record: the throttled warning plus the
+// per-cause metric (the UTF-8/NUL bucket keeps its dedicated counter). Used
+// for every ErrInvalidMetadata drop, whether the record was rejected at the
+// conversion boundary or by AddTorrent; it is never a database failure. The
+// metric is counted whatever the log level.
+func (r *invalidRecords) drop(err error) {
+	r.warn(err)
 	if errors.Is(err, persistence.ErrInvalidTextEncoding) {
 		stats.GetInstance().IncNonUTF8()
 	} else {
@@ -94,9 +95,24 @@ func runCrawlCheckQueue(o *opflags.CheckQueueOptions) int {
 // retrieval → durable SQLite queue → authenticated HTTP sender → ingest. It
 // has no PostgreSQL dependency. SIGINT/SIGTERM stops the DHT, then shuts the
 // pipeline down in its documented order, each stage bounded by a grace period.
+//
+// Every operational line goes through logger and obeys the configured level.
+// Written unconditionally with log.Printf, whatever the level (documented in
+// docs/crawler.md §7): lifecycle lines (started, shutting down, the final
+// summary), the allow-non-global-addrs startup notice, and errors that end the
+// process (startup failures, a failed local queue, an incomplete shutdown).
+// Level error is the highest, so routing those through logger.Errorf would not
+// filter them either; dht/mainline's failure to bind its socket is fatal.
 func crawl(opFlags *opflags.CrawlOptions) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	level, err := crawler.ParseLevel(opFlags.LogLevel)
+	if err != nil {
+		log.Printf("%v", err)
+		return 1
+	}
+	logger := crawler.NewLogger(level, log.Printf)
 
 	if opFlags.PyroscopeURL != "" {
 		profiler, err := stats.InitPyroscope(opFlags.PyroscopeURL)
@@ -106,17 +122,10 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		}
 		defer func() {
 			if err := profiler.Stop(); err != nil {
-				log.Printf("Could not stop pyroscope! %s\n", err.Error())
+				logger.Warnf("Could not stop pyroscope! %s", err.Error())
 			}
 		}()
 	}
-
-	level, err := crawler.ParseLevel(opFlags.LogLevel)
-	if err != nil {
-		log.Printf("%v", err)
-		return 1
-	}
-	logger := crawler.NewLogger(level, log.Printf)
 
 	queue, err := crawlqueue.Open(crawlqueue.Options{
 		Dir:      opFlags.QueueDir,
@@ -154,6 +163,7 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		opFlags.IndexerMaxNeighbors,
 		opFlags.BootstrappingNodes,
 		policy,
+		logger.Warnf,
 	)
 	sink := metadata.NewSinkWithOptions(metadata.SinkOptions{
 		Deadline:        time.Duration(opFlags.LeechDeadline) * time.Second,
@@ -161,10 +171,12 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		MaxActive:       int(opFlags.LeechMaxActive),
 		Policy:          policy,
 		Observe:         crawler.RetrievalObserver(logger),
+		Warnf:           logger.Warnf,
 	})
+	invalid := &invalidRecords{log: logger}
 	pipeline := crawler.New(crawler.Config{
 		Queue: queue, Client: client, Sink: sink, Limits: codec.DefaultLimits(),
-		Log: logger, OnInvalid: dropInvalidRecord,
+		Log: logger, OnInvalid: invalid.drop,
 	})
 	pipeline.Start()
 	log.Printf("crawler started: delivering to %s, local queue %s (limit %d bytes), %d active leeches at most, log level %s, summary every %s",

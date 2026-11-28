@@ -175,13 +175,13 @@ func (p *Pipeline) Summary() string {
 	c, s, r := &p.Counters, p.cfg.Queue.Stats(), p.cfg.Sink.Outcomes()
 	return fmt.Sprintf(
 		"crawl summary: precheck requests=%d existing=%d unknown=%d errors=%d dropped=%d | leech started=%d joined=%d busy=%d gate=%d active=%d | "+
-			"retrieval succeeded=%d exhausted=%d cancelled=%d failed_connection=%d failed_handshake=%d failed_timeout=%d failed_protocol=%d | "+
+			"retrieval succeeded=%d exhausted=%d cancelled=%d failed_connection=%d failed_handshake=%d failed_timeout=%d timeout_connect=%d failed_protocol=%d | "+
 			"enqueue appended=%d duplicate=%d invalid=%d too_large=%d crawl_dropped_queue_full=%d crawl_dropped_shutdown=%d errors=%d | "+
 			"send batches=%d acked=%d quarantined=%d retryable=%d ambiguous=%d unauthorized=%d crawl_send_unrecognised_rejections=%d guard_trips=%d bisections=%d | "+
 			"queue records=%d bytes=%d quarantine records=%d bytes=%d max_bytes=%d",
 		c.PrecheckRequests.Load(), c.PrecheckExisting.Load(), c.PrecheckUnknown.Load(), c.PrecheckErrors.Load(), c.PrecheckDropped.Load(),
 		c.LeechStarted.Load(), c.LeechJoined.Load(), c.LeechBusy.Load(), c.LeechGate.Load(), p.cfg.Sink.Active(),
-		r.Succeeded, r.Exhausted, r.Cancelled, r.Connection, r.Handshake, r.Timeout, r.Protocol,
+		r.Succeeded, r.Exhausted, r.Cancelled, r.Connection, r.Handshake, r.Timeout, r.TimeoutConnect, r.Protocol,
 		c.EnqueueAppended.Load(), c.EnqueueDuplicate.Load(), c.EnqueueInvalid.Load(), c.EnqueueTooLarge.Load(),
 		c.DroppedQueueFull.Load(), c.DroppedShutdown.Load(), c.EnqueueErrors.Load(),
 		c.SendBatches.Load(), c.SendAcked.Load(), c.SendQuarantined.Load(), c.SendRetryable.Load(), c.SendAmbiguous.Load(),

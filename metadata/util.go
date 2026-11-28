@@ -7,10 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	mrand "math/rand/v2"
-	"sync"
 	"time"
 
 	"github.com/skobkin/magnetico-web/bencode"
@@ -54,26 +52,10 @@ func totalSize(files []persistence.File) (uint64, error) {
 // handful of levels (it equals the codec's MaxTrieDepth).
 const MaxNestingDepth = 256
 
-// nestingWarnInterval spaces out the over-deep metadata warnings: a hostile
-// swarm can produce them far faster than they are worth logging.
-const nestingWarnInterval = time.Hour
-
-var nestingWarn struct {
-	mu   sync.Mutex
-	last time.Time
-}
-
-// noteTooDeep counts a rejected over-deep metadata blob and logs a throttled
-// warning. The detail is fixed text: nothing peer-controlled is logged.
+// noteTooDeep counts a rejected over-deep metadata blob. The sink writes the
+// throttled warning (see Sink.warnTooDeep) through its configured logger.
 func noteTooDeep() {
 	stats.GetInstance().IncInvalidMetadata()
-	nestingWarn.mu.Lock()
-	defer nestingWarn.mu.Unlock()
-	if !nestingWarn.last.IsZero() && time.Since(nestingWarn.last) < nestingWarnInterval {
-		return
-	}
-	nestingWarn.last = time.Now()
-	log.Printf("dropping peer metadata: bencode nesting deeper than %d levels", MaxNestingDepth)
 }
 
 // Unmarshal the metainfo from the metadata

@@ -19,6 +19,19 @@ import (
 	"github.com/skobkin/magnetico-web/metadata/btconn"
 )
 
+// A timeout in the TCP connect is a timeout, and also counted apart.
+func TestRetrievalCountersTimeoutConnect(t *testing.T) {
+	t.Parallel()
+	var c retrievalCounters
+	c.attempt(AttemptFailure{Kind: FailureTimeout, Stage: StageConnect, Cause: "deadline"})
+	c.attempt(AttemptFailure{Kind: FailureTimeout, Stage: StageTransfer, Cause: "deadline"})
+	c.attempt(AttemptFailure{Kind: FailureConnection, Stage: StageConnect, Cause: "refused"})
+	want := RetrievalStats{Connection: 1, Timeout: 2, TimeoutConnect: 1}
+	if got := c.snapshot(); got != want {
+		t.Fatalf("snapshot = %+v, want %+v", got, want)
+	}
+}
+
 func TestClassifyAttempt(t *testing.T) {
 	t.Parallel()
 	dl := fmt.Errorf("read %w", os.ErrDeadlineExceeded)
@@ -29,7 +42,9 @@ func TestClassifyAttempt(t *testing.T) {
 		want      AttemptFailure
 	}{
 		{"refused", false, &AttemptError{Stage: StageConnect, Err: syscall.ECONNREFUSED}, AttemptFailure{FailureConnection, StageConnect, "refused"}},
-		{"connect timeout stays a connection failure", false, &AttemptError{Stage: StageConnect, Err: dl}, AttemptFailure{FailureConnection, StageConnect, "deadline"}},
+		{"connect deadline is a timeout", false, &AttemptError{Stage: StageConnect, Err: dl}, AttemptFailure{FailureTimeout, StageConnect, "deadline"}},
+		{"kernel connect timeout is a timeout", false, &AttemptError{Stage: StageConnect,
+			Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ETIMEDOUT)}}, AttemptFailure{FailureTimeout, StageConnect, "deadline"}},
 		{"egress refusal", false, &AttemptError{Stage: StageConnect, Err: netpolicy.ErrRefused}, AttemptFailure{FailureConnection, StageConnect, "denied"}},
 		{"handshake eof", false, &AttemptError{Stage: StageHandshake, Err: io.EOF}, AttemptFailure{FailureHandshake, StageHandshake, "eof"}},
 		{"handshake deadline", false, &AttemptError{Stage: StageHandshake, Err: dl}, AttemptFailure{FailureTimeout, StageHandshake, "deadline"}},
@@ -77,12 +92,18 @@ type seeder struct {
 
 func newSeeder(t *testing.T, reject bool) *seeder {
 	t.Helper()
+	info, _ := testInfo()
+	return newSeederWith(t, info, reject)
+}
+
+// newSeederWith serves info, whatever it contains, under its SHA-1.
+func newSeederWith(t *testing.T, info []byte, reject bool) *seeder {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, hash := testInfo()
-	s := &seeder{ln: ln, info: info, hash: hash, reject: reject}
+	s := &seeder{ln: ln, info: info, hash: sha1.Sum(info), reject: reject}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -266,6 +287,13 @@ func TestSinkCountsFailuresByCategory(t *testing.T) {
 				evs[1].Outcome != OutcomeExhausted || evs[1].Attempts != 1 {
 				t.Fatalf("events = %+v", evs)
 			}
+			// The attempt's duration is reported, and the hash's total covers it.
+			if evs[0].Elapsed <= 0 || evs[1].Elapsed < evs[0].Elapsed {
+				t.Fatalf("elapsed: attempt %v, total %v", evs[0].Elapsed, evs[1].Elapsed)
+			}
+			if c.kind == FailureTimeout && evs[0].Elapsed < c.deadline {
+				t.Fatalf("a timed-out attempt took %v, less than its deadline %v", evs[0].Elapsed, c.deadline)
+			}
 		})
 	}
 }
@@ -306,5 +334,53 @@ func TestLeechErrorKeepsMessage(t *testing.T) {
 	var ae *AttemptError
 	if !errors.As(got, &ae) || ae.Stage != StageConnect || !strings.HasPrefix(got.Error(), "btconn.Dial dial tcp") {
 		t.Fatalf("error = %#v (%v)", got, got)
+	}
+}
+
+// Metadata rejected for excessive nesting is warned about through the sink's
+// configured logger (so the crawler's log level applies), with fixed text.
+func TestSinkWarnsTooDeepThroughWarnf(t *testing.T) {
+	t.Parallel()
+	deep := []byte(infoPrefix + "3:zzz" + strings.Repeat("l", MaxNestingDepth+10) + strings.Repeat("e", MaxNestingDepth+10) + "e")
+	s := newSeederWith(t, deep, false)
+	var mu sync.Mutex
+	var lines []string
+	sink := NewSinkWithOptions(SinkOptions{Deadline: 5 * time.Second, MaxPeersPerHash: 4, MaxActive: 4, Policy: loopbackPolicy,
+		Warnf: func(format string, args ...any) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}})
+	if st := sink.TrySink(&TestResult{infoHash: s.hash, peerAddrs: []net.TCPAddr{s.addr()}}); st != SinkStarted {
+		t.Fatalf("TrySink = %v", st)
+	}
+	waitIdle(t, sink)
+	sink.Terminate()
+	mu.Lock()
+	defer mu.Unlock()
+	want := fmt.Sprintf("dropping peer metadata: bencode nesting deeper than %d levels", MaxNestingDepth)
+	if len(lines) != 1 || lines[0] != want {
+		t.Fatalf("warnings = %q, want [%q]", lines, want)
+	}
+	if got := sink.Outcomes(); got.Protocol != 1 || got.Exhausted != 1 {
+		t.Fatalf("outcomes = %+v", got)
+	}
+}
+
+// The nesting warning is written at most once per interval.
+func TestSinkTooDeepWarningThrottled(t *testing.T) {
+	t.Parallel()
+	n := 0
+	sink := NewSinkWithOptions(SinkOptions{Warnf: func(string, ...any) { n++ }})
+	defer sink.Terminate()
+	t0 := time.Unix(1_000_000, 0)
+	sink.warnTooDeep(t0)
+	sink.warnTooDeep(t0.Add(nestingWarnInterval - time.Second))
+	if n != 1 {
+		t.Fatalf("warnings within the interval = %d, want 1", n)
+	}
+	sink.warnTooDeep(t0.Add(nestingWarnInterval))
+	if n != 2 {
+		t.Fatalf("warnings after the interval = %d, want 2", n)
 	}
 }

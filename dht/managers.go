@@ -25,8 +25,11 @@ type Manager struct {
 }
 
 // NewManager starts one indexing service per address. They share policy, the
-// egress policy (nil means netpolicy.Default()).
-func NewManager(addrs []string, maxNeighbors uint, bootstrappingNodes []string, policy *netpolicy.Policy) *Manager {
+// egress policy (nil means netpolicy.Default()). warnf receives operational
+// warnings (nil means log.Printf).
+func NewManager(addrs []string, maxNeighbors uint, bootstrappingNodes []string, policy *netpolicy.Policy,
+	warnf func(format string, args ...any),
+) *Manager {
 	if policy == nil {
 		policy = netpolicy.Default()
 	}
@@ -36,6 +39,7 @@ func NewManager(addrs []string, maxNeighbors uint, bootstrappingNodes []string, 
 	for _, addr := range addrs {
 		service := mainline.NewIndexingService(addr, maxNeighbors, mainline.IndexingServiceEventHandlers{
 			OnResult: manager.onIndexingResult,
+			Warnf:    warnf,
 		}, bootstrappingNodes, policy)
 		manager.indexingServices = append(manager.indexingServices, service)
 		service.Start()

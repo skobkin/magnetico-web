@@ -159,6 +159,10 @@ func (l *limiter) allow(key string, now time.Time) (ok bool, suppressed uint64) 
 // most one per distinct event (outcome, category, stage, cause) per interval.
 const RetrievalDebugInterval = 10 * time.Second
 
+// roundElapsed keeps millisecond precision, which is enough to tell a refused
+// connect from a deadline that held a leech slot.
+func roundElapsed(d time.Duration) time.Duration { return d.Round(time.Millisecond) }
+
 // RetrievalObserver returns the metadata.SinkOptions.Observe hook that writes
 // bounded debug lines about retrieval attempts, or nil when debug logging is
 // off (the sink then does no per-event work). The lines carry controlled
@@ -190,12 +194,14 @@ func RetrievalObserver(log *Logger) func(metadata.RetrievalEvent) {
 		}
 		switch ev.Outcome {
 		case metadata.OutcomeAttemptFailed:
-			log.Debugf("leech: attempt %d failed: category=%s stage=%s cause=%s%s",
-				ev.Attempts, ev.Failure.Kind, ev.Failure.Stage, ev.Failure.Cause, suffix)
+			log.Debugf("leech: attempt %d failed: category=%s stage=%s cause=%s elapsed=%s%s",
+				ev.Attempts, ev.Failure.Kind, ev.Failure.Stage, ev.Failure.Cause, roundElapsed(ev.Elapsed), suffix)
 		case metadata.OutcomeSucceeded:
-			log.Debugf("leech: metadata retrieved (%d bytes) after %d attempts%s", ev.Size, ev.Attempts, suffix)
+			log.Debugf("leech: metadata retrieved (%d bytes) after %d attempts, last attempt elapsed=%s%s",
+				ev.Size, ev.Attempts, roundElapsed(ev.Elapsed), suffix)
 		case metadata.OutcomeExhausted:
-			log.Debugf("leech: every candidate peer failed after %d attempts%s", ev.Attempts, suffix)
+			log.Debugf("leech: every candidate peer failed after %d attempts, total elapsed=%s%s",
+				ev.Attempts, roundElapsed(ev.Elapsed), suffix)
 		}
 	}
 }

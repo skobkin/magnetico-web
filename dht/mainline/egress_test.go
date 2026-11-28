@@ -2,7 +2,10 @@ package mainline
 
 import (
 	"errors"
+	"fmt"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,12 +69,26 @@ func TestTransportRefusesNonGlobalDestination(t *testing.T) {
 // once, not on every bootstrap round.
 func TestBootstrapSkipsRefusedAddress(t *testing.T) {
 	t.Parallel()
-	is := NewIndexingService("127.0.0.1:0", 10, IndexingServiceEventHandlers{}, []string{"127.0.0.1:6881"}, nil)
+	var mu sync.Mutex
+	var lines []string
+	warnf := func(format string, args ...any) {
+		mu.Lock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	is := NewIndexingService("127.0.0.1:0", 10, IndexingServiceEventHandlers{Warnf: warnf}, []string{"127.0.0.1:6881"}, nil)
 	is.bootstrap()
 	is.bootstrap()
 	n := 0
 	is.refusedBootstrap.Range(func(any, any) bool { n++; return true })
 	if n != 1 {
 		t.Fatalf("refused bootstrap addresses recorded = %d, want 1", n)
+	}
+	// The warning goes to the configured logger (so it obeys the crawler's
+	// log level), once.
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lines) != 1 || !strings.Contains(lines[0], "which the egress policy refuses") {
+		t.Fatalf("warnings = %q, want one refusal", lines)
 	}
 }

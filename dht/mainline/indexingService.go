@@ -38,6 +38,9 @@ type IndexingService struct {
 
 type IndexingServiceEventHandlers struct {
 	OnResult func(IndexingResult)
+	// Warnf receives operational warnings (a bootstrap address the egress
+	// policy refuses, once per address). nil means log.Printf.
+	Warnf func(format string, args ...any)
 }
 
 type IndexingResult struct {
@@ -110,6 +113,14 @@ func (is *IndexingService) index() {
 	}
 }
 
+func (is *IndexingService) warnf(format string, args ...any) {
+	if is.eventHandlers.Warnf != nil {
+		is.eventHandlers.Warnf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
 func (is *IndexingService) bootstrap() {
 	for _, node := range is.bootstrapNodes {
 		dnsName, portStr, err := net.SplitHostPort(node)
@@ -132,7 +143,7 @@ func (is *IndexingService) bootstrap() {
 		for _, ip := range bootstrappingIPs {
 			if !is.policy.AllowedIP(ip) {
 				if _, seen := is.refusedBootstrap.LoadOrStore(ip.String(), struct{}{}); !seen {
-					log.Printf("bootstrap node %s resolves to %s, which the egress policy refuses; skipping that address", node, ip)
+					is.warnf("bootstrap node %s resolves to %s, which the egress policy refuses; skipping that address", node, ip)
 				}
 				continue
 			}

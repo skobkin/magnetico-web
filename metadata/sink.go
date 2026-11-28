@@ -2,11 +2,14 @@ package metadata
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/skobkin/magnetico-web/bencode"
 	"github.com/skobkin/magnetico-web/dht"
 	"github.com/skobkin/magnetico-web/internal/netpolicy"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -71,7 +74,15 @@ type SinkOptions struct {
 	// It is called from the leech goroutines and must not block. Events carry
 	// no info hash, peer address or peer-supplied text.
 	Observe func(RetrievalEvent)
+	// Warnf receives operational warnings: metadata rejected for excessive
+	// bencode nesting, at most once per nestingWarnInterval with fixed text.
+	// nil means log.Printf.
+	Warnf func(format string, args ...any)
 }
+
+// nestingWarnInterval spaces out the over-deep metadata warnings: a hostile
+// swarm can produce them far faster than they are worth logging.
+const nestingWarnInterval = time.Hour
 
 // Sink fetches torrent metadata from peers. It is context-aware: Terminate
 // cancels every running leech (their connections are closed), waits for all
@@ -96,6 +107,8 @@ type Sink struct {
 	droppedShutdown atomic.Uint64
 	outcomes        retrievalCounters
 	observe         func(RetrievalEvent)
+	warnf           func(format string, args ...any)
+	nestingWarned   atomic.Int64 // unix nanoseconds of the last nesting warning
 }
 
 // NewSink keeps the historical signature; the active-leech limit is
@@ -115,6 +128,10 @@ func NewSinkWithOptions(o SinkOptions) *Sink {
 	ms := new(Sink)
 	ms.policy = o.Policy
 	ms.observe = o.Observe
+	ms.warnf = o.Warnf
+	if ms.warnf == nil {
+		ms.warnf = log.Printf
+	}
 	ms.PeerID = randomID()
 	ms.deadline = o.Deadline
 	ms.drain = make(chan Metadata, drainCapacity)
@@ -133,6 +150,18 @@ func (ms *Sink) Outcomes() RetrievalStats { return ms.outcomes.snapshot() }
 func (ms *Sink) emit(ev RetrievalEvent) {
 	if ms.observe != nil {
 		ms.observe(ev)
+	}
+}
+
+// warnTooDeep writes the throttled over-deep metadata warning. The text is
+// fixed: nothing peer-controlled is logged.
+func (ms *Sink) warnTooDeep(now time.Time) {
+	last := ms.nestingWarned.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < nestingWarnInterval {
+		return
+	}
+	if ms.nestingWarned.CompareAndSwap(last, now.UnixNano()) {
+		ms.warnf("dropping peer metadata: bencode nesting deeper than %d levels", MaxNestingDepth)
 	}
 }
 
@@ -198,6 +227,7 @@ func (ms *Sink) run(infoHash [20]byte, token uint64, peer net.TCPAddr) {
 
 	next := &peer
 	attempts := 0
+	began := time.Now()
 	for next != nil && ms.ctx.Err() == nil {
 		var result *Metadata
 		var failure error
@@ -206,20 +236,25 @@ func (ms *Sink) run(infoHash [20]byte, token uint64, peer net.TCPAddr) {
 			OnError:   func(_ [20]byte, err error) { failure = err },
 		})
 		leech.dialControl = ms.policy.ControlContext
-		leech.DoContext(ms.ctx, time.Now().Add(ms.deadline))
+		start := time.Now()
+		leech.DoContext(ms.ctx, start.Add(ms.deadline))
+		elapsed := time.Since(start)
 		attempts++
 		if result != nil {
 			ms.outcomes.succeeded.Add(1)
-			ms.emit(RetrievalEvent{Outcome: OutcomeSucceeded, Attempts: attempts, Size: len(leech.metadata)})
+			ms.emit(RetrievalEvent{Outcome: OutcomeSucceeded, Attempts: attempts, Size: len(leech.metadata), Elapsed: elapsed})
 			ms.deliver(*result)
 			return
+		}
+		if errors.Is(failure, bencode.ErrNestingTooDeep) {
+			ms.warnTooDeep(time.Now())
 		}
 		f := ClassifyAttempt(ms.ctx.Err() != nil, failure)
 		if f.Kind == FailureCancelled {
 			break
 		}
-		ms.outcomes.attempt(f.Kind)
-		ms.emit(RetrievalEvent{Outcome: OutcomeAttemptFailed, Failure: f, Attempts: attempts})
+		ms.outcomes.attempt(f)
+		ms.emit(RetrievalEvent{Outcome: OutcomeAttemptFailed, Failure: f, Attempts: attempts, Elapsed: elapsed})
 		next = ms.incomingInfoHashes.pop(infoHash, token)
 	}
 	if ms.ctx.Err() != nil {
@@ -227,7 +262,7 @@ func (ms *Sink) run(infoHash [20]byte, token uint64, peer net.TCPAddr) {
 		return
 	}
 	ms.outcomes.exhausted.Add(1)
-	ms.emit(RetrievalEvent{Outcome: OutcomeExhausted, Attempts: attempts})
+	ms.emit(RetrievalEvent{Outcome: OutcomeExhausted, Attempts: attempts, Elapsed: time.Since(began)})
 }
 
 // deliver hands a result to the drain channel. It never blocks past

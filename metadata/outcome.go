@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/skobkin/magnetico-web/internal/netpolicy"
 	"github.com/skobkin/magnetico-web/metadata/btconn"
@@ -21,15 +22,17 @@ const (
 	// FailureNone means the attempt did not fail.
 	FailureNone FailureKind = iota
 	// FailureConnection: no TCP connection was established (refused,
-	// unreachable, reset, a connect timeout, or refused by the egress policy).
+	// unreachable, reset, or refused by the egress policy). A connect that
+	// timed out is a FailureTimeout.
 	FailureConnection
 	// FailureHandshake: the connection was established, but the BitTorrent
 	// handshake (MSE/RC4 and the BitTorrent header) or the BEP 10 extension
 	// handshake failed, for example because the peer closed the connection or
 	// does not offer ut_metadata.
 	FailureHandshake
-	// FailureTimeout: the connection was established, but the leech deadline
-	// expired before the metadata was complete.
+	// FailureTimeout: the attempt timed out at any stage: the TCP connect
+	// (the kernel gave up or the leech deadline expired), the handshakes, or
+	// the transfer. RetrievalStats.TimeoutConnect counts the connect part.
 	FailureTimeout
 	// FailureProtocol: the handshake succeeded, but the metadata transfer
 	// failed: the peer rejected the request, sent malformed or out-of-range
@@ -127,13 +130,15 @@ func ClassifyAttempt(cancelled bool, err error) AttemptFailure {
 	if f.Cause == "" {
 		f.Cause = errCause(err)
 	}
+	// A timeout wins over the stage, so that every attempt that ended on a
+	// deadline (and held a leech slot until then) is counted as a timeout.
 	switch {
 	case cancelled:
 		f.Kind = FailureCancelled
-	case f.Stage == StageConnect:
-		f.Kind = FailureConnection
 	case f.Cause == "deadline":
 		f.Kind = FailureTimeout
+	case f.Stage == StageConnect:
+		f.Kind = FailureConnection
 	case f.Stage == StageHandshake || f.Stage == StageExtHandshake:
 		f.Kind = FailureHandshake
 	}
@@ -184,26 +189,33 @@ type RetrievalStats struct {
 	// Cancelled: hashes abandoned because the sink was terminated.
 	Cancelled uint64
 
-	// Attempt failures by category (FailureKind).
+	// Attempt failures by category (FailureKind). The four are disjoint.
 	Connection uint64
 	Handshake  uint64
 	Timeout    uint64
 	Protocol   uint64
+	// TimeoutConnect is the part of Timeout that ended before the TCP
+	// connection was established (stage connect). It is included in Timeout.
+	TimeoutConnect uint64
 }
 
 type retrievalCounters struct {
 	succeeded, exhausted, cancelled          atomic.Uint64
 	connection, handshake, timeout, protocol atomic.Uint64
+	timeoutConnect                           atomic.Uint64
 }
 
-func (c *retrievalCounters) attempt(k FailureKind) {
-	switch k {
+func (c *retrievalCounters) attempt(f AttemptFailure) {
+	switch f.Kind {
 	case FailureConnection:
 		c.connection.Add(1)
 	case FailureHandshake:
 		c.handshake.Add(1)
 	case FailureTimeout:
 		c.timeout.Add(1)
+		if f.Stage == StageConnect {
+			c.timeoutConnect.Add(1)
+		}
 	case FailureProtocol:
 		c.protocol.Add(1)
 	}
@@ -214,6 +226,7 @@ func (c *retrievalCounters) snapshot() RetrievalStats {
 		Succeeded: c.succeeded.Load(), Exhausted: c.exhausted.Load(), Cancelled: c.cancelled.Load(),
 		Connection: c.connection.Load(), Handshake: c.handshake.Load(),
 		Timeout: c.timeout.Load(), Protocol: c.protocol.Load(),
+		TimeoutConnect: c.timeoutConnect.Load(),
 	}
 }
 
@@ -238,4 +251,7 @@ type RetrievalEvent struct {
 	Attempts int
 	// Size is the metadata size in bytes (OutcomeSucceeded only).
 	Size int
+	// Elapsed is the duration of the attempt that failed or succeeded; for
+	// OutcomeExhausted, the time spent on the hash across all its attempts.
+	Elapsed time.Duration
 }
