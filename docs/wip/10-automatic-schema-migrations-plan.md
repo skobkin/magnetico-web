@@ -1,8 +1,24 @@
 # Task 10 — automatic versioned schema migrations: implementation plan
 
-**Status:** plan for owner review. Nothing here is implemented. Issue: #73 (release blocker for RC3). The crawler
-telemetry (#72) is the first intended user of the mechanism and starts only after this plan is approved and the
-mechanism is implemented and validated.
+**Status:** revision 2, for owner review. Nothing here is implemented. Issue: #73 (release blocker for RC3). The
+crawler telemetry (#72) is the first intended user of the mechanism and starts only after this mechanism is
+implemented and validated.
+
+**Revision 2** applies the owner's review of revision 1. D1–D9 are approved (§16), with D8 restricted to mutating
+commands. Changes from revision 1:
+
+- read-only operations are preserved (§9);
+- the RC2 baseline is frozen (§4);
+- schema migrations are coordinated with the legacy migration run lock (§6);
+- every schema validation consumer is covered, and web picks up statistics without a restart (§10);
+- the advisory lock is released on every path (§7);
+- an ambiguous COMMIT is reconciled from history (§8);
+- adoption and verify-only behaviour are described correctly (§5);
+- migrations are defined in Go source files (§3);
+- explicit rollback is supported (§12);
+- a `migrate schema` CLI namespace and consistent terminology are introduced (§2, §13).
+
+Three new decisions, D10–D12, are in §16.
 
 **Baseline:** tag `0.8.0-rc2` = commit `e73dfb3f` (2026-11-28 16:11:12 UTC). The schema code on `master` is exactly the
 RC2 structure that production runs.
@@ -11,50 +27,143 @@ RC2 structure that production runs.
 
 | Schema | Created by | Version marker | Startup check today | Advisory key |
 |---|---|---|---|---|
-| `magneticod` | `migrate schema-init` (`persistence.InitSchema`) | `schema_version` = {1} | `persistence.VerifySchema`: exact objects, legacy families refused | `TorrentSchemaInit` |
-| `magnetico_ingest` | `migrate ingest-schema-init` (`pgqueue.InitSchema`) | `ingest_version` = {1} | `pgqueue.VerifySchema`: version + crawler-registry structure | `IngestSchemaInit` |
-| `magnetico_stats` (optional) | `migrate stats-schema-init` (`opstats.InitSchema`) | `stats_version` = {1} | `opstats.Verify`: exact tables, columns, keys; failure disables statistics | `StatsSchemaInit` |
-| `magnetico_web` | `migrate web-schema-init` (`webschema.Init`) | `web_version` = {1} | `webschema.Verify`: exact structure + role privileges (`Runtime`/`Operator`) | `WebSchemaInit` |
-| `magnetico_migration` (temporary) | `migrate torrents` (`state.InitRun`) | operational marker v1/v2 | `state.InspectOperationalSchema` | `MigrationRun` |
+| `magneticod` | `migrate schema-init` (`persistence.InitSchema`) | `schema_version` = {1} | `persistence.VerifySchema`: exact objects, legacy families refused | `TorrentSchemaInit` (xact) |
+| `magnetico_ingest` | `migrate ingest-schema-init` (`pgqueue.InitSchema`) | `ingest_version` = {1} | `pgqueue.VerifySchema`: version + crawler-registry structure | `IngestSchemaInit` (xact) |
+| `magnetico_stats` (optional) | `migrate stats-schema-init` (`opstats.InitSchema`) | `stats_version` = {1} | `opstats.Verify` in the ingest writer and the web reader: exact tables and columns; failure disables statistics | `StatsSchemaInit` (xact) |
+| `magnetico_web` | `migrate web-schema-init` (`webschema.Init`) | `web_version` = {1} | `webschema.Verify`: exact structure + role privileges (`Runtime`/`Operator`) | `WebSchemaInit` (xact) |
+| `magnetico_migration` (temporary) | `migrate torrents` (`state.InitRun`) | operational marker v1/v2 | `state.EnsureOperationalSchema` (mutating commands; upgrades exact v1 to v2), `state.InspectOperationalSchema` (read-only commands) | `MigrationRun` (session) |
 
-Every init is explicit, idempotent, runs in one transaction under its advisory lock, and refuses (never repairs) an
-existing schema that is not exactly version 1. Nothing upgrades a schema. A new table or column therefore means
-"drop and reinitialise", which is impossible for production data.
+- Every schema initialisation is explicit and idempotent, and runs in one transaction under its advisory lock.
+- An existing schema that is not exactly version 1 is refused, never repaired.
+- Every RC2 verifier refuses an *unexpected relation* in its schema. An RC2 binary therefore refuses a schema that has
+  a `schema_migrations` table. That matters for the container upgrade order (§11) and for rollback to RC2 (§12).
+- Nothing upgrades a 0.8.0 schema today, except the 04A v1 → v2 upgrade of `magnetico_migration`. A new table or
+  column therefore means "drop and reinitialise", which is impossible with production data.
 
-## 2. Design summary
+## 2. Terminology
 
-1. One small runner package, `internal/schemamig`, applies an ordered list of migrations to one schema and records
-   them in that schema's history table.
-2. Each owning package embeds its own list (`persistence`, `internal/ingest/pgqueue`, `internal/opstats`,
-   `internal/web/webschema`, `internal/migration/state`). The first entry of each list is the **RC2 baseline**.
-3. Services migrate the schemas they own at startup, before they open listeners or start background work. Automatic
-   migration is on by default and can be turned off.
-4. An existing RC2 schema is **adopted**: the current exact structural verifier runs once, and if it passes, the
-   baseline is recorded as applied without executing anything. Afterwards, ordinary startups compare history with the
-   embedded list and do **no** exhaustive structural comparison.
-5. Explicit initialisation stays: services never create an absent schema. The `migrate *-schema-init` commands create
-   the baseline and then apply every later migration.
+Code, log lines, CLI help and documentation use these four terms consistently:
 
-## 3. Migrations and identifiers
+| Term | Meaning | Commands |
+|---|---|---|
+| **Legacy data migration** | The one-time transfer from magnetico-web 0.7.x / original magnetico (torrents, PHP accounts), with its verification, retry, forensics and cleanup. Unchanged by this plan. | `migrate torrents [retry-errors]`, `migrate verify-decode`, `migrate verify-content`, `migrate users [verify]`, `migrate errors export`, `migrate cleanup` |
+| **Schema initialisation** | Creating an absent 0.8.0 schema: the baseline, then every later schema migration. Unchanged commands. | `migrate schema-init`, `migrate ingest-schema-init`, `migrate stats-schema-init`, `migrate web-schema-init` |
+| **Schema migration** | Applying the pending versioned migrations of an existing 0.8.0 schema, at service startup or explicitly. | `migrate schema up`, `migrate schema status` |
+| **Schema rollback** | Explicitly reversing applied schema migrations, newest first. Never automatic. | `migrate schema down` |
 
-- Identifier: `YYYY_MM_DD_HHMMSS__short_description` (UTC, snake_case), validated by
-  `^\d{4}_\d{2}_\d{2}_\d{6}__[a-z0-9]+(_[a-z0-9]+)*$`. Example: `2026_11_29_004100__add_crawler_telemetry_schema`.
-- Source: one embedded `.sql` file per migration, `migrations/<id>.sql` next to the owning package
-  (`//go:embed migrations/*.sql`). The baseline is the exception: it is the existing Go DDL of the package (no copy
-  that could drift), wrapped as a migration.
-- Checksum: SHA-256 of the exact embedded bytes (for the baseline: of the DDL statements joined with a fixed
-  separator). A unit test pins every published checksum; changing a published migration fails the test.
-- Published migrations are immutable. A fix is a new migration.
-- Transactional only, in the first version: each migration runs in one transaction together with its history
-  insert. Statements that cannot run in a transaction (`CREATE INDEX CONCURRENTLY`) are not supported until a real
-  need appears (decision D3).
-- Ordering: by identifier. A new migration must sort after every published one of its schema. The runner refuses a
-  pending migration that sorts **before** the newest applied one (an out-of-order list would apply in different
-  orders on different upgrade paths). A repository test checks format, uniqueness and sorting of every list.
+"Adoption" names the one-time recording of the RC2 baseline in an existing RC2 schema (§5). The package is
+`internal/schemamig`, and every log line starts with `schema migration` or `schema rollback`.
 
-## 4. History table
+## 3. Migrations are Go definitions
 
-One table per schema, created by the runner in the same transaction as the first recorded migration:
+Each migration is one Go source file. That file holds the migration's identifier, description, forward migration and
+reverse migration. The runner sees this interface:
+
+```go
+package schemamig
+
+type Migration interface {
+    ID() string                                 // YYYY_MM_DD_HHMMSS__short_description
+    Description() string                        // one line, shown by status, dry runs and logs
+    Up(ctx context.Context, tx pgx.Tx) error    // forward migration, inside the runner's transaction
+    Down(ctx context.Context, tx pgx.Tx) error  // reverse migration; ErrIrreversible when there is none
+    Reversible() bool                           // explicit: false for the baseline and irreversible migrations
+    DataLoss() string                           // what Down destroys ("" only when Reversible() is false)
+}
+```
+
+A migration file is declarative and uses a small helper. Example: `internal/opstats/migrations/2026_12_05_120000__add_crawler_telemetry.go`:
+
+```go
+package migrations
+
+var _ = register(schemamig.Def{
+    ID:          "2026_12_05_120000__add_crawler_telemetry",
+    Description: "crawler telemetry: 1-minute samples, 5-minute and hourly aggregates (#72)",
+    Up: schemamig.SQL(
+        `CREATE TABLE magnetico_stats.crawler_samples (...)`,
+        `CREATE INDEX ...`,
+    ),
+    Down:     schemamig.SQL(`DROP TABLE magnetico_stats.crawler_samples`),
+    DataLoss: "drops every crawler telemetry sample and aggregate",
+})
+```
+
+- **Statements and procedural logic.** SQL statements are literals in the file. When a data transformation genuinely
+  needs procedural logic, `Up` or `Down` is a function in the same file that works only through the given `pgx.Tx`, so
+  it stays inside the transaction. An irreversible migration says `Down: schemamig.Irreversible("reason")`; its
+  `Reversible()` is false.
+- **One package per schema.** The packages are `persistence/migrations`, `internal/ingest/pgqueue/migrations`,
+  `internal/opstats/migrations`, `internal/web/webschema/migrations` and `internal/migration/state/migrations`. Each
+  exports an ordered, validated list.
+- **Identifier.** The format is `YYYY_MM_DD_HHMMSS__short_description` (UTC, snake_case), validated by
+  `^\d{4}_\d{2}_\d{2}_\d{6}__[a-z0-9]+(_[a-z0-9]+)*$`. The file is named `<ID>.go`.
+- **File names and build constraints.** A repository test checks that every migration file is built on every
+  platform. A description that ends in a GOOS or GOARCH word (`_linux`, `_arm64`), or in `_test`, would otherwise turn
+  the file name into a build constraint.
+- **Ordering.** Migrations are ordered by identifier. A new migration must sort after every published one of its
+  schema. The runner refuses a pending migration that sorts before the newest applied one: an out-of-order list
+  would apply in different orders on different upgrade paths. A repository test checks format, uniqueness, sorting
+  and registration of every list.
+
+### Checksums and immutability
+
+The checksum of a migration is the SHA-256 of its source file. Each migrations package embeds its own files
+(`//go:embed *.go`), and the checksum of `<ID>.go` is computed from the embedded bytes after CRLF → LF normalisation.
+`.gitattributes` pins `eol=lf` for these files. The bytes come from the source tree, not from the compiled code, so
+the checksum is identical across builds, compilers and architectures.
+
+Any change to a published file changes its checksum, including a change to its procedural logic. Three layers keep
+that from passing silently:
+
+1. **Pinned list.** Each package has a `checksums.txt` (`<ID> <sha256>`) and a unit test that compares it with the
+   embedded files. A CI check against the merge target allows lines to be appended only: an existing line may not
+   change or disappear.
+2. **Closed logic.** A repository test (`go/types`) proves that a migration file references only its own file, the
+   standard library, `pgx`/`pgconn` and the frozen `schemamig` helpers (`Def`, `SQL`, `Irreversible`). A migration
+   that called `opstats.WindowMetricNames` or another package's DDL could change behaviour without changing its
+   file, so such references fail the test.
+3. **Runtime.** History records each checksum. A binary whose embedded checksum differs from the recorded one refuses
+   the schema (`ErrChecksumMismatch`), so a modified published migration fails closed on every upgraded database
+   instead of running differently.
+
+Published migrations are immutable, including comments. A fix is a new migration.
+
+Transactional only (D3): the runner wraps `Up` and `Down` in its transaction. Statements that cannot run in a
+transaction (`CREATE INDEX CONCURRENTLY`) are not supported until a real need appears.
+
+## 4. The frozen RC2 baseline
+
+The first migration of every schema is `2026_11_28_161112__rc2_baseline`: irreversible, and with no `DataLoss`.
+
+- **Frozen literal DDL.** Its file contains the RC2 DDL as literal statements, generated once from the `0.8.0-rc2` tag
+  by a committed one-off script. The DDL is fully expanded: every `magnetico_stats` column that RC2 generates from
+  `opstats.WindowMetrics`, `WindowSeconds` and the `tableSpec` definitions is written out, and so are the
+  `magnetico_web` tracker seed and the role-independent `magneticod` objects. Nothing in the file refers to the
+  living Go definitions. Adding a metric to `opstats.WindowMetrics` later can therefore not change the baseline or its
+  checksum; it needs a new migration that adds the column.
+- **Pinned catalog.** `testdata/rc2_catalog_<schema>.json` is a catalog snapshot (tables, columns, types, defaults,
+  constraints, indexes, triggers, functions, sequences, comments) captured from the RC2 tag's initialisation by the
+  same script and never regenerated. A test creates each schema from the baseline alone and compares its catalog
+  with the snapshot.
+- **The live verifiers become test oracles.** A drift test applies baseline + all migrations and checks the result
+  with today's exact verifiers, kept as test helpers. This proves that the structure the runtime code expects (for
+  example the statistics writer's column list built from `WindowMetrics`) equals the structure the migrations
+  produce. It replaces the exhaustive startup comparison as the guard against drift between code and migrations.
+- **Frozen adoption verifiers.** Adoption (§5) uses frozen copies of the RC2 verifiers (`verifyRC2…`). They compare
+  against literal expected structures, not against the living Go definitions, so they cannot drift either. A test
+  runs each against the baseline-only schema.
+- **Pinned digest.** The baseline file's checksum is pinned like any other. The DDL text it was generated from is
+  also pinned: a digest of the RC2 tag's rendered DDL, computed by the script and recorded in the test.
+
+Once the runner exists, schema initialisation (`migrate *-schema-init`) runs baseline + all migrations through it. The
+current creation code (`persistence.InitSchema`'s DDL, `opstats` `tableSpec.ddl()`, `webschema` DDL) is no longer used
+to create schemas. The parts that runtime code reads (column lists, names) stay where they are and are covered by the
+drift test.
+
+## 5. History table, adoption and verify-only mode
+
+One table per schema (D1):
 
 ```sql
 CREATE TABLE <schema>.schema_migrations (
@@ -62,244 +171,447 @@ CREATE TABLE <schema>.schema_migrations (
     checksum    bytea       NOT NULL CHECK (octet_length(checksum) = 32),
     applied_at  timestamptz NOT NULL DEFAULT now(),
     duration_ms bigint      NOT NULL CHECK (duration_ms >= 0),
-    app_version text        NOT NULL,          -- buildinfo version of the binary that applied it
-    adopted     boolean     NOT NULL DEFAULT false  -- true only for an RC2 baseline recorded by adoption
+    app_version text        NOT NULL,              -- buildinfo version of the binary that applied it
+    adopted     boolean     NOT NULL DEFAULT false -- true only for an RC2 baseline recorded by adoption
 );
 ```
 
-Why per schema and not one central table (decision D1): the schemas have different owners and privileges; the
-statistics schema is optional and documented as disposable (`DROP SCHEMA magnetico_stats CASCADE` must also drop its
-history); `magnetico_migration` is dropped by `migrate cleanup`. A central table would outlive or contradict them.
+The existing version tables (`schema_version`, `ingest_version`, `stats_version`, `web_version`, the operational
+marker) stay at their values (D2). They mark the schema *generation* and are not the authoritative migration history.
+The legacy-database guards keep reading them, and RC2 binaries keep refusing a schema they do not understand.
 
-The existing version tables (`schema_version`, `ingest_version`, `stats_version`, `web_version`, operational marker)
-stay and stay at `{1}` (decision D2). They keep marking the 0.8.0 generation, the legacy-database guards keep reading
-them, and RC2 binaries keep refusing a schema they do not understand (their exact verifiers fail on new objects).
+**Adoption** happens once per existing RC2 schema, and it **writes**: it creates `<schema>.schema_migrations` and
+inserts the baseline row with `adopted = true`. It creates, alters and drops nothing else. It runs in one transaction
+under the locks of §6:
 
-## 5. The runner
+1. `SET LOCAL lock_timeout`.
+2. The frozen RC2 verifier proves the exact RC2 structure.
+3. Create the history table and insert the baseline row.
+4. `COMMIT`.
 
-```go
-package schemamig
+A verifier mismatch rolls back and refuses with the verifier's details. The schema is then byte-identical to before.
 
-type Migration struct {
-    ID  string
-    SQL string        // executed as one multi-statement simple-protocol Exec
-    sum [32]byte
-}
+**Verify-only mode** (automatic schema migration disabled, or a read-only command) never writes. An RC2 schema that
+still needs adoption stays untouched and produces an actionable diagnostic, for example:
 
-type Set struct {
-    Schema     string
-    Migrations []Migration           // validated: format, unique, strictly sorted
-    Adopt      func(ctx, pgx.Tx) error // exact RC2 verifier; nil for schemas without an RC2 predecessor
-}
-
-type Options struct {
-    Apply       bool          // false: verify only (opt-out / restricted role)
-    LockTimeout time.Duration // PostgreSQL lock_timeout per migration (default 5 s)
-    LockRetries int           // retries after a lock timeout (default 3, jittered backoff)
-    AppVersion  string
-    Log         func(Event)   // structured progress events
-}
-
-func Run(ctx context.Context, pool *pgxpool.Pool, s Set, o Options) (Report, error)
-func Status(ctx context.Context, q Querier, s Set) (Status, error) // read-only, for `migrate status` and dependents
+```
+schema migration magnetico_web: the schema is an 0.8.0-rc2 schema without migration history (adoption pending);
+automatic schema migration is disabled: run `magnetico migrate schema up --schema magnetico_web` with the role
+that owns the schema, then start again
 ```
 
-`Run`, in order:
+The process then behaves as for any pending migration (§10): a mandatory schema exits non-zero, and statistics are
+disabled.
 
-1. Acquire a **session** advisory lock on a dedicated connection (`pg_advisory_lock`, new registry key
-   `advisory.SchemaMigrate`, one key for all schemas: migrations are rare and one key cannot deadlock). While
-   waiting, log once after 5 s which backend holds it. The explicit `*-schema-init` commands take the same lock, so
-   an init and a startup migration can never interleave. The lock is released when the connection closes, also on a
-   crash.
-2. Classify the schema (read-only):
-   - absent → `ErrSchemaAbsent` (services: actionable "run `magnetico migrate <x>-schema-init`"; stats: disabled);
-   - present, version marker ≠ {1} or legacy objects → refuse (existing errors, unchanged);
-   - present without `schema_migrations` → **adoption candidate**;
-   - present with `schema_migrations` → compare history.
-3. Compare history with the embedded list:
-   - an applied id not in the list → `ErrUnknownMigration` ("the database was migrated by a newer release; this
-     binary does not downgrade");
-   - an applied id with a different checksum → `ErrChecksumMismatch` (published migrations are immutable);
-   - a pending id that sorts before the newest applied id → `ErrOutOfOrder`;
-   - otherwise the pending list is the suffix of the embedded list.
-4. Nothing pending → log "up to date", release the lock, done. No write, no DDL.
-5. Pending and `Apply == false` → `ErrPending` with the list and the manual command.
-6. Adoption (once per schema): in one transaction, `SET LOCAL lock_timeout`, run `Adopt` (the existing exact RC2
-   verifier, frozen as `verifyRC2…`), create `schema_migrations`, insert the baseline with `adopted = true`. A
-   mismatch rolls back and refuses with the verifier's details. No object is created, altered or dropped.
-7. Apply each pending migration in its own transaction: `SET LOCAL lock_timeout`, execute the SQL, insert the history
-   row (duration measured in Go), `COMMIT`. Log `[ok]` only **after** the commit returned. On any error: roll back,
-   log `[failed]` with the PostgreSQL error code and message (the SQL is ours; no data values are logged), stop, and
-   return the error. Earlier migrations of the same run stay committed; the failed one is not recorded.
-8. A lock timeout (SQLSTATE `55P03`) is retried up to `LockRetries` times with jittered backoff, then reported as
-   "the migration could not lock <table>: another session holds it; retried N times". This keeps an `ALTER TABLE` on
-   a busy table from queueing behind a long query and blocking every request behind itself.
+The prohibitions stay:
 
-A re-run after any failure starts again from step 1: committed migrations are skipped by history, the failed one is
-retried. An interrupted process (kill, OOM, power loss) leaves at most one open transaction, which PostgreSQL rolls
-back, and a session lock, which the server releases with the connection.
+- no modification of a legacy database (the `persistence` legacy-family checks and version markers run before any
+  classification);
+- no destructive repair: a mismatched schema is refused, never "fixed";
+- no automatic downgrade: unknown, newer history is refused.
 
-## 6. Ownership and startup order
+## 6. Lock order and coordination with the legacy data migration
 
-| Process | Migrates (owner) | Checks read-only (dependency) | Mandatory? |
-|---|---|---|---|
-| `ingest` | `magneticod`, `magnetico_ingest`, `magnetico_stats` if present | — | stats optional |
-| `web` | `magnetico_web` | `magneticod` fully migrated | yes |
-| `migrate *` (CLI) | `magnetico_migration` when the command opens it | `magneticod` fully migrated | yes |
-| `migrate *-schema-init` | create baseline + apply all of that schema | as today | yes |
-| `ingest crawler …`, `web user …` (operator CLI) | nothing | their schemas fully migrated | yes |
-
-Startup sequence of a service: parse configuration → connect → migrate owned schemas in a fixed order
-(`magneticod`, `magnetico_ingest`, `magnetico_stats` for ingest) → check dependencies → existing verification that
-still applies (extension `pg_trgm`, role privileges, `fsync`, import complete) → start background work and listeners.
-
-"Fully migrated" for a dependency = `Status` reports no pending, no unknown and no mismatched migration. A web process
-that finds `magneticod` behind exits non-zero with: `schema magneticod is behind this release (pending: <ids>); it is
-migrated by magnetico ingest: update and start ingest; this process exits and will be restarted`. No coordinator, no
-polling loop: `restart: unless-stopped` retries.
-
-**Statistics stay optional.** Absent `magnetico_stats`: statistics disabled, as today. Present: ingest migrates it. A
-stats migration failure, unknown or mismatched stats history, or missing privileges disables statistics with one
-error line and ingest continues (decision D7). The admin pages already show "statistics unavailable".
-
-**Explicit initialisation stays.** No service creates an absent schema. The legacy safeguards are unchanged:
-`magneticod` is only touched when `persistence`'s existing legacy-family checks pass and `schema_version = {1}`.
-
-## 7. Configuration and CLI
-
-| Setting | Default | Meaning |
+| Lock | Kind | Held by |
 |---|---|---|
-| `MAGNETICO_INGEST_AUTO_MIGRATE` / `--auto-migrate` | `true` | apply pending migrations of the owned schemas at startup |
-| `MAGNETICO_WEB_AUTO_MIGRATE` / `--auto-migrate` (YAML `web.autoMigrate`) | `true` | same for `magnetico_web` |
-| `MAGNETICO_INGEST_MIGRATE_LOCK_TIMEOUT`, `MAGNETICO_WEB_MIGRATE_LOCK_TIMEOUT` | `5s` | `lock_timeout` per migration |
+| `MigrationRun` | session, dedicated connection | legacy data migration runs, for their whole lifetime: `torrents` (import and resume), `torrents retry-errors`, `verify-decode`, `verify-content`, `errors export`, `cleanup`; and, briefly, a schema migration of `magneticod` or `magnetico_migration` (below) |
+| `SchemaMigrate` (new key in `internal/advisory`) | session, dedicated connection | every schema migration, schema rollback and schema initialisation, for its whole duration |
+| `TorrentSchemaInit`, `IngestSchemaInit`, `StatsSchemaInit`, `WebSchemaInit`, `UsersMigration` | transaction | inside each migration or rollback transaction of the matching schema (`UsersMigration` for `magnetico_web`, next to `WebSchemaInit`); by the existing writers as today |
 
-With auto-migration off, a service with pending migrations exits non-zero: `schema magnetico_web: 2 pending
-migrations (<ids>); automatic migration is disabled: run magnetico migrate up --schema magnetico_web with a role that
-owns the schema`.
+**Order: `MigrationRun` → `SchemaMigrate` → transaction locks.** Nobody takes them in another order:
 
-New commands (same DSN flags and environment as the other `migrate` commands):
+- legacy data migration commands already hold `MigrationRun`, and then take `SchemaMigrate` for their own schema
+  migration of `magnetico_migration`;
+- the legacy users import takes only `UsersMigration` (transaction);
+- services take `MigrationRun` (try only) before `SchemaMigrate`.
 
-- `magnetico migrate status [--schema S|all]`: applied, pending, unknown and mismatched migrations per schema;
-  read-only; exit 0 only when every present schema is up to date.
-- `magnetico migrate up [--schema S|all] [--dry-run]`: the same runner as the services; `--dry-run` prints the plan
-  and writes nothing. `magnetico_stats` is skipped when absent.
+No cycle is possible.
 
-**Restricted runtime roles.** Before applying, the runner checks `has_schema_privilege(current_user, schema, 'CREATE')`
-and table ownership of the objects a migration needs; without them it fails early with "role X cannot alter schema S:
-run `magnetico migrate up` with the owning role, then start with MAGNETICO_…_AUTO_MIGRATE=false". The runtime
-privilege checks (`webschema.Verify(Runtime)`, `opstats.MissingPrivileges`) add `SELECT` on `S.schema_migrations`,
-which a restricted role needs to verify history. A separate migration DSN for services is not proposed now
-(decision D6).
+**No schema change under a running legacy operation.** Before it migrates or rolls back `magneticod` or
+`magnetico_migration`, the runner takes `MigrationRun` with `pg_try_advisory_lock` on its own dedicated connection and
+holds it until those schemas are done.
 
-## 8. Logging
+- **Busy.** An import, retry, verification, export or cleanup is running. The runner refuses before any write: `schema
+  migration magneticod: a legacy data migration operation is running on this database; the schema migration is
+  postponed`. A service exits non-zero and its restart policy retries later. The legacy commands' "lock busy" message
+  gains "or a schema migration".
+- **Free.** No such operation can start until the runner releases the lock. `magnetico_ingest`, `magnetico_stats` and
+  `magnetico_web` migrations do not need `MigrationRun`, because no legacy operation writes those schemas. The users
+  import is serialised against `magnetico_web` migrations by `UsersMigration` inside both transactions, and it checks
+  inside its transaction that `magnetico_web` history is exactly the list it knows.
 
-Ingest and the CLI print plain lines, web uses its `slog` logger with the same message text. Examples:
+**Incomplete imports and resume compatibility.**
 
-```
-schema magnetico_web: 2 pending migrations (latest applied 2026_11_28_161112__rc2_baseline)
-schema magnetico_web: applying 2026_11_29_004100__add_crawler_telemetry_schema
-schema magnetico_web: [ok] 2026_11_29_004100__add_crawler_telemetry_schema (132 ms)
-schema magnetico_web: up to date (2 migrations)
-schema magneticod: adopting the existing 0.8.0-rc2 schema as 2026_11_28_161112__rc2_baseline (structure verified)
-schema magnetico_ingest: [failed] 2026_12_03_101500__add_column_x after 5004 ms: SQLSTATE 55P03 lock timeout (retried 3 times); nothing was recorded
-schema magnetico_stats: unknown migration 2027_01_10_090000__x in history (written by a newer release); statistics disabled
-```
+- Ingest already refuses to start while a `migrate torrents` import is incomplete (`pgqueue.ErrImportIncomplete`).
+  That check moves before any schema migration, so a service never migrates `magneticod` under an incomplete import.
+- An operator can still run `magnetico migrate schema up --schema magneticod` between an interruption and a resume
+  (`MigrationRun` is free then). That is allowed, under an authoring rule: a `magneticod` migration must keep the
+  import's write path valid (additive changes, defaults for new `NOT NULL` columns), and every `magnetico_migration`
+  migration must keep the run state of an interrupted run readable and resumable.
+- A test interrupts an import running on the baseline schema, applies a synthetic later migration, resumes with the
+  new binary, and passes `verify-content`.
+- Resuming with an *older* binary after a newer one migrated is refused (unknown history: no downgrade).
 
-## 9. Container upgrade order
+## 7. The lock connection and its release
+
+- **Dedicated connection.** The session advisory lock lives on a dedicated `*pgx.Conn` from `pgx.Connect`, never on a
+  pooled connection. Returning a pooled connection to `pgxpool` keeps its PostgreSQL session, and its session locks,
+  alive, so a pooled holder would leak the lock to whatever borrows that connection next. The migration and rollback
+  transactions run on the same connection. If the connection dies, PostgreSQL rolls back its open transaction and
+  releases its locks together. The pattern follows the existing `state.RunLock`.
+- **Bounded acquisition.** The runner polls `pg_try_advisory_lock` every 250 ms (jittered), with no blocking
+  `pg_advisory_lock` call to cancel. After 5 s it logs once which backend holds the key (`pg_locks` +
+  `pg_stat_activity`: pid, application name, state; no query text). Context cancellation stops the wait between
+  polls. The total wait is bounded by `…_SCHEMA_MIGRATE_WAIT` (default 10 min for services; the CLI waits until
+  interrupted unless `--wait` is given). When the bound expires, a service exits non-zero.
+- **Release on every path.** A `defer`, registered right after the connection is opened, runs on success, error,
+  context cancellation and panic. It runs `pg_advisory_unlock` for each key held, under a fresh
+  `context.WithTimeout(context.Background(), 5 s)`, because the caller's context may already be cancelled. Then it
+  **always closes the connection** under another fresh 5 s context. Closing sends Terminate and ends the backend, which
+  releases every session lock even if the unlock failed or was never reached. The connection is not reused.
+- **A half-open connection** (network loss, frozen client) is what can keep a lock after the client gave up. The lock
+  connection therefore sets per-session TCP keepalives (`tcp_keepalives_idle = 30`, `tcp_keepalives_interval = 10`,
+  `tcp_keepalives_count = 3`), so the server ends such a backend within about a minute. Migration transactions also
+  set `idle_in_transaction_session_timeout` (60 s) so that a stuck client cannot hold table locks.
+- **Lock loss.** Any error on the lock connection counts as lock loss. The runner stops; the open transaction cannot
+  commit on a dead connection.
+- **Documented bounds:** waiting ≤ `…_SCHEMA_MIGRATE_WAIT`, release ≤ 10 s on the client side, and a server-side
+  backstop of about 60 s for a dead client.
+- **Tests:** cancellation while waiting, during a migration and after the last one; a failing migration; a panic in
+  `Up`; and `pg_terminate_backend` of the lock session. After each, another session sees no advisory lock with the key
+  in `pg_locks` and no backend of the runner in `pg_stat_activity`, and a new run acquires the lock immediately.
+
+## 8. Runner algorithm, failures and ambiguous COMMIT
+
+`Run(ctx, conn, set, opts)`, under the locks:
+
+1. **Classify (read-only).**
+   - absent → `ErrSchemaAbsent` (services: "run `magnetico migrate <x>-schema-init`"; statistics: disabled);
+   - legacy objects, or a version marker other than the 0.8.0 generation → refuse (existing errors, unchanged);
+   - present without `schema_migrations` → adoption candidate (§5);
+   - present with `schema_migrations` → compare history.
+2. **Compare history with the embedded list** (read-only):
+   - an applied id not in the list → `ErrUnknownMigration` ("migrated by a newer release; this binary does not
+     downgrade");
+   - a different checksum → `ErrChecksumMismatch`;
+   - a pending id sorting before the newest applied one → `ErrOutOfOrder`;
+   - otherwise the pending list is a suffix of the embedded list.
+3. **Up to date** → log once, release, done. No write, no DDL.
+4. **Pending in verify-only mode** → `ErrPending`, which lists the ids and the manual command. Nothing is written.
+5. **Adoption if needed** (§5), then **each pending migration in its own transaction**, in this order:
+   1. `SET LOCAL lock_timeout`, `SET LOCAL idle_in_transaction_session_timeout`, and the schema's transaction lock.
+   2. **Insert the history row first**, with `duration_ms = 0`.
+   3. Run `Up`.
+   4. Update `duration_ms`, measured in Go.
+   5. `COMMIT`.
+
+   Inserting the history row first is a structural guard: if the migration was in fact already applied, the primary
+   key rejects the insert before `Up` runs, and the transaction rolls back. A migration can therefore never be
+   executed twice.
+6. **`[ok]`** is logged only after `COMMIT` returned success.
+7. **A lock timeout** (SQLSTATE `55P03`) inside the transaction, before `COMMIT`, is retried up to 3 times with
+   jittered backoff (D4). Then the runner fails with "could not lock <relation>: another session holds it; retried
+   3 times".
+8. **Any other error before `COMMIT`** → rollback, `[failed]` with the SQLSTATE and message (the SQL is ours, and no
+   data values are logged), stop, return. Earlier migrations of this run stay committed, and the failed one is not
+   recorded.
+
+**Ambiguous COMMIT.**
+
+- **What can happen.** If the connection fails while `COMMIT` is in flight, or its result is lost, the transaction
+  may or may not have committed. The runner never retries and never assumes either outcome. It logs `schema migration
+  <schema>: [unknown] <id>: the connection failed during COMMIT; the outcome is reconciled from history at the next
+  run`, stops (the connection is gone, so its locks are released), and returns `ErrCommitOutcomeUnknown`. The process
+  exits non-zero.
+- **Reconciliation.** The DDL and the history row commit or roll back together. The next run reads history under the
+  lock: if the commit happened, the id is applied and skipped; if not, it is pending and applied once. The
+  history-first insert rejects even a mistaken second attempt.
+- **Focused test.** A TCP proxy between the runner and PostgreSQL, in the style of the existing
+  `verify_ambiguous_finish_test.go` `finishProxy`, forwards `COMMIT`, lets the server commit, and cuts the connection
+  before the reply reaches the client.
+  - The run returns `ErrCommitOutcomeUnknown` and logs `[unknown]`, never `[ok]`.
+  - A second run logs "up to date" for that id, and history contains it exactly once.
+  - The migration's effect exists once: its `Up` creates a table and inserts a row with a unique key.
+  - The mirror case cuts the connection before `COMMIT` reaches the server. History lacks the id, and the second run
+    applies it once.
+
+A re-run after any failure starts again from the classification. An interrupted process (kill, OOM, power loss)
+leaves at most one open transaction, which PostgreSQL rolls back, and session locks, which the server releases with
+the backend.
+
+## 9. Read-only operations stay read-only
+
+Opening `magnetico_migration` does not by itself migrate it. Only commands that already write operational state may
+apply its pending migrations (D8, restricted), and only while they hold `MigrationRun` (§6). Read-only commands never
+write, adopt or migrate any schema:
+
+| Command | Class | `magnetico_migration` | Other schemas |
+|---|---|---|---|
+| `migrate torrents` (import, resume) | mutating (writes runs, errors, target data) | adoption + pending migrations, after the existing exact-v1 → v2 upgrade | `magneticod` must be up to date (read-only check; else `ErrPending` naming `migrate schema up --schema magneticod`) |
+| `migrate torrents retry-errors` | mutating | as above | as above |
+| `migrate verify-decode`, `migrate verify-content` | mutating on operational state only (verification runs and issues); read-only on torrent data | as above | read-only check |
+| `migrate cleanup --execute` | mutating (drops the schema with its history) | none: the gates accept any schema version this binary knows; unknown history refuses | read-only check |
+| `migrate cleanup` (default preview, `--dry-run`) | read-only | read-only status only | none |
+| `migrate errors export` | read-only forensic export (fail-open) | read-only status: exports what exists for every version this binary knows (pending migrations reported in the header); unknown history is reported and only the baseline tables are exported | none |
+| `migrate users --dry-run`, `migrate users verify` | read-only | none | `magnetico_web` read-only status |
+| `migrate users` (final run) | mutating (`magnetico_web` data) | none | `magnetico_web` must be up to date (checked inside its transaction under `UsersMigration`) |
+| `migrate schema status`, `migrate schema up --dry-run`, `migrate schema down --dry-run` | read-only | read-only status | read-only status |
+
+The read-only status (`schemamig.Status`) uses only `SELECT`s in a `READ ONLY` transaction, never takes
+`SchemaMigrate`, and works with a role that has only `USAGE` + `SELECT`. Tests run every read-only command against a
+schema with pending migrations, with adoption pending, and with unknown history. Each test asserts that
+`pg_stat_user_tables` write counters, `pg_class` and the history are unchanged.
+
+## 10. Startup, ownership and every validation consumer
+
+| Process | Migrates (owner) | Checks read-only (dependency) | On failure |
+|---|---|---|---|
+| `ingest` | `magneticod`, `magnetico_ingest`, `magnetico_stats` if present | — | mandatory schemas: exit non-zero; statistics: disabled, ingestion continues (D7) |
+| `web` | `magnetico_web` | `magneticod` up to date; `magnetico_stats` status per request cache (below) | exit non-zero (D5) |
+| legacy migration commands | `magnetico_migration` (mutating commands only, §9) | `magneticod` / `magnetico_web` up to date | exit non-zero |
+| `migrate *-schema-init` | create baseline + apply all of that schema | as today | exit non-zero |
+| `ingest crawler …`, `web user …`, `web tracker …`, `dev seed-torrents` | nothing | their schemas up to date | exit non-zero |
+
+Service startup, in order:
+
+1. parse configuration;
+2. connect;
+3. legacy guards (including `ErrImportIncomplete` for ingest);
+4. schema migration of the owned schemas, in a fixed order: `magneticod`, `magnetico_ingest`, `magnetico_stats`;
+5. dependency checks;
+6. the checks that still apply: `pg_trgm`, role privileges, `fsync`;
+7. background work and listeners.
+
+**Every exact-structure verifier is replaced at its call sites**, so that a successfully migrated schema is never
+rejected afterwards by an RC2-era verifier:
+
+| Call site today | Becomes |
+|---|---|
+| `persistence.VerifySchema` (`MakeDatabase`/`verifyStartup`, `webdb`, `webschema` init, `pgqueue` init, `ingest crawler` CLI, legacy migration preflights and `target.VerifySchema`) | `magneticod` history status (up to date) + `pg_trgm` + legacy guards |
+| `pgqueue.VerifySchema` | `magnetico_ingest` history status |
+| `webschema.Verify(Runtime/Operator)`, `webschema.VerifyIn` | `magnetico_web` history status + the existing privilege checks (now also `SELECT` on `schema_migrations`) |
+| `opstats.Verify` in the **ingest statistics writer** (`prepare`) | `magnetico_stats` history status + `MissingPrivileges(RoleIngest)` |
+| `opstats.Verify` in the **web statistics reader** (`schemaState`) | `magnetico_stats` history status + `MissingPrivileges(RoleWeb)` |
+| `state.EnsureOperationalSchema` (mutating commands) | existing v1 → v2 upgrade, then adoption + pending schema migrations |
+| `state.InspectOperationalSchema` (read-only commands) | read-only history status (§9) |
+
+The exact verifiers survive only as the frozen adoption verifiers (§4) and as test oracles. A repository test fails
+if production code outside adoption calls them.
+
+**Web statistics without a web restart.** The web reader already re-evaluates `schemaState` inside its cached
+computations: overview every 10 s, series and crawler pages every 60 s. With history status it distinguishes:
+
+- **up**: history equals web's list;
+- **uninitialised**: absent;
+- **pending**: "the statistics schema is being upgraded by ingest; statistics return once ingest runs this release";
+- **unavailable**: unknown history from a newer release, a checksum mismatch, or missing privileges.
+
+When web starts before ingest, its statistics show *pending* and become available at the first cache refresh after
+ingest has committed the migration, without a web restart. A test covers it: start web, see pending, run the stats
+migration from another connection, advance the cache clock, see up. The ingest writer already re-runs `prepare` on
+every flush attempt while it is not ready (one log line per state change), so a second, older ingest instance that
+finds newer statistics history disables its statistics with one line and keeps ingesting.
+
+**Explicit initialisation stays.** No service creates an absent schema.
+
+## 11. Container upgrade order and multiple instances
 
 Arbitrary mixed versions are not supported; convergence after all containers run the same release is.
 
 | Order | What happens | Converges? |
 |---|---|---|
-| ingest first | New ingest migrates `magneticod`, `magnetico_ingest`, `magnetico_stats`. The old web keeps running on its startup verification; if it restarts before being updated, its RC2 exact verifier may refuse the changed `magneticod` and it restart-loops (transient). Then the new web migrates `magnetico_web` and starts. | yes |
-| web first | New web migrates `magnetico_web`. If the release changes `magneticod`, it finds it behind and exits with the message above, restart-looping until the new ingest has migrated it; then it starts. If the release does not change `magneticod`, it starts at once. The old ingest is unaffected by `magnetico_web` changes. | yes |
-| Watchtower | Updates and restarts containers in any order; one of the two cases above. | yes |
+| ingest first | The new ingest migrates `magneticod`, `magnetico_ingest` and `magnetico_stats`. The old web keeps serving with its startup verification done. If it restarts before being updated, its RC2 verifier refuses `magneticod` (the new `schema_migrations` table is an unexpected relation) and it restart-loops until updated (transient). The new web then migrates `magnetico_web` and starts. | yes |
+| web first | The new web migrates `magnetico_web`. If the release changes `magneticod`, the web finds it behind, exits non-zero with an actionable message and restart-loops until the new ingest has migrated it. If the release does not change `magneticod`, the web starts at once. Its statistics show *pending* until ingest has migrated `magnetico_stats` (§10). | yes |
+| several ingest instances | The first new instance to take `SchemaMigrate` migrates. The others wait on the lock and then find the schemas up to date. Old instances keep running on the migrated schema until they are updated, which is why `magneticod` and `magnetico_ingest` migrations must be additive (rule below). | yes |
+| Watchtower | Updates and restarts containers in any order: one of the cases above. | yes |
 
-Guideline for authors (not enforced): a migration of a schema read by both services (`magneticod`) should be additive
-(expand first, contract in a later release) so the old process keeps working during the window.
+**Authoring rule** (checked in review): a migration of a schema used by both services or by several instances
+(`magneticod`, `magnetico_ingest`) is additive: expand first, contract in a later release, so that the previous
+release keeps working during the window.
 
 The crawler has no database; its compatibility with ingest is the HTTP API and is out of scope.
 
-## 10. RC2 adoption per schema
+## 12. Explicit schema rollback
 
-| Schema | Baseline id | Adoption verifier (frozen copy of today's code) |
+Rollback is an explicit operator action and never part of startup.
+
+```
+magnetico migrate schema down --schema S (--to <ID> | --steps N) [--dry-run] [--drop-history] [--allow-other-sessions]
+```
+
+- **Order.** Applied migrations are rolled back newest first, down to (excluding) `--to`, or the last `N`.
+- **Before anything runs,** the whole sequence is checked. If any migration in it is irreversible, the command
+  refuses with its id and reason, and nothing runs. The RC2 baseline is irreversible, so `--to` can never go below it.
+- **Each step is one transaction:**
+  1. `SET LOCAL` timeouts and the schema's transaction lock;
+  2. **delete the history row first** (exactly one row, or abort);
+  3. run `Down`;
+  4. `COMMIT`.
+- **Same guarantees as forward migrations:** `SchemaMigrate`, `MigrationRun` for `magneticod`/`magnetico_migration`,
+  the lock connection of §7, lock-timeout retries, `[ok]` only after `COMMIT`, and ambiguous-COMMIT reconciliation
+  (the next run reads history: a step that committed is gone from it).
+- **Failure.** A failing `Down` rolls back with its history row intact. Earlier steps of the run stay rolled back, and
+  the command exits non-zero. A re-run continues from the current history.
+- **Data loss.** Every reversible migration states what `Down` destroys (`DataLoss`; empty is not allowed). The dry
+  run prints the sequence with each id, description and data-loss statement. The real run prints them again before
+  starting.
+- **Dry run.** `--dry-run` reports the proposed rollback sequence, or the refusal, with read-only status only. It
+  writes nothing and takes no lock.
+- **Other sessions.** A newer service that restarts would re-apply the rolled-back migrations. The command therefore
+  refuses while other client backends are connected to the database, unless `--allow-other-sessions` is given. This
+  is the same check `migrate users` makes on its source. The operator guide says: stop the services, or set
+  `…_SCHEMA_AUTO_MIGRATE=false`, before rolling back.
+- **Use the newer binary.** Rollback must be performed with the **newer binary** (the one that knows the `Down` code)
+  **before** deploying the older version. The older binary does not know the newer migrations and refuses their
+  history (no downgrade).
+- **Rolling back to RC2** (D10). RC2 binaries refuse any schema that contains `schema_migrations` (§1). With history
+  reduced to the adopted (or freshly initialised) baseline, `--drop-history` drops `schema_migrations` in one
+  transaction. Before committing, that transaction runs the frozen RC2 verifier and refuses if the remaining
+  structure is not exactly RC2. Only this flag removes a history table. Afterwards the schema is an exact RC2 schema
+  again, and the next 0.8.x start adopts it again.
+
+**Rollback tests:**
+
+- forward → rollback → forward for a synthetic reversible migration per schema, with catalog and data digests compared
+  at each step;
+- an irreversible migration in the sequence → refusal before any change;
+- a `Down` that fails → rolled back, history intact, re-run succeeds after the fix;
+- ambiguous COMMIT of a rollback step (proxy) → reconciled;
+- **the previous version can use the restored schema:**
+  - after rolling back a synthetic migration, a binary built with a test-only tag that lacks that migration starts
+    against the schema;
+  - after `--drop-history`, the frozen RC2 verifier accepts every schema;
+  - during validation (not in CI), the actual `0.8.0-rc2` binary is started once against such a disposable database.
+
+## 13. Configuration and CLI
+
+| Setting | Default | Meaning |
 |---|---|---|
-| `magneticod` | `2026_11_28_161112__rc2_baseline` | `persistence.VerifySchema` logic (objects, `schema_version = {1}`, no legacy families) |
-| `magnetico_ingest` | same id | `pgqueue.verifySchema` |
-| `magnetico_stats` | same id | `opstats.verify` |
-| `magnetico_web` | same id | `webschema.inspect` = `stateOK` |
-| `magnetico_migration` | same id | exact v2 as validated by `state.EnsureOperationalSchema`; its existing exact-v1 → v2 upgrade (04A data) runs first and stays as it is |
+| `MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE` / `--schema-auto-migrate` | `true` | apply pending schema migrations (and adoption) of the owned schemas at startup |
+| `MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE` / `--schema-auto-migrate` (YAML `web.schemaAutoMigrate`) | `true` | same for `magnetico_web` |
+| `MAGNETICO_{INGEST,WEB}_SCHEMA_MIGRATE_LOCK_TIMEOUT` | `5s` | `lock_timeout` per migration transaction |
+| `MAGNETICO_{INGEST,WEB}_SCHEMA_MIGRATE_WAIT` | `10m` | maximum wait for `SchemaMigrate` before exiting non-zero |
 
-The same id in every schema is intentional: history tables are per schema. After this change the verifiers are used
-only for adoption and are renamed so that nothing calls them on an ordinary start.
+With automatic schema migration off, a service with pending migrations, or with adoption pending, exits non-zero with
+the manual command (§5). A separate migration DSN for services is not added (D6). Restricted roles use the manual
+mode:
 
-**Schema equivalence test.** For every schema, "fresh init (baseline + all migrations)" and "RC2 DDL + adoption + all
-migrations" must yield identical catalogs (tables, columns, types, defaults, constraints, indexes, triggers,
-functions, privileges), compared with a catalog query (no `pg_dump` dependency). This replaces the exhaustive startup
-comparison as the guard against drift between DDL and migrations.
+1. run `migrate schema up` with the owning role;
+2. start the services with `…_SCHEMA_AUTO_MIGRATE=false`.
 
-## 11. Validation plan (maps the issue's list)
+Before applying, the runner checks `has_schema_privilege(current_user, schema, 'CREATE')` and ownership of the
+relations a migration alters. Without them it fails before any write, naming the manual mode.
 
-All on disposable PostgreSQL 17, representative fixtures, no production-sized rehearsal.
+New commands, under `magnetico migrate schema` (same DSN flags and environment as the other `migrate` commands; the
+existing `schema-init`, `*-schema-init` and legacy data migration commands keep their names and semantics):
+
+- `magnetico migrate schema status [--schema S|all] [--json]` lists per schema the applied (with `adopted`),
+  pending, unknown and mismatched migrations. It is read-only and exits 0 only when every present schema is up to
+  date.
+- `magnetico migrate schema up [--schema S|all] [--dry-run] [--wait D]` uses the same runner as the services.
+  `--dry-run` prints the plan (adoption, ids, descriptions) and writes nothing. `magnetico_stats` is skipped when
+  absent.
+- `magnetico migrate schema down …` is described in §12.
+
+## 14. Logging
+
+Ingest and the CLI print plain lines. Web uses its `slog` logger with the same message text. The SQL is ours, and
+neither data values nor DSNs are logged.
+
+```
+schema migration magnetico_web: 2 pending (latest applied 2026_11_28_161112__rc2_baseline)
+schema migration magnetico_web: applying 2026_12_05_120000__add_crawler_telemetry
+schema migration magnetico_web: [ok] 2026_12_05_120000__add_crawler_telemetry (132 ms)
+schema migration magnetico_web: up to date (2 migrations)
+schema migration magneticod: adopting the existing 0.8.0-rc2 schema as 2026_11_28_161112__rc2_baseline (structure verified)
+schema migration magneticod: waiting for the schema migration lock (held by pid 4711, application magnetico-ingest)
+schema migration magneticod: a legacy data migration operation is running on this database; the schema migration is postponed
+schema migration magnetico_ingest: [failed] 2026_12_10_101500__add_column_x after 5004 ms: SQLSTATE 55P03 lock timeout (retried 3 times); nothing was recorded
+schema migration magnetico_ingest: [unknown] 2026_12_10_101500__add_column_x: the connection failed during COMMIT; the outcome is reconciled from history at the next run
+schema migration magnetico_stats: unknown migration 2027_01_10_090000__x in history (written by a newer release); statistics disabled
+schema rollback magnetico_stats: [ok] 2026_12_05_120000__add_crawler_telemetry (41 ms; dropped every crawler telemetry sample and aggregate)
+```
+
+## 15. Validation plan
+
+All on disposable PostgreSQL 17 with representative fixtures; no production-sized rehearsal.
 
 | Scenario | Test |
 |---|---|
-| Fresh installation | init commands + start ingest and web in-process: every history complete, catalogs equal the equivalence fixture. |
-| RC2 adoption and upgrade | fixture built with the RC2 code path (the `0.8.0-rc2` DDL, frozen in the baseline) filled with real-shaped rows in every schema: torrents with blobs (`dev seed-torrents`), users, invitations, sessions, API and RSS tokens, crawlers, queue and quarantine rows, statistics buckets and snapshots, a migration run with errors. Start the new code with a synthetic later migration per schema; compare per-table row counts and ordered content digests before and after; history shows `adopted = true` baselines. |
-| Repeated startup | second start: no transaction writes (history unchanged, `pg_stat_user_tables` counters unchanged for `schema_migrations`), log "up to date". |
-| Concurrent attempts | N goroutines and two processes run `Run` at once; a hook pauses inside the first migration; exactly one applies each migration, the others wait and then report up to date. Deterministic (barrier, no sleeps). |
-| Interrupted / failed migration | a synthetic migration that fails → rolled back, not recorded, exit non-zero; fixed list → next run applies it. `pg_terminate_backend` of the migrating session mid-transaction → nothing recorded, lock released, re-run succeeds. |
-| Unknown / newer history | an extra id in history → `ErrUnknownMigration`, non-zero exit (mandatory) or statistics disabled (stats); a changed checksum → `ErrChecksumMismatch`. |
-| Skipping versions | lists v1..v3, database at v1 → v2 and v3 applied in order in one start. Out-of-order pending → refused. |
-| Restricted roles, manual mode | runtime role without `CREATE`: auto on → early privilege error; auto off → `ErrPending`; `migrate up` as owner → services start with the restricted role. |
-| Web-first and ingest-first | CLI end-to-end with two builds: the normal binary and one built with a test-only tag that adds a synthetic `magneticod` and `magnetico_web` migration. Both orders: the web restart-loops at most until ingest has migrated, then both run; data digests unchanged. |
-| Data preservation | covered by the digests above for torrents, users, invitations, tokens, crawler credentials, pending queues and statistics. |
+| Fresh installation | Schema initialisation commands, then ingest and web started in-process. Every history is complete, and the catalogs equal the drift oracle (§4). |
+| RC2 adoption and upgrade | A fixture built with the frozen RC2 baseline DDL and filled with real-shaped rows in every schema: torrents with blobs (`dev seed-torrents`), users, invitations, sessions, API and RSS tokens, crawlers, queue and quarantine rows, statistics buckets and snapshots, and a legacy migration run with errors. The new code starts with a synthetic later migration per schema. Per-table row counts and ordered content digests match before and after, and history shows `adopted = true` baselines. |
+| Verify-only | Automatic schema migration off with an RC2 schema: no write, actionable diagnostic, exit non-zero (statistics: disabled). |
+| Repeated startup | A second start writes nothing: history and `pg_stat_user_tables` counters for `schema_migrations` are unchanged, and the log says "up to date". |
+| Concurrent attempts | N goroutines and two processes run `Run` at once while a hook pauses the first migration. Exactly one applies each migration; the others wait, then report up to date. Deterministic (barrier, no sleeps). |
+| Lock release | §7 tests: every exit path, `pg_locks` checked from another session. |
+| Interrupted / failed migration | A failing synthetic migration is rolled back, not recorded, and the process exits non-zero; with the list fixed, the next run applies it. `pg_terminate_backend` mid-transaction: nothing recorded, lock released, re-run succeeds. |
+| Ambiguous COMMIT | §8 proxy test, both cut points, for a forward and a rollback step. |
+| Legacy coordination | A schema migration of `magneticod` while `verify-content` holds `MigrationRun`: postponed, nothing written. `verify-content` started during a schema migration: refused with the extended message. Interrupted import → `migrate schema up` → resume → `verify-content` passes. |
+| Read-only commands | §9: every read-only command against pending, adoption-pending and unknown histories writes nothing. |
+| Validation consumers | No call site of an exact verifier remains (repository test). Ingest writer and web reader accept a migrated statistics schema; web picks up statistics after ingest's migration without a restart. |
+| Unknown / newer history | An extra id in history → `ErrUnknownMigration`: non-zero exit (mandatory), or statistics disabled. A changed checksum → `ErrChecksumMismatch`. |
+| Skipping versions | Lists v1..v3 with the database at v1 → v2 and v3 applied in order in one start. Out-of-order pending → refused. |
+| Restricted roles, manual mode | A runtime role without `CREATE`: with automatic migration on, an early privilege error; with it off, `ErrPending`. After `migrate schema up` as the owner, the services start with the restricted role. |
+| Web-first and ingest-first | CLI end-to-end with two builds: the normal binary and one built with a test-only tag that adds a synthetic `magneticod` and `magnetico_web` migration. In both orders the web restart-loops at most until ingest has migrated, then both run, and the data digests are unchanged. |
+| Rollback | §12 tests. |
+| Immutability | Checksum pinning, append-only `checksums.txt` against the merge target, closed-logic check, platform-independent file names, and a frozen baseline that matches the pinned RC2 catalog. |
 
-Plus unit tests of identifier validation, checksum pinning, list sorting, history comparison and event logging, and a
-repository check that every migration list is registered and every advisory key comes from `internal/advisory`.
+Plus unit tests of identifier validation, history comparison and event logging, and the advisory registry check for
+`SchemaMigrate`.
 
-## 12. Documents to change with the implementation
+## 16. Decisions
 
-These normative texts currently forbid what this plan does and need the owner's approval:
+| # | Question | Decision |
+|---|---|---|
+| D1 | History table per schema or one central table? | **Approved:** per schema. |
+| D2 | Existing version markers? | **Approved:** kept as schema-generation markers, not as the authoritative history. |
+| D3 | Non-transactional migrations? | **Approved:** transactional only for now. |
+| D4 | `lock_timeout` and retries | **Approved:** 5 s, 3 retries with jitter. |
+| D5 | Web when `magneticod` is behind | **Approved:** exit non-zero; the restart policy retries. |
+| D6 | Separate migration DSN for services | **Approved:** not now; manual mode covers restricted roles. |
+| D7 | Statistics migration failure | **Approved:** statistics disabled, ingestion continues. |
+| D8 | Legacy migration commands migrate `magnetico_migration` | **Approved with restrictions:** mutating commands only, under `MigrationRun`; read-only commands never migrate (§9). |
+| D9 | Normative texts | **Approved:** amend the specs and `AGENTS.md` to distinguish explicit versioned upgrades from automatic schema repair and legacy data migration (§17). |
+| D10 | Rollback to RC2: may `migrate schema down --drop-history` drop `schema_migrations` when only the baseline remains, after the frozen RC2 verifier passes in the same transaction? Without it, an RC2 binary can never start on a schema that 0.8.x has adopted. | Recommended: yes, as specified in §12. |
+| D11 | Should `migrate schema down` refuse while other client backends are connected (override `--allow-other-sessions`)? | Recommended: yes; a restarting newer service would otherwise re-apply the migration. |
+| D12 | Checksum = SHA-256 of the migration's source file, made safe for procedural logic by the closed-logic check (§3)? The alternative, hashing only the declared SQL, cannot see procedural changes. | Recommended: the source file. |
+
+## 17. Documents to change with the implementation (D9)
 
 - `docs/specs/postgresql-persistence-v2.md` §2 ("expected schema version … fail fast") and §6 ("no implicit legacy
   migrations or production-altering data conversion on startup"): keep the legacy prohibition, allow versioned 0.8.0
-  migrations.
+  schema migrations, and define history status as the startup check.
 - `docs/specs/statistics-v1.md` and `AGENTS.md` ("Schemas are never repaired … `magnetico_stats` … never altered
-  automatically"): "never repaired; upgraded only by versioned migrations".
-- `docs/specs/web-v1.md` startup checks (§2.6 / §12): history instead of exact structure.
+  automatically"): schemas are never repaired and never downgraded automatically; they are upgraded only by versioned
+  schema migrations. Legacy data migration stays explicit and offline.
+- `docs/specs/web-v1.md` startup checks (§2.6 / §12): history status instead of exact structure.
+- Operator documents:
+  - `UPGRADE.md`: RC2 → RC3 is pull and restart with nothing manual; the restricted-role path; rollback.
+  - `docs/container.md`: restart policy and opt-out.
+  - `docs/web-deployment.md`.
+  - `docs/crawler.md`: the ingest section.
+  - `docs/operator-statistics.md`: the *pending* state.
+  - `docs/testing.md`: the new test classes.
+  - `docs/migration_0.8.0.md`: the terminology of §2 and the run-lock interaction.
+  - `docs/projects_differences.md` (table, rationale and diagrams): 0.8.0 gains automatic **versioned** schema
+    migrations, distinct from the removed `tgragnato` startup migrations.
 
-Operator documents: `UPGRADE.md` (RC2 → RC3: pull and restart, nothing manual; restricted-role path),
-`docs/container.md` (restart policy, opt-out), `docs/web-deployment.md`, `docs/crawler.md` (ingest section),
-`docs/operator-statistics.md`, `docs/testing.md` (new test classes), and `docs/projects_differences.md` (table,
-rationale and diagrams: 0.8.0 gains automatic **versioned** migrations, distinct from the removed `tgragnato`
-startup migrations).
+## 18. Implementation steps (one PR, separate commits)
 
-## 13. Implementation steps (one PR, separate commits)
+1. `internal/schemamig`: interface, `Def`/`SQL`/`Irreversible`, identifiers, source-file checksums, history, lock
+   connection, runner, status, rollback, events. Unit and PostgreSQL tests with synthetic sets: concurrency, failure,
+   unknown history, out-of-order, lock timeout, lock release, ambiguous COMMIT.
+2. Frozen RC2 baselines (generation script, pinned catalogs and digests), frozen adoption verifiers, drift oracles,
+   `checksums.txt` and the repository checks (closed logic, file names, append-only list in CI).
+3. Lock coordination: the `SchemaMigrate` key, `MigrationRun` try-lock for `magneticod`/`magnetico_migration`,
+   `UsersMigration` inside `magnetico_web` transactions, extended busy messages.
+4. Replacement of every validation consumer (§10), including the statistics writer and reader states.
+5. Startup integration: ingest (three schemas, statistics degradation), web (own schema, dependency, statistics
+   *pending*), legacy migration commands (mutating vs read-only, §9), operator CLIs (check only).
+6. `migrate schema status|up|down`, settings, privilege checks.
+7. End-to-end tests: RC2 fixture, both container orders, multiple ingest instances, rollback with the previous
+   version.
+8. Documentation and the approved spec and `AGENTS.md` amendments.
 
-1. `internal/schemamig`: runner, identifiers, checksums, history, events, lock; unit and PostgreSQL tests with
-   synthetic sets (concurrency, failure, unknown, out-of-order, lock timeout).
-2. Baselines and adoption for the five schemas; frozen RC2 verifiers; schema equivalence test.
-3. Startup integration: ingest (three schemas, stats degradation), web (own schema + dependency check), migrate CLI
-   (operational schema), operator CLIs (check only); exit codes and messages.
-4. `migrate status` / `migrate up`; settings `*_AUTO_MIGRATE`, `*_MIGRATE_LOCK_TIMEOUT`.
-5. Privilege checks for restricted roles.
-6. End-to-end upgrade tests (RC2 fixture, both container orders).
-7. Documentation and the approved spec amendments.
-
-No RC3 tag until the owner has reviewed the result. The telemetry schema (#72) then becomes the first real migration
-(`magnetico_stats` or a new schema, per its specification).
-
-## 14. Decisions for the owner
-
-| # | Question | Recommendation |
-|---|---|---|
-| D1 | History table per schema or one central table? | Per schema (§4). |
-| D2 | Keep the version tables frozen at {1}? | Yes; they mark the generation and keep RC2 binaries refusing. |
-| D3 | Support non-transactional migrations now? | No; add when a migration needs one, with an explicit idempotency rule. |
-| D4 | `lock_timeout` default and retries | 5 s, 3 retries with jitter, then fail. |
-| D5 | Web when `magneticod` is behind: exit (restart policy) or wait in-process? | Exit non-zero, as the issue states. |
-| D6 | Separate migration DSN for services with restricted roles? | Not now; manual `migrate up` + opt-out covers it. |
-| D7 | Statistics migration failure: disable statistics or exit? | Disable statistics, ingest continues. |
-| D8 | Should `migrate *` commands migrate `magnetico_migration` automatically? | Yes, same runner; the CLI owns it. |
-| D9 | Spec amendments in §12 | Approve the direction; exact wording comes with the implementation PR. |
+No RC3 tag until the owner has reviewed the result. The telemetry schema (#72) then becomes the first real schema
+migration.
