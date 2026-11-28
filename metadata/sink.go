@@ -108,7 +108,9 @@ type Sink struct {
 	outcomes        retrievalCounters
 	observe         func(RetrievalEvent)
 	warnf           func(format string, args ...any)
-	nestingWarned   atomic.Int64 // unix nanoseconds of the last nesting warning
+
+	nestingMu     sync.Mutex
+	nestingWarned time.Time // the last nesting warning (monotonic in production)
 }
 
 // NewSink keeps the historical signature; the active-leech limit is
@@ -154,15 +156,26 @@ func (ms *Sink) emit(ev RetrievalEvent) {
 }
 
 // warnTooDeep writes the throttled over-deep metadata warning. The text is
-// fixed: nothing peer-controlled is logged.
+// fixed: nothing peer-controlled is logged. The interval is measured on the
+// monotonic clock, so a wall-clock step cannot lengthen it.
 func (ms *Sink) warnTooDeep(now time.Time) {
-	last := ms.nestingWarned.Load()
-	if last != 0 && now.Sub(time.Unix(0, last)) < nestingWarnInterval {
+	ms.nestingMu.Lock()
+	if !ms.nestingWarned.IsZero() && now.Sub(ms.nestingWarned) < nestingWarnInterval {
+		ms.nestingMu.Unlock()
 		return
 	}
-	if ms.nestingWarned.CompareAndSwap(last, now.UnixNano()) {
-		ms.warnf("dropping peer metadata: bencode nesting deeper than %d levels", MaxNestingDepth)
-	}
+	ms.nestingWarned = now
+	ms.nestingMu.Unlock()
+	ms.warnf("dropping peer metadata: bencode nesting deeper than %d levels", MaxNestingDepth)
+}
+
+// metadataTooDeep reports a failure caused by over-deep metadata (rejected
+// at the verify stage), not by an over-deep extension handshake or
+// ut_metadata header: those are bounded by MaxExtensionNesting, are not
+// metadata and must not trigger (or use up) the metadata warning.
+func metadataTooDeep(err error) bool {
+	var ae *AttemptError
+	return errors.As(err, &ae) && ae.Stage == StageVerify && errors.Is(err, bencode.ErrNestingTooDeep)
 }
 
 // DroppedOnShutdown counts results discarded because the sink was terminating
@@ -246,7 +259,7 @@ func (ms *Sink) run(infoHash [20]byte, token uint64, peer net.TCPAddr) {
 			ms.deliver(*result)
 			return
 		}
-		if errors.Is(failure, bencode.ErrNestingTooDeep) {
+		if metadataTooDeep(failure) {
 			ms.warnTooDeep(time.Now())
 		}
 		f := ClassifyAttempt(ms.ctx.Err() != nil, failure)

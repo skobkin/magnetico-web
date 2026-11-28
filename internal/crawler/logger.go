@@ -68,47 +68,54 @@ func (l *Logger) Warnf(format string, args ...any)  { l.logf(LevelWarn, format, 
 func (l *Logger) Errorf(format string, args ...any) { l.logf(LevelError, format, args...) }
 
 // health tracks one remote operation (the existence lookup, delivery) across
-// failures and recoveries so that the log shows each outage once and its end
-// once. A recovery is reported only after an actual success, and only when
-// the outage itself was reported.
+// failures and recoveries. Tracking is separate from logging: every failure
+// updates the outage, whether or not a line is written, and the caller's own
+// throttle decides about each line. A recovery is reported only after an
+// actual success, and only when a line of that outage was written, so the log
+// never shows a recovery without a matching failure line.
 type health struct {
 	mu        sync.Mutex
 	failing   bool
 	since     time.Time // first failure of the current outage
 	attempts  uint64    // failed attempts in the current outage
 	reported  bool      // a failure line of the current outage was written
-	lastStart time.Time // when the last outage start was reported
+	lastStart time.Time // when the first line of the last reported outage was written
 }
 
-// startInterval bounds how often the start of an outage is reported, so a
-// flapping service cannot produce a pair of lines per flap.
+// startInterval bounds how often a new outage may be reported, across all
+// throttle keys, so a flapping service cannot produce a pair of lines per flap.
 const startInterval = time.Minute
 
-// failed records a failed attempt. start is true for the first failure after
-// a healthy period when its report is allowed now; the caller then writes the
-// outage line and calls reportedNow.
-func (h *health) failed(now time.Time) (start bool, attempts uint64, d time.Duration) {
+// outage describes the current outage after a failure.
+type outage struct {
+	attempts uint64        // failed attempts so far, including this one
+	since    time.Duration // time since the first failure
+	reported bool          // a line of this outage was already written
+	// mayReport is false while an unreported outage is within startInterval of
+	// the last reported one. Otherwise a line may be written, subject to the
+	// caller's own throttle.
+	mayReport bool
+}
+
+// failed records a failed attempt. When the caller writes a line about it, it
+// calls reportedNow.
+func (h *health) failed(now time.Time) outage {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.failing {
-		h.failing, h.since, h.attempts, h.reported = true, now, 1, false
-		start = h.lastStart.IsZero() || now.Sub(h.lastStart) >= startInterval
-		if start {
-			h.lastStart = now
-			h.reported = true
-		}
-		return start, h.attempts, 0
+		h.failing, h.since, h.attempts, h.reported = true, now, 0, false
 	}
 	h.attempts++
-	return false, h.attempts, now.Sub(h.since)
+	may := h.reported || h.lastStart.IsZero() || now.Sub(h.lastStart) >= startInterval
+	return outage{attempts: h.attempts, since: now.Sub(h.since), reported: h.reported, mayReport: may}
 }
 
-// reportedNow marks that a (throttled) failure line of the current outage was
-// written, so its recovery will be reported too.
-func (h *health) reportedNow() {
+// reportedNow records that a failure line of the current outage was written
+// at now, so its recovery will be reported too.
+func (h *health) reportedNow(now time.Time) {
 	h.mu.Lock()
-	if h.failing {
-		h.reported = true
+	if h.failing && !h.reported {
+		h.reported, h.lastStart = true, now
 	}
 	h.mu.Unlock()
 }

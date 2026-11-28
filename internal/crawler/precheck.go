@@ -152,7 +152,7 @@ func (p *Prechecker) process(ctx context.Context, batch []dht.Result) {
 		} else {
 			p.failures = 0
 			if ok, attempts, d := p.health.succeeded(p.now()); ok {
-				p.Log.Infof("precheck: the ingest existence lookup recovered after %d failed attempts over %s; hashes that ingest already stores are skipped again",
+				p.Log.Warnf("precheck: the ingest existence lookup recovered after %d failed attempts over %s; hashes that ingest already stores are skipped again",
 					attempts, d.Round(time.Second))
 			}
 			p.Counters.PrecheckExisting.Add(uint64(len(res.Exists)))
@@ -187,10 +187,12 @@ func (p *Prechecker) process(ctx context.Context, batch []dht.Result) {
 }
 
 // fail records an unusable lookup: lookups pause for a jittered exponential
-// window while intake continues fail-open. The start of an outage is logged at
-// once, a reminder at most once a minute while it lasts, and its end by
-// process after the next successful lookup. err is controlled text (the
-// client never includes response bodies, URLs or credentials).
+// window while intake continues fail-open. At most one line a minute is
+// written: the first one of an outage reports its start (with the attempts so
+// far when earlier ones were held back), later ones are reminders, and process
+// reports the end after the next successful lookup if a line was written. err
+// is controlled text (the client never includes response bodies, URLs or
+// credentials).
 func (p *Prechecker) fail(err error) {
 	p.Counters.PrecheckErrors.Add(1)
 	p.failures++
@@ -200,15 +202,20 @@ func (p *Prechecker) fail(err error) {
 	}
 	now := p.now()
 	p.pausedUntil = now.Add(p.jitter(d))
-	start, attempts, since := p.health.failed(now)
+	o := p.health.failed(now)
+	if !o.mayReport || (!p.lastLog.IsZero() && now.Sub(p.lastLog) < time.Minute) {
+		return
+	}
+	p.lastLog = now
+	p.health.reportedNow(now)
 	switch {
-	case start:
-		p.lastLog = now
-		p.Log.Warnf("precheck: the ingest existence lookup failed (%v); continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff", err)
-	case now.Sub(p.lastLog) >= time.Minute:
-		p.lastLog = now
-		p.health.reportedNow()
+	case o.reported:
 		p.Log.Warnf("precheck: the ingest existence lookup is still failing (%v; %d failed attempts over %s); continuing fail-open",
-			err, attempts, since.Round(time.Second))
+			err, o.attempts, o.since.Round(time.Second))
+	case o.attempts == 1:
+		p.Log.Warnf("precheck: the ingest existence lookup failed (%v); continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff", err)
+	default:
+		p.Log.Warnf("precheck: the ingest existence lookup failed (%v; %d failed attempts over %s); continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff",
+			err, o.attempts, o.since.Round(time.Second))
 	}
 }

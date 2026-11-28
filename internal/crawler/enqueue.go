@@ -32,7 +32,11 @@ type Enqueuer struct {
 	// OnAppended is called after a row was committed (wakes the sender).
 	OnAppended func()
 
+	// lastFull and lastErr throttle the queue-full warning and the write-error
+	// line separately, so a frequent warning (possibly filtered out by the log
+	// level) never hides an error.
 	lastFull time.Time
+	lastErr  time.Time
 }
 
 // Run consumes drain until it is closed. When the grace context ends
@@ -102,8 +106,8 @@ func (e *Enqueuer) dropped(ctx context.Context, err error) {
 		e.Counters.DroppedShutdown.Add(1)
 	default:
 		e.Counters.EnqueueErrors.Add(1)
-		if time.Since(e.lastFull) >= time.Minute {
-			e.lastFull = time.Now()
+		if time.Since(e.lastErr) >= time.Minute {
+			e.lastErr = time.Now()
 			e.Log.Errorf("enqueue: writing to the local queue failed: %v", err)
 		}
 	}

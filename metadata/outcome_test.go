@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skobkin/magnetico-web/bencode"
 	"github.com/skobkin/magnetico-web/internal/netpolicy"
 	"github.com/skobkin/magnetico-web/metadata/btconn"
 )
@@ -364,6 +365,25 @@ func TestSinkWarnsTooDeepThroughWarnf(t *testing.T) {
 	}
 	if got := sink.Outcomes(); got.Protocol != 1 || got.Exhausted != 1 {
 		t.Fatalf("outcomes = %+v", got)
+	}
+}
+
+// Only over-deep metadata (the verify stage) triggers the metadata nesting
+// warning; an over-deep extension handshake or ut_metadata header, whose
+// errors wrap the same sentinel, must not report (or use up) it.
+func TestMetadataTooDeepOnlyAtVerify(t *testing.T) {
+	t.Parallel()
+	if !metadataTooDeep(&AttemptError{Stage: StageVerify, Cause: "verify_failed", Err: bencode.ErrNestingTooDeep}) {
+		t.Fatal("over-deep metadata at the verify stage must be recognised")
+	}
+	for _, err := range []error{
+		&AttemptError{Stage: StageExtHandshake, Err: fmt.Errorf("doExHandshake extension handshake %w", bencode.ErrNestingTooDeep)},
+		&AttemptError{Stage: StageTransfer, Cause: "malformed", Err: fmt.Errorf("ut_metadata header %w", bencode.ErrNestingTooDeep)},
+		bencode.ErrNestingTooDeep,
+	} {
+		if metadataTooDeep(err) {
+			t.Errorf("%v: recognised as over-deep metadata", err)
+		}
 	}
 }
 

@@ -83,11 +83,12 @@ func TestHealthReportsEachOutageAndRecoveryOnce(t *testing.T) {
 	if ok, _, _ := h.succeeded(t0); ok {
 		t.Fatal("a success without an outage must not be a recovery")
 	}
-	if start, n, _ := h.failed(t0); !start || n != 1 {
-		t.Fatalf("first failure: start=%v n=%d", start, n)
+	if o := h.failed(t0); !o.mayReport || o.reported || o.attempts != 1 || o.since != 0 {
+		t.Fatalf("first failure: %+v", o)
 	}
-	if start, n, d := h.failed(t0.Add(30 * time.Second)); start || n != 2 || d != 30*time.Second {
-		t.Fatalf("second failure: start=%v n=%d d=%v", start, n, d)
+	h.reportedNow(t0)
+	if o := h.failed(t0.Add(30 * time.Second)); !o.mayReport || !o.reported || o.attempts != 2 || o.since != 30*time.Second {
+		t.Fatalf("second failure: %+v", o)
 	}
 	ok, n, d := h.succeeded(t0.Add(90 * time.Second))
 	if !ok || n != 2 || d != 90*time.Second {
@@ -98,27 +99,42 @@ func TestHealthReportsEachOutageAndRecoveryOnce(t *testing.T) {
 	}
 }
 
-// A service that flaps faster than startInterval yields one outage line per
-// interval; an unreported outage has no recovery line unless a later failure
-// line of the same outage was written.
+// Tracking is separate from logging: failures whose line was held back still
+// count, an outage without a written line ends silently, and a service that
+// flaps faster than startInterval yields at most one new outage per interval.
 func TestHealthBoundsFlapping(t *testing.T) {
 	var h health
 	t0 := time.Unix(1000, 0)
 	h.failed(t0)
+	h.reportedNow(t0)
 	h.succeeded(t0.Add(time.Second))
-	if start, _, _ := h.failed(t0.Add(2 * time.Second)); start {
-		t.Fatal("a second outage within startInterval must not be announced")
+	if o := h.failed(t0.Add(2 * time.Second)); o.mayReport {
+		t.Fatal("a second outage within startInterval must not be reported")
 	}
 	if ok, _, _ := h.succeeded(t0.Add(3 * time.Second)); ok {
-		t.Fatal("the recovery of an unannounced outage must not be reported")
+		t.Fatal("the recovery of an unreported outage must not be reported")
 	}
-	h.failed(t0.Add(4 * time.Second))
-	h.reportedNow()
-	if ok, _, _ := h.succeeded(t0.Add(5 * time.Second)); !ok {
-		t.Fatal("an outage with a written failure line must report its recovery")
+
+	// An outage whose first line is held back is reported later, with the
+	// true start and attempt count, and then gets its recovery line.
+	h.failed(t0.Add(4 * time.Second)) // held back
+	o := h.failed(t0.Add(61 * time.Second))
+	if !o.mayReport || o.reported || o.attempts != 2 || o.since != 57*time.Second {
+		t.Fatalf("held-back outage after startInterval: %+v", o)
 	}
-	if start, _, _ := h.failed(t0.Add(2 * time.Minute)); !start {
-		t.Fatal("after startInterval an outage is announced again")
+	h.reportedNow(t0.Add(61 * time.Second))
+	if ok, n, d := h.succeeded(t0.Add(62 * time.Second)); !ok || n != 2 || d != 58*time.Second {
+		t.Fatalf("recovery: ok=%v n=%d d=%v", ok, n, d)
+	}
+
+	// startInterval counts from the last reported start (61 s), not from
+	// the first failure of that outage.
+	if o := h.failed(t0.Add(100 * time.Second)); o.mayReport {
+		t.Fatal("within startInterval of the last reported start")
+	}
+	h.succeeded(t0.Add(101 * time.Second))
+	if o := h.failed(t0.Add(3 * time.Minute)); !o.mayReport {
+		t.Fatal("after startInterval an outage is reported again")
 	}
 }
 
@@ -167,11 +183,13 @@ func TestRetrievalObserver(t *testing.T) {
 
 // The prechecker logs the start of an outage once, reminders at most once a
 // minute, and the recovery only after a lookup actually succeeded.
+// Outage and recovery lines are both written at warn, so an operator at warn
+// sees an outage end as well as start.
 func TestPrecheckOutageAndRecovery(t *testing.T) {
 	var out logSink
 	ex := &fakeExist{err: errors.New("exists: HTTP 503")}
 	now := time.Unix(1000, 0)
-	p := NewPrechecker(ex, &fakeSink{}, gate(true), &Counters{}, NewLogger(LevelInfo, out.printf))
+	p := NewPrechecker(ex, &fakeSink{}, gate(true), &Counters{}, NewLogger(LevelWarn, out.printf))
 	p.Now = func() time.Time { return now }
 	p.Jitter = func(time.Duration) time.Duration { return 0 }
 	batch := func() { p.process(context.Background(), []dht.Result{&fakeRes{h: hashN(1)}}) }
@@ -267,7 +285,7 @@ func TestSenderOutageAndRecovery(t *testing.T) {
 		{Kind: SubmitAccepted, Status: 202},
 	}}
 	q := &ackQueue{}
-	s := NewSender(q, sub, &Counters{}, NewLogger(LevelInfo, out.printf))
+	s := NewSender(q, sub, &Counters{}, NewLogger(LevelWarn, out.printf))
 	items := []crawlqueue.Item{{ID: 1, Payload: []byte("{}")}}
 	ctx := context.Background()
 
@@ -286,6 +304,75 @@ func TestSenderOutageAndRecovery(t *testing.T) {
 	s.deliver(ctx, items)
 	if got := out.count("send: delivery to ingest recovered after 2 failed attempts over"); got != 1 {
 		t.Fatalf("recovery lines: %q", out.all())
+	}
+}
+
+// A new outage within a minute of the last line for the same key is held back
+// by the per-key throttle like any other line (the delivery spec allows at
+// most one line per key per minute), and because no line of it was written,
+// its end is not reported either.
+func TestSenderNewOutageHonoursTheKeyThrottle(t *testing.T) {
+	var out logSink
+	sub := &scriptedSubmitter{results: []SubmitResult{
+		{Kind: SubmitRetryable, Cause: "connection error"},
+		{Kind: SubmitAccepted, Status: 202},
+		{Kind: SubmitRetryable, Cause: "connection error"}, // new outage, same key, within a minute
+		{Kind: SubmitAccepted, Status: 202},
+	}}
+	s := NewSender(&ackQueue{}, sub, &Counters{}, NewLogger(LevelWarn, out.printf))
+	items := []crawlqueue.Item{{ID: 1, Payload: []byte("{}")}}
+	for range 4 {
+		s.deliver(context.Background(), items)
+	}
+	want := []string{
+		"send: ingest unreachable (connection error); records stay queued, retrying with backoff",
+		"send: delivery to ingest recovered after 1 failed attempts over 0s",
+	}
+	if got := out.all(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines = %q", got)
+	}
+}
+
+// The prechecker's first line of an outage whose start was held back reports
+// the start with the attempts so far, and the outage then gets its recovery.
+func TestPrecheckHeldBackStartIsReportedLater(t *testing.T) {
+	var out logSink
+	ex := &fakeExist{err: errors.New("exists: HTTP 503")}
+	now := time.Unix(1000, 0)
+	p := NewPrechecker(ex, &fakeSink{}, gate(true), &Counters{}, NewLogger(LevelWarn, out.printf))
+	p.Now = func() time.Time { return now }
+	p.Jitter = func(time.Duration) time.Duration { return 0 }
+	batch := func() { p.process(context.Background(), []dht.Result{&fakeRes{h: hashN(1)}}) }
+
+	batch() // outage 1: start line
+	ex.err = nil
+	now = now.Add(10 * time.Second)
+	batch() // recovery line
+	ex.err = errors.New("exists: HTTP 503")
+	now = now.Add(10 * time.Second)
+	batch() // outage 2 starts within a minute: held back
+	now = now.Add(10 * time.Second)
+	batch() // still within a minute: held back
+	ex.err = nil
+	now = now.Add(5 * time.Second)
+	batch() // outage 2 ends silently
+	ex.err = errors.New("exists: HTTP 503")
+	now = now.Add(5 * time.Second)
+	batch() // outage 3 starts 40 s after the last line: held back
+	now = now.Add(30 * time.Second)
+	batch() // 70 s after the last line: reported as the start, with the count
+	ex.err = nil
+	now = now.Add(30 * time.Second)
+	batch()
+
+	want := []string{
+		"precheck: the ingest existence lookup failed (exists: HTTP 503); continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff",
+		"precheck: the ingest existence lookup recovered after 1 failed attempts over 10s; hashes that ingest already stores are skipped again",
+		"precheck: the ingest existence lookup failed (exists: HTTP 503; 2 failed attempts over 30s); continuing without it (fail-open, bounded by the local queue limit) and retrying with backoff",
+		"precheck: the ingest existence lookup recovered after 2 failed attempts over 1m0s; hashes that ingest already stores are skipped again",
+	}
+	if got := out.all(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines =\n%s", strings.Join(got, "\n"))
 	}
 }
 

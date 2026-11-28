@@ -121,22 +121,17 @@ func (s *Sender) throttledLog(lv Level, key, format string, args ...any) bool {
 	return true
 }
 
-// deliveryFailed records a failed delivery attempt and logs it: the first
-// failure of an outage at once (it bypasses the per-key throttle, which it
-// arms), later ones through the throttle. During shutdown nothing is recorded.
+// deliveryFailed records a failed delivery attempt and logs it through the
+// per-key throttle, the first failure of an outage included. A failure whose
+// line is held back still counts in the outage; the outage is marked reported
+// only when a line was written. During shutdown nothing is recorded.
 func (s *Sender) deliveryFailed(ctx context.Context, key, format string, args ...any) {
 	if ctx.Err() != nil {
 		return
 	}
-	if start, _, _ := s.health.failed(time.Now()); start {
-		s.mu.Lock()
-		s.lastDiag[key] = time.Now()
-		s.mu.Unlock()
-		s.Log.Warnf(format, args...)
-		return
-	}
-	if s.throttledLog(LevelWarn, key, format, args...) {
-		s.health.reportedNow()
+	now := time.Now()
+	if o := s.health.failed(now); o.mayReport && s.throttledLog(LevelWarn, key, format, args...) {
+		s.health.reportedNow(now)
 	}
 }
 
@@ -144,7 +139,7 @@ func (s *Sender) deliveryFailed(ctx context.Context, key, format string, args ..
 // records were acknowledged locally.
 func (s *Sender) deliverySucceeded() {
 	if ok, attempts, d := s.health.succeeded(time.Now()); ok {
-		s.Log.Infof("send: delivery to ingest recovered after %d failed attempts over %s", attempts, d.Round(time.Second))
+		s.Log.Warnf("send: delivery to ingest recovered after %d failed attempts over %s", attempts, d.Round(time.Second))
 	}
 }
 

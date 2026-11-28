@@ -35,8 +35,9 @@ const (
 	// the transfer. RetrievalStats.TimeoutConnect counts the connect part.
 	FailureTimeout
 	// FailureProtocol: the handshake succeeded, but the metadata transfer
-	// failed: the peer rejected the request, sent malformed or out-of-range
-	// pieces, or the assembled metadata failed verification.
+	// failed: the peer rejected the request, closed or reset the connection
+	// during the transfer, sent malformed or out-of-range pieces, or the
+	// assembled metadata failed verification.
 	FailureProtocol
 	// FailureCancelled: the sink was terminated while the attempt ran. It is
 	// shutdown, not a peer failure.
