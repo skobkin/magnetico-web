@@ -376,6 +376,42 @@ func TestPrecheckHeldBackStartIsReportedLater(t *testing.T) {
 	}
 }
 
+// A line filtered out by the log level is not emitted, so it neither arms the
+// throttle nor marks the outage reported, while the outage is still tracked
+// and counted.
+func TestFilteredOutageLinesAreNotReported(t *testing.T) {
+	var out logSink
+	sub := &scriptedSubmitter{results: []SubmitResult{
+		{Kind: SubmitRetryable, Cause: "connection error"},
+		{Kind: SubmitRetryable, Cause: "connection error"},
+	}}
+	s := NewSender(&ackQueue{}, sub, &Counters{}, NewLogger(LevelError, out.printf))
+	items := []crawlqueue.Item{{ID: 1, Payload: []byte("{}")}}
+	s.deliver(context.Background(), items)
+	if s.throttledLog(LevelWarn, "retryable", "x") {
+		t.Fatal("a filtered-out line must not count as emitted")
+	}
+	s.deliver(context.Background(), items)
+	if len(s.lastDiag) != 0 || s.health.reported || s.health.attempts != 2 {
+		t.Fatalf("sender: lastDiag=%v reported=%v attempts=%d", s.lastDiag, s.health.reported, s.health.attempts)
+	}
+
+	ex := &fakeExist{err: errors.New("exists: HTTP 503")}
+	counters := &Counters{}
+	p := NewPrechecker(ex, &fakeSink{}, gate(true), counters, NewLogger(LevelError, out.printf))
+	now := time.Unix(1000, 0)
+	p.Now = func() time.Time { return now }
+	p.Jitter = func(time.Duration) time.Duration { return 0 }
+	p.process(context.Background(), []dht.Result{&fakeRes{h: hashN(1)}})
+	if !p.lastLog.IsZero() || p.health.reported || p.health.attempts != 1 || counters.PrecheckErrors.Load() != 1 {
+		t.Fatalf("precheck: lastLog=%v reported=%v attempts=%d errors=%d",
+			p.lastLog, p.health.reported, p.health.attempts, counters.PrecheckErrors.Load())
+	}
+	if got := out.all(); len(got) != 0 {
+		t.Fatalf("lines = %q", got)
+	}
+}
+
 // A failure while the request context is already cancelled (shutdown after
 // the grace period) is not an outage.
 func TestSenderIgnoresShutdownFailures(t *testing.T) {

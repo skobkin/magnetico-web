@@ -107,8 +107,12 @@ func (s *Sender) jitter(max time.Duration) time.Duration {
 }
 
 // throttledLog emits at most one line per key per minute and reports whether
-// it did.
+// it did. A line filtered out by the log level is not emitted and does not
+// arm the throttle.
 func (s *Sender) throttledLog(lv Level, key, format string, args ...any) bool {
+	if !s.Log.Enabled(lv) {
+		return false
+	}
 	s.mu.Lock()
 	now := time.Now()
 	if t, ok := s.lastDiag[key]; ok && now.Sub(t) < diagInterval {

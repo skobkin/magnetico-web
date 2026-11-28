@@ -203,7 +203,7 @@ func (p *Prechecker) fail(err error) {
 	now := p.now()
 	p.pausedUntil = now.Add(p.jitter(d))
 	o := p.health.failed(now)
-	if !o.mayReport || (!p.lastLog.IsZero() && now.Sub(p.lastLog) < time.Minute) {
+	if !p.Log.Enabled(LevelWarn) || !o.mayReport || (!p.lastLog.IsZero() && now.Sub(p.lastLog) < time.Minute) {
 		return
 	}
 	p.lastLog = now
