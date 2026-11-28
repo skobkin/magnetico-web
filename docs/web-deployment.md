@@ -222,7 +222,7 @@ service always starts.
 
 ## 6. Sign-in, sessions and rate limits (W3)
 
-**Routes.** `GET/POST /login` and `POST /logout`; the root `/` redirects to `/torrents` (§7). Legacy PHP routes are 404. Sign-out is `POST` only.
+**Routes.** `GET/POST /login` and `POST /logout`; the root `/` is the search landing page (search form and a link to the latest torrents; it runs no torrent query), also the destination after sign-in (§7). Legacy PHP routes are 404. Sign-out is `POST` only.
 
 **Cookies.** Production (https public URL): `__Host-magnetico_session` (`Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, no `Domain`). An ordinary session is a browser-session cookie; a "keep me signed in" session carries `Expires`/`Max-Age` equal to the server-side absolute expiry and is never extended by activity. Before sign-in the login form is bound to a one-hour `__Host-magnetico_presession` cookie (`SameSite=Strict`). **Development mode** (loopback `http://` public URL only) uses the names `magnetico_session` / `magnetico_presession` without the prefix and without `Secure`, and logs a warning at startup. The `__Host-` prefix requires the browser to see `https://`, so the reverse proxy must terminate TLS for the public URL.
 
@@ -242,7 +242,7 @@ service always starts.
 
 ## 7. Search, torrent details and the file browser (W4, reworked in W5)
 
-Routes: `GET /torrents` (search, a *search* route with the search deadline), `GET /torrents/{id}` (metadata; reads at most the blob's first 12 bytes to choose the browsing mode, never decodes it) and the two JSON endpoints behind the details page's file browser, `GET /torrents/{id}/files/tree` and `GET /torrents/{id}/files?dir=&offset=&limit=` (W5; they replace the W4 HTML directory pages). `GET /` redirects to `/torrents`. All need a session; the JSON endpoints answer `401` `application/problem+json` instead of redirecting. `/api/v2` is described in §9.
+Routes: `GET /torrents` (search, a *search* route with the search deadline), `GET /torrents/{id}` (metadata; reads at most the blob's first 12 bytes to choose the browsing mode, never decodes it) and the two JSON endpoints behind the details page's file browser, `GET /torrents/{id}/files/tree` and `GET /torrents/{id}/files?dir=&offset=&limit=` (W5; they replace the W4 HTML directory pages). `GET /` is the search landing page: the search form and a **Latest torrents** link to `/torrents`, without a torrent query; an empty search still lists the latest torrents. All need a session; the JSON endpoints answer `401` `application/problem+json` instead of redirecting. `/api/v2` is described in §9.
 
 **Fixed limits (constants, not configuration):** file-list decode admission **192 MiB** of estimated working set (bounded queue: 32 waiters, 5 s), file-index cache **128 MiB** (LRU, entries revalidated against the database on every request and expired after 10 min), directory pages of at most 1,000 entries and 1 MiB (the UI asks for 160), search queue 4 × `SEARCH_CONCURRENCY` waiters / 5 s. A saturated decode queue or search queue answers **503 with `Retry-After`**, never a partial or empty list.
 

@@ -66,6 +66,8 @@ type envOpts struct {
 	poolMax    int32
 	trackers   TrackerList
 	publicBase *url.URL
+	// deps, when set, may wrap the handlers' collaborators before Install.
+	deps func(*Deps)
 }
 
 type env struct {
@@ -128,7 +130,8 @@ func newEnv(t *testing.T, mutate ...func(*envOpts)) *env {
 	store := accounts.New(pool)
 	if _, err := auth.Install(srv, auth.Config{
 		Store: store, Verifier: svc, DevMode: true, IPLimiter: big(), UserLimiter: big(),
-		Lifetimes: accounts.SessionLifetimes{Idle: 12 * time.Hour, Absolute: 168 * time.Hour, Remember: 2160 * time.Hour},
+		Lifetimes:   accounts.SessionLifetimes{Idle: 12 * time.Hour, Absolute: 168 * time.Hour, Remember: 2160 * time.Hour},
+		RootHandler: Landing(srv),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +153,11 @@ func newEnv(t *testing.T, mutate ...func(*envOpts)) *env {
 		t.Fatal(err)
 	}
 	e.srv = srv
-	if _, err := Install(srv, Deps{Search: e.search, Details: e.reader, View: e.view, Trackers: o.trackers, PublicBase: o.publicBase}); err != nil {
+	d := Deps{Search: e.search, Details: e.reader, View: e.view, Trackers: o.trackers, PublicBase: o.publicBase}
+	if o.deps != nil {
+		o.deps(&d)
+	}
+	if _, err := Install(srv, d); err != nil {
 		t.Fatal(err)
 	}
 	e.h = srv.Handler()

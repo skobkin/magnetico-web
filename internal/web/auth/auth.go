@@ -70,7 +70,8 @@ type Config struct {
 	DevMode bool
 
 	// Optional overrides (tests). Nil/zero means the documented defaults.
-	// RootHandler replaces the redirect from the exact root to /torrents.
+	// RootHandler replaces the redirect from the exact root to /torrents
+	// (production passes the search landing page, torrents.Landing).
 	RootHandler http.Handler
 
 	// RecoveryLink shows the "Forgot password?" link on the sign-in page; set

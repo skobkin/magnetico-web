@@ -452,6 +452,9 @@ main {
 .help-toggle {
   margin:0 0 11px;
 }
+.latest-link {
+  margin:0 0 11px;
+}
 .help-toggle summary {
   cursor:pointer;
   display:inline-flex;

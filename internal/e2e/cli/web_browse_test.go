@@ -81,7 +81,10 @@ func TestWebBinaryBrowseSearchDetailsFiles(t *testing.T) {
 		seedBrowse(t, dsn, fmt.Sprintf("filler item %02d", i), []codec.File{{Path: "f", Size: int64(i + 1)}})
 	}
 
-	if resp := b.get("/"); resp.StatusCode != 303 || resp.Header.Get("Location") != "/torrents" {
+	// The root is the search landing page: the form and a link to the latest
+	// torrents, but no torrent list (no torrent query).
+	if resp := b.get("/"); resp.StatusCode != 200 || !strings.Contains(b.body, `href="/torrents">Latest torrents`) ||
+		strings.Contains(b.body, "filler item") || strings.Contains(b.body, "BINSECRETNAME") {
 		t.Fatalf("/: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	if resp := b.get("/torrents?q=BINSECRETNAME"); resp.StatusCode != 200 || !strings.Contains(b.body, "BINSECRETNAME release") {

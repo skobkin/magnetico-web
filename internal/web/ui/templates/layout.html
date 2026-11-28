@@ -1,9 +1,26 @@
 {{define "csrf"}}<input type="hidden" name="csrf_token" value="{{.}}">{{end}}
 {{define "icon"}}<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{.}}"></use></svg>{{end}}
-{{define "navbar"}}<nav class="main-nav" aria-label="Main"><a href="/torrents">Search</a><a href="/account">Account</a>{{if .IsAdmin}}<a href="/admin">Admin</a>{{end}}</nav>{{end}}
+{{define "navbar"}}<nav class="main-nav" aria-label="Main"><a href="/">Search</a><a href="/account">Account</a>{{if .IsAdmin}}<a href="/admin">Admin</a>{{end}}</nav>{{end}}
 {{define "admintabs"}}<nav class="tabs" aria-label="Administration sections">{{range .Tabs}}<a class="tab{{if .Active}} active{{end}}" href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>{{end}}
 {{define "userbox"}}<span class="header-user">{{.Username}}</span>
 <form method="post" action="/logout">{{template "csrf" .CSRFToken}}<button type="submit" class="header-action logout-link" title="Sign out" aria-label="Sign out">{{template "icon" "logout"}}</button></form>{{end}}
+{{define "searchform"}}<form class="searchbox" method="get" action="/torrents" role="search">
+<div class="search-input-wrap">{{template "icon" "search"}}<input type="search" name="q" value="{{.Q}}" maxlength="512" aria-label="Search torrents" placeholder="Torrent title or 40-character info hash" autocomplete="off"></div>
+<button type="submit" class="btn primary">Search</button>
+</form>{{end}}
+{{define "searchhelp"}}<details class="help-toggle"><summary>{{template "icon" "info"}} Search rules</summary><div class="help-text">
+<p>Use words of <strong>3 or more</strong> characters. Shorter words are <u>ignored</u>.</p>
+<p>The search finds torrents whose name contains <strong>all</strong> of your words, <u>regardless of their order and case</u>.</p>
+<p>Examples:</p>
+<ul>
+<li><code>pirates silicon valley</code> finds “Pirates of Silicon Valley”. The word <code>of</code> is ignored even if you type it.</li>
+<li><code>some series s08e10</code> finds a specific episode of a season.</li>
+<li><code>some series season</code> finds a full season.</li>
+<li>Popular keywords help to pick a quality or format: <code>some show 2160 265</code> should be enough to find a 4K release encoded with H.265 (HEVC).</li>
+<li>A 40-character hexadecimal <strong>info hash</strong> finds that exact torrent.</li>
+</ul>
+<p>An empty search shows the newest torrents. The characters <code>%</code> and <code>_</code> are taken literally, and file paths inside torrents are not searched.</p>
+</div></details>{{end}}
 {{define "segs"}}{{range .}}{{if .Marker}}<span class="marker">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 {{define "sprite"}}<svg class="icon-store" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 1 1-4 0V3H6Z"/><path d="M6 7h4M14 7h4"/></symbol>

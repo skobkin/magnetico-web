@@ -73,6 +73,9 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 		},
 		DevMode:      o.DevMode,
 		RecoveryLink: o.SMTPConfigured(),
+		// The exact root is the lightweight search landing page: no torrent
+		// query runs until the user searches or asks for the latest torrents.
+		RootHandler: webtorrents.Landing(srv),
 	})
 	if err != nil {
 		return nil, err

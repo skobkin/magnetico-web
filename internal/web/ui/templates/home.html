@@ -1,0 +1,9 @@
+{{define "nav"}}{{template "navbar" .}}{{end}}
+{{define "user"}}{{template "userbox" .}}{{end}}
+{{define "title"}}Search{{end}}
+{{define "content"}}
+<div class="page-intro"><div class="page-title-wrap"><h1>Search torrents</h1><p>Search your private torrent index.</p></div></div>
+{{template "searchform" .}}
+<p class="latest-link"><a class="btn small" href="/torrents">Latest torrents {{template "icon" "right"}}</a></p>
+{{template "searchhelp"}}
+{{end}}

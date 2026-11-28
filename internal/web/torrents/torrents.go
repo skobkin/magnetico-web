@@ -112,9 +112,32 @@ type chrome struct {
 	IsAdmin             bool
 }
 
-func (h *Handlers) chrome(r *http.Request) chrome {
+func (h *Handlers) chrome(r *http.Request) chrome { return chromeOf(r) }
+
+func chromeOf(r *http.Request) chrome {
 	p, _ := auth.Current(r.Context())
 	return chrome{Username: p.Username, CSRFToken: auth.SessionFormToken(r), IsAdmin: p.Role == "admin"}
+}
+
+// landingPage is the data of the search landing page.
+type landingPage struct {
+	chrome
+	Q string // always empty: the shared search form prints it
+}
+
+// Landing serves the exact root of a signed-in session (auth.Config
+// RootHandler): the search form and a link to the latest torrents. It runs no
+// torrent query, so opening the site and signing in do not depend on the
+// torrent store; an empty search still lists the latest torrents at
+// /torrents.
+func Landing(srv *server.Server) http.Handler {
+	log := srv.Logger()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := srv.Renderer().Render(w, http.StatusOK, "home", landingPage{chrome: chromeOf(r)}); err != nil {
+			log.Error("render failed", "request_id", server.RequestID(r.Context()), "page", "home")
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		}
+	})
 }
 
 func (h *Handlers) render(w http.ResponseWriter, r *http.Request, status int, page string, data any) {

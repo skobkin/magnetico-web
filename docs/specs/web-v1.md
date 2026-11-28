@@ -310,7 +310,7 @@ Commands MUST NOT print secrets other than the single link or token they were as
 
 | Method and path | Auth | Purpose |
 |---|---|---|
-| `GET /{$}` | session | Homepage and entry point: redirect to `/torrents` when signed in, otherwise to `/login`. Exact root only; unknown paths are 404. **Interim (W3, until W4):** a signed-in user sees a minimal page with the logout form |
+| `GET /{$}` | session | Homepage and entry point: when signed in, the search landing page (the search form and a link to the latest torrents at `/torrents`; it runs no torrent query), otherwise a redirect to `/login`. It is the default destination after sign-in. Exact root only; unknown paths are 404. **[owner change, #71: formerly a redirect to `/torrents`]** |
 | `GET, POST /login`; `POST /logout` | public / session | Sign in / out |
 | `GET /torrents` | session | Search and listing |
 | `GET /torrents/{id}` | session | Details; hosts the file browser (§6.4) |

@@ -34,8 +34,11 @@ func TestAnonymousAndRoot(t *testing.T) {
 			t.Errorf("anonymous GET %s leaked file data", p)
 		}
 	}
+	if res := c.get("/"); res.StatusCode != 303 || !strings.HasPrefix(res.Header.Get("Location"), "/login") {
+		t.Errorf("anonymous GET /: %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
 	c.signIn()
-	if res := c.get("/"); res.StatusCode != 303 || res.Header.Get("Location") != "/torrents" {
+	if res := c.get("/"); res.StatusCode != 200 {
 		t.Errorf("GET /: %d %q", res.StatusCode, res.Header.Get("Location"))
 	}
 	if res := c.do("POST", "/torrents", url.Values{}); res.StatusCode != 405 && res.StatusCode != 403 {
