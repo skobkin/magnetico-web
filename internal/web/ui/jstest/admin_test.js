@@ -54,6 +54,24 @@ test("stackedLinesAreCumulative", () => {
   assert.deepStrictEqual(cols[3], [11, null, 3, 8], "the next stacked line adds the previous one");
 });
 
+test("hidingAStackedLineRestacksTheLinesAboveIt", () => {
+  const g = pure.groupsOf(series)[0];
+  const xs = pure.bucketSeconds(series);
+  const cols = pure.plotData(xs, g.lines, [true, false, true]);
+  assert.deepStrictEqual(cols[3], [10, null, 3, 4], "Gamma closes the gap Beta left");
+  assert.deepStrictEqual(pure.plotData(xs, g.lines, [true, true, true]), pure.plotData(xs, g.lines), "all shown is the default");
+  const b = pure.stackBases(g.lines, 4, [true, false, true]);
+  assert.deepStrictEqual(b[2], [0, 0, 0, 0], "a hidden line adds nothing to the bases above it");
+});
+
+test("stackedLegendShowsTheLineOwnValueNotTheCumulativeHeight", () => {
+  const g = pure.groupsOf(series)[0];
+  const fmt = pure.formatterFor("records");
+  assert.strictEqual(pure.legendValue(g.lines[2], fmt, 0), "10", "Gamma's own 10, not the 11 it is drawn at");
+  assert.strictEqual(pure.legendValue(g.lines[2], fmt, 1), "–", "a gap is a dash");
+  assert.strictEqual(pure.legendValue(g.lines[2], fmt, null), "–", "no bucket under the cursor");
+});
+
 test("groupsKeepOrderAndNeverMixUnits", () => {
   const groups = pure.groupsOf(series);
   assert.deepStrictEqual(groups.map((g) => g.title), ["G1", "G2"]);
@@ -202,7 +220,13 @@ function runDom(responder) {
     },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     fetch: responder,
-    uPlot: Object.assign(function (opts, data, target) { plots.push({ opts, data, target }); this.destroy = () => {}; }, { tzDate: (d, tz) => ({ d, tz }) }),
+    uPlot: Object.assign(function (opts, data, target) {
+      this.series = opts.series.map((x) => ({ show: x.show !== false }));
+      this.data = data;
+      this.setData = (d) => { this.data = d; };
+      this.destroy = () => {};
+      plots.push({ opts, data, target, u: this });
+    }, { tzDate: (d, tz) => ({ d, tz }) }),
     addEventListener() {}, clearTimeout() {}, setTimeout() { return 0; },
   };
   sandbox.window = sandbox;
@@ -277,6 +301,27 @@ async function domTests() {
     assert.ok(env.card.found[".chart-asof"].textContent.startsWith("The database could not be read just now"));
     assert.ok(env.card.found[".chart-asof"].className.includes("stale"));
     assert.ok(env.card.found[".chart-notes"].textContent.includes("estimates in 1 bucket."));
+  });
+
+  const outcomes = { chart: "outcomes", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial,
+    lines: [{ key: "stored_new", label: "Stored", unit: "records", group: "Records", stack: true, values: [5, 6, 7, 8] },
+      { key: "duplicate", label: "Duplicate", unit: "records", group: "Records", stack: true, values: [1, 2, 3, 4] },
+      { key: "rejected", label: "Rejected", unit: "records", group: "Records", stack: true, values: [10, 20, 30, 40] }] };
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(outcomes) }));
+  await tick(); await tick();
+  test("stackedChartLegendShowsOwnValuesAndRestacksWhenALineIsHidden", () => {
+    assert.strictEqual(env.plots.length, 1);
+    const p = env.plots[0], o = p.opts;
+    assert.deepStrictEqual(p.data[3], [16, 28, 40, 52], "drawn at the cumulative height");
+    assert.strictEqual(o.series[3].value(p.u, 16, 3, 0), "10", "but the legend shows the line's own value");
+    // hide "Duplicate" in the legend: uPlot updates the series state, then calls the hook
+    p.u.series[2].show = false;
+    o.hooks.setSeries.forEach((h) => h(p.u, 2, { show: false }));
+    assert.deepStrictEqual(p.u.data[3], [15, 26, 37, 48], "Rejected now sits directly on Stored");
+    assert.strictEqual(o.series[3].value(p.u, 15, 3, 0), "10");
+    p.u.series[2].show = true;
+    o.hooks.setSeries.forEach((h) => h(p.u, 2, { show: true }));
+    assert.deepStrictEqual(p.u.data[3], [16, 28, 40, 52], "showing it again restores the stack");
   });
 }
 

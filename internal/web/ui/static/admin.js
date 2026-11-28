@@ -36,21 +36,34 @@
     return order.map(function (g) { return { title: g, lines: by[g] }; });
   }
 
+  // isShown: shown[i] is false only for a line hidden in the legend.
+  function isShown(shown, i) { return !shown || shown[i] !== false; }
+
   // plotData builds uPlot's column data for one group. Gaps stay null (uPlot
-  // draws a break); stacked lines are cumulative sums over the stacked lines
-  // before them and stay null where their own value is missing.
-  function plotData(xs, lines) {
+  // draws a break); stacked lines are cumulative sums over the visible stacked
+  // lines before them and stay null where their own value is missing. A line
+  // hidden in the legend (shown[i] === false) adds nothing to the lines above
+  // it, so they close the gap instead of floating over it.
+  function plotData(xs, lines, shown) {
     var cols = [xs], running = new Array(xs.length).fill(0);
-    lines.forEach(function (l) {
-      var col = new Array(xs.length);
+    lines.forEach(function (l, li) {
+      var col = new Array(xs.length), visible = isShown(shown, li);
       for (var i = 0; i < xs.length; i++) {
         var v = l.values ? l.values[i] : null;
         if (v === null || v === undefined) { col[i] = null; continue; }
-        if (l.stack) { running[i] += v; col[i] = running[i]; } else col[i] = v;
+        if (!l.stack) col[i] = v;
+        else if (visible) { running[i] += v; col[i] = running[i]; } else col[i] = running[i] + v;
       }
       cols.push(col);
     });
     return cols;
+  }
+
+  // legendValue is the text of one line's legend entry at bucket idx: the
+  // line's own value, never the cumulative height a stacked line is drawn at.
+  function legendValue(line, fmt, idx) {
+    var v = idx === null || idx === undefined || !line.values ? null : line.values[idx];
+    return v === null || v === undefined ? "–" : fmt(v);
   }
 
   // summaryText is the plain-text rendering of a series (the no-JavaScript table):
@@ -156,16 +169,17 @@
   }
 
   // stackBases: for each stacked line, the cumulative total below it in every
-  // bucket (a missing value adds nothing and leaves its own bar missing).
-  function stackBases(lines, n) {
+  // bucket (a missing value, or a line hidden in the legend, adds nothing; a
+  // missing value leaves its own bar missing).
+  function stackBases(lines, n, shown) {
     var running = new Array(n).fill(0), out = {};
     lines.forEach(function (l, li) {
       if (!l.stack) return;
-      var base = new Array(n);
+      var base = new Array(n), visible = isShown(shown, li);
       for (var i = 0; i < n; i++) {
         base[i] = running[i];
         var v = l.values ? l.values[i] : null;
-        if (v !== null && v !== undefined) running[i] += v;
+        if (visible && v !== null && v !== undefined) running[i] += v;
       }
       out[li] = base;
     });
@@ -209,7 +223,7 @@
     return function (ts) { return uplot.tzDate(new Date(ts * 1e3), "Etc/UTC"); };
   }
 
-  var api = { hasData: hasData, bucketSeconds: bucketSeconds, groupsOf: groupsOf, plotData: plotData,
+  var api = { hasData: hasData, bucketSeconds: bucketSeconds, groupsOf: groupsOf, plotData: plotData, legendValue: legendValue,
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
     barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, notesText: notesText,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, problemMessage: problemMessage, fmtBytes: fmtBytes, NO_DATA: NO_DATA };
@@ -362,10 +376,12 @@
 
   // barPaths returns a uPlot paths function that draws one series as bars over its
   // bucket: grouped (slot `index` of `count` in the bucket) or stacked (from the
-  // base below to its cumulative value). A missing value draws nothing.
-  function barPaths(kind, starts, ends, count, index, bases) {
+  // base below to its cumulative value). A missing value draws nothing. basesOf
+  // returns the current bases, which change when a line is hidden in the legend.
+  function barPaths(kind, starts, ends, count, index, basesOf) {
     return function (u, seriesIdx) {
       var ys = u.data[seriesIdx], path = new root.Path2D(), zero = u.valToPos(0, "y", true);
+      var bases = basesOf ? basesOf() : null;
       for (var i = 0; i < starts.length; i++) {
         var v = ys[i];
         if (v === null || v === undefined) continue;
@@ -385,19 +401,22 @@
     var kinds = group.lines.map(function (l) { return lineKind(series, l); });
     var barred = kinds.some(function (k) { return k === "grouped" || k === "stacked"; });
     var plotXs = barred ? barCentres(xs, ends) : xs;
-    var bases = stackBases(group.lines, xs.length);
+    var shown = group.lines.map(function (l) { return visibleByDefault(series.chart, l.key); });
+    var stacked = group.lines.some(function (l) { return l.stack; });
+    var bases = stackBases(group.lines, xs.length, shown);
     var groupedCount = kinds.filter(function (k) { return k === "grouped"; }).length, groupedIndex = 0;
     var uSeries = [barred ? { value: function (u, v, si, i) { return i === null || i === undefined ? "–" : periodLabel(series.granularity, series.buckets[i]) + (partial[i] ? " (partial)" : ""); } } : {}], bands = [];
     group.lines.forEach(function (l, i) {
       var c = colors[(offset + i) % colors.length], kind = kinds[i];
-      var o = { label: l.label, stroke: c, width: 2, show: visibleByDefault(series.chart, l.key), spanGaps: false,
-        value: function (u, v) { return v === null || v === undefined ? "–" : fmt(v); } };
+      var o = { label: l.label, stroke: c, width: 2, show: shown[i], spanGaps: false,
+        // the legend shows the line's own value, also for a stacked line drawn at the cumulative height
+        value: function (u, v, si, idx) { return legendValue(l, fmt, idx); } };
       if (kind === "grouped") {
         o.fill = rgba(c, 0.75); o.width = 1; o.points = { show: false };
         o.paths = barPaths("grouped", starts, ends, groupedCount, groupedIndex++, null);
       } else if (kind === "stacked") {
         o.fill = rgba(c, 0.75); o.width = 1; o.points = { show: false };
-        o.paths = barPaths("stacked", starts, ends, 1, 0, bases[i]);
+        o.paths = barPaths("stacked", starts, ends, 1, 0, function () { return bases[i]; });
       } else {
         o.fill = kind === "area" ? rgba(c, 0.35) : undefined;
         o.points = { show: xs.length <= 40 };
@@ -418,7 +437,13 @@
         { stroke: text, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid }, size: 70, values: function (u, vals) { return vals.map(function (v) { return fmt(v); }); } }
       ],
       series: uSeries, bands: bands, legend: { live: true },
-      hooks: { drawClear: [function (u) {
+      hooks: { setSeries: [function (u) {
+        // a stacked line hidden or shown in the legend: restack the visible lines
+        if (!stacked) return;
+        shown = group.lines.map(function (l, i) { return !!(u.series[i + 1] && u.series[i + 1].show); });
+        bases = stackBases(group.lines, xs.length, shown);
+        u.setData(plotData(plotXs, group.lines, shown));
+      }], drawClear: [function (u) {
         var ctx = u.ctx;
         ctx.save();
         ctx.fillStyle = shade;
@@ -430,7 +455,7 @@
         ctx.restore();
       }] }
     };
-    return new root.uPlot(opts, plotData(plotXs, group.lines), canvas);
+    return new root.uPlot(opts, plotData(plotXs, group.lines, shown), canvas);
   };
 
   var cards = [];
