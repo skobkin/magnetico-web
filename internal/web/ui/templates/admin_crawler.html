@@ -16,10 +16,19 @@
 <section class="section-card" id="overview" aria-labelledby="overview-title"><div class="section-card-head"><div><h2 id="overview-title">Now</h2>
 {{if .HasLatest}}<p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}.{{else}}No minute without several sessions has rates yet.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured, never zero.</p>
 {{else}}<p class="subtext">Telemetry: {{.Telemetry}}.</p>{{end}}</div></div><div class="section-card-body">
-{{if .HasLatest}}<dl class="stat-tiles">{{range .Tiles}}<div class="stat-tile" data-tile="{{.Key}}"><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>
+{{if .HasLatest}}<dl class="stat-tiles" data-series-url="/admin/api/crawlers/{{.ID}}/series">{{range .Tiles}}<div class="stat-tile" data-tile="{{.Key}}" data-group="{{.Group}}"><dt>{{.Label}}</dt><dd><span class="stat-value">{{.Value}}</span><span class="spark" aria-hidden="true"></span></dd></div>{{end}}</dl>
+<p class="subtext spark-note" hidden>The line under a value is the last hour.</p>
 {{else if .TelemetryProblem}}<p class="subtext">{{.TelemetryProblem}}</p>
 {{else}}<p class="subtext">This crawler has not reported telemetry yet.</p>{{end}}
 </div></section>
+{{if .Charts}}
+<section class="section-card" id="pipeline" aria-labelledby="pipeline-title" data-pipeline data-series-url="/admin/api/crawlers/{{.ID}}/series"><div class="section-card-head"><div><h2 id="pipeline-title">Where hashes go</h2><p class="subtext">Counts of the stored reports over the range: a gap adds nothing. The steps are not strictly conserved: DHT results include repeats and some records are still in flight. Only the precheck's own counts add up exactly.</p></div><div class="chart-controls" role="group" aria-label="Range of the pipeline"></div></div><div class="section-card-body">
+<p class="chart-status" role="status" aria-live="polite">Loading…</p>
+<div class="pipeline-body"></div>
+<p class="chart-asof" hidden></p>
+<noscript><p class="subtext">The pipeline needs JavaScript. The Charts view shows the same counts per group.</p></noscript>
+</div></section>
+{{end}}
 
 {{else if eq .View "charts"}}
 {{template "multisession" .}}

@@ -53,8 +53,9 @@ type kvGroup struct {
 }
 
 // statTile is one headline value of the overview. Its value is rendered by
-// the server, so the page is complete without JavaScript.
-type statTile struct{ Key, Label, Value string }
+// the server, so the page is complete without JavaScript. Key is the key of
+// its line in the series of the chart group Group, which draws its sparkline.
+type statTile struct{ Key, Group, Label, Value string }
 
 // summaryItem is one entry of the line under the crawler name.
 type summaryItem struct{ Text, Class string }
@@ -346,15 +347,15 @@ func statTiles(t stats.CrawlerTelemetry, l *stats.TelemetryLatest) []statTile {
 		cpu = fmt.Sprintf("%.2f cores", v/1000)
 	}
 	return []statTile{
-		{"dht_results", "DHT results", perSecond("dht_results")},
-		{"retrieval_succeeded", "Metadata retrieved", perSecond("retrieval_succeeded")},
-		{"enqueue_appended", "Appended to the queue", perSecond("enqueue_appended")},
-		{"send_acked", "Acknowledged by the server", perSecond("send_acked")},
-		{"queue_records", "Queued records", last("queue_records")},
-		{"delivery_oldest_age_s", "Oldest queued record", last("delivery_oldest_age_s")},
-		{"saturation", "Retrieval saturation", saturation},
-		{"cpu_ms", "CPU", cpu},
-		{"rss_bytes", "Resident memory", last("rss_bytes")},
+		{"dht_results", "dht", "DHT results", perSecond("dht_results")},
+		{"retrieval_succeeded", "retrieval", "Metadata retrieved", perSecond("retrieval_succeeded")},
+		{"enqueue_appended", "queue", "Appended to the queue", perSecond("enqueue_appended")},
+		{"send_acked", "delivery", "Acknowledged by the server", perSecond("send_acked")},
+		{"queue_records", "queue", "Queued records", last("queue_records")},
+		{"delivery_oldest_age_s", "delivery", "Oldest queued record", last("delivery_oldest_age_s")},
+		{"saturation", "retrieval", "Retrieval saturation", saturation},
+		{"cpu", "runtime", "CPU", cpu},
+		{"rss_bytes", "runtime", "Resident memory", last("rss_bytes")},
 	}
 }
 

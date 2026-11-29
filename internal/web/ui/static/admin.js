@@ -320,6 +320,62 @@
     return out;
   }
 
+  // PIPELINE: the steps a hash goes through, from the DHT to the acknowledgement. A step's
+  // count is the sum of the counts of its keys in the series of its chart group; "lost" are
+  // the counters of what left the flow on the way to the step. The steps are not strictly
+  // conserved (the page says so): only the precheck's own counts add up exactly.
+  var PIPELINE = [
+    { key: "dht", label: "DHT results", group: "dht", keys: ["dht_results"], lost: [] },
+    { key: "precheck", label: "Admitted by the precheck", group: "precheck",
+      keys: ["precheck_missing", "precheck_unknown_response", "precheck_failed_hashes", "precheck_unsent_hashes"],
+      lost: [["precheck_existing", "already stored"], ["precheck_cancelled_hashes", "cancelled"], ["precheck_dropped", "dropped (buffer full)"]] },
+    { key: "started", label: "Retrieval started", group: "retrieval", keys: ["leech_started"],
+      lost: [["leech_busy", "dropped: leech limit"], ["leech_gate", "dropped: queue full"]] },
+    { key: "retrieved", label: "Metadata retrieved", group: "retrieval", keys: ["retrieval_succeeded"],
+      lost: [["retrieval_exhausted", "every peer failed"], ["retrieval_cancelled", "cancelled"]] },
+    { key: "queued", label: "Appended to the queue", group: "queue", keys: ["enqueue_appended"],
+      lost: [["enqueue_duplicate", "duplicate"], ["enqueue_invalid", "invalid"], ["enqueue_too_large", "too large"], ["enqueue_errors", "errors"],
+        ["dropped_queue_full", "dropped: queue full"], ["dropped_shutdown", "dropped: shutdown"]] },
+    { key: "acked", label: "Acknowledged by the server", group: "delivery", keys: ["send_acked"], lost: [["send_quarantined", "quarantined"]] }
+  ];
+
+  // pipelineGroups: the chart groups the pipeline needs, each once, in order.
+  function pipelineGroups() {
+    var out = [];
+    PIPELINE.forEach(function (st) { if (out.indexOf(st.group) < 0) out.push(st.group); });
+    return out;
+  }
+
+  // sumCounts: the total of a line's per-bucket event counts; null when no bucket has one
+  // (a gap is not zero).
+  function sumCounts(line) {
+    var total = null;
+    (line && line.counts || []).forEach(function (c) { if (c !== null && c !== undefined) total = (total || 0) + c; });
+    return total;
+  }
+
+  // pipelineTotals: one entry per step, {key, label, count, lost: [{label, count}]}, from the
+  // series of the groups (byGroup[group]). A step with no observation has count null; a loss
+  // counter that is zero or unobserved is left out.
+  function pipelineTotals(byGroup) {
+    return PIPELINE.map(function (st) {
+      var totals = {};
+      ((byGroup[st.group] || {}).lines || []).forEach(function (l) { totals[l.key] = sumCounts(l); });
+      var count = null;
+      st.keys.forEach(function (k) { if (totals[k] !== null && totals[k] !== undefined) count = (count || 0) + totals[k]; });
+      var lost = [];
+      st.lost.forEach(function (x) { if (totals[x[0]]) lost.push({ label: x[1], count: totals[x[0]] }); });
+      return { key: st.key, label: st.label, count: count, lost: lost };
+    });
+  }
+
+  // shareOf: a step's count as a fraction of the step before; null when either is unknown or
+  // the step before is zero.
+  function shareOf(count, before) {
+    if (count === null || count === undefined || before === null || before === undefined || before <= 0) return null;
+    return count / before;
+  }
+
   // freshnessCaption says when the data was read and, if the refresh failed, that
   // it is the last known state. The time is the server's, in UTC.
   function freshnessCaption(f) {
@@ -346,6 +402,7 @@
   var api = { hasData: hasData, bucketSeconds: bucketSeconds, groupsOf: groupsOf, plotData: plotData, legendValue: legendValue,
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
     barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText, alertsOf: alertsOf, alertText: alertText, markerLines: markerLines,
+    PIPELINE: PIPELINE, pipelineGroups: pipelineGroups, pipelineTotals: pipelineTotals, shareOf: shareOf, sumCounts: sumCounts,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
     seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA, TELEMETRY_UNAVAILABLE: TELEMETRY_UNAVAILABLE };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
@@ -436,18 +493,25 @@
     while (this.holder.firstChild) this.holder.removeChild(this.holder.firstChild);
   };
 
+  // getJSON is the only request of this file: a same-origin GET of JSON. A refusal rejects with
+  // an error that carries the HTTP status; a network failure rejects without one.
+  function getJSON(url) {
+    return fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (resp) {
+      if (!resp.ok) { var e = new Error("http"); e.status = resp.status; throw e; }
+      return resp.json();
+    });
+  }
+
+  function failureStatus(err) { return err && err.status ? err.status : 0; }
+
   Card.prototype.load = function () {
     var self = this, token = ++this.token;
     var url = seriesURL(this.base, this.query, this.chart, this.gran, this.period);
     this.setStatus("Loading…", false);
-    fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (resp) {
-      if (token !== self.token) return null;
-      if (!resp.ok) { self.fail(resp.status); return null; }
-      return resp.json();
-    }).then(function (data) {
+    getJSON(url).then(function (data) {
       if (data && token === self.token) self.render(data);
-    }).catch(function () {
-      if (token === self.token) self.fail(0);
+    }).catch(function (err) {
+      if (token === self.token) self.fail(failureStatus(err));
     });
   };
 
@@ -657,8 +721,172 @@
     return new root.uPlot(opts, plotData(plotXs, group.lines, shown), canvas);
   };
 
+  // ---- overview: sparklines and the pipeline ------------------------------------
+
+  // seriesOnce asks for a series once per half minute (the server caches it for a minute): the
+  // sparklines and the pipeline share their requests. A failure is not kept.
+  var memo = {};
+  function seriesOnce(url) {
+    var m = memo[url], now = Date.now();
+    if (m && now - m.at < 30000) return m.p;
+    var p = getJSON(url);
+    memo[url] = { at: now, p: p };
+    p.catch(function () { delete memo[url]; });
+    return p;
+  }
+
+  function first(sel) {
+    var n = doc.querySelectorAll(sel);
+    return n && n.length ? n[0] : null;
+  }
+
+  var sparks = [];
+
+  // drawSpark draws a line of values in a small canvas: from zero up to the largest value, a
+  // break at every gap, a dot for a value between two gaps. It is decoration; the value is text.
+  function drawSpark(sp) {
+    var c = sp.canvas, ctx = c.getContext && c.getContext("2d");
+    if (!ctx) return;
+    var px = root.devicePixelRatio || 1, w = Math.max(c.clientWidth || 120, 40), h = 28, pad = 3;
+    c.width = Math.round(w * px);
+    c.height = Math.round(h * px);
+    var vs = sp.values, n = vs.length, max = 0, i;
+    for (i = 0; i < n; i++) if (vs[i] !== null && vs[i] !== undefined && vs[i] > max) max = vs[i];
+    var X = function (k) { return (n > 1 ? pad + k * (w - 2 * pad) / (n - 1) : w / 2) * px; };
+    var Y = function (v) { return (h - pad - (max > 0 ? v / max : 0) * (h - 2 * pad)) * px; };
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = ctx.fillStyle = cssVar("--chart-1", "#4c9fd6");
+    ctx.lineWidth = 1.5 * px;
+    ctx.lineJoin = "round";
+    var run = [];
+    var flush = function () {
+      if (run.length === 1) { ctx.beginPath(); ctx.arc(X(run[0]), Y(vs[run[0]]), 1.6 * px, 0, 6.2832); ctx.fill(); }
+      else if (run.length > 1) {
+        ctx.beginPath();
+        run.forEach(function (k, j) { if (j === 0) ctx.moveTo(X(k), Y(vs[k])); else ctx.lineTo(X(k), Y(vs[k])); });
+        ctx.stroke();
+      }
+      run = [];
+    };
+    for (i = 0; i < n; i++) { if (vs[i] === null || vs[i] === undefined) flush(); else run.push(i); }
+    flush();
+  }
+
+  // startTiles adds the last hour behind every headline value: one request per chart group.
+  function startTiles() {
+    var box = first(".stat-tiles");
+    if (!box) return;
+    var base = box.getAttribute("data-series-url") || "", byGroup = {}, order = [];
+    var tiles = box.querySelectorAll("[data-tile]");
+    for (var i = 0; i < tiles.length; i++) {
+      var g = tiles[i].getAttribute("data-group");
+      if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
+      byGroup[g].push(tiles[i]);
+    }
+    order.forEach(function (g) {
+      seriesOnce(seriesURL(base, "telemetry", g, "hour", "")).then(function (series) {
+        byGroup[g].forEach(function (tile) {
+          var key = tile.getAttribute("data-tile"), line = null, holder = tile.querySelector(".spark");
+          (series.lines || []).forEach(function (l) { if (l.key === key) line = l; });
+          if (!line || !holder || !hasData({ lines: [line] })) return;
+          var canvas = el("canvas", "");
+          canvas.setAttribute("aria-hidden", "true");
+          holder.appendChild(canvas);
+          var sp = { canvas: canvas, values: (line.values || []).slice() };
+          sparks.push(sp);
+          drawSpark(sp);
+          var note = first(".spark-note");
+          if (note) note.hidden = false;
+        });
+      }).catch(function () { /* decoration: the value is already on the page */ });
+    });
+  }
+
+  function td(tag, text, cls) { return el(tag, cls || "", text); }
+
+  // renderPipeline fills the table of the pipeline: step, count, share of the step before (with a
+  // bar that only repeats it) and what was dropped on the way. No count is shown as zero when
+  // nothing was observed.
+  function renderPipeline(body, rangeLabel, byGroup) {
+    while (body.firstChild) body.removeChild(body.firstChild);
+    var steps = pipelineTotals(byGroup);
+    var table = el("table", "pipeline-table"), cap = el("caption", "", "Hashes through the pipeline, " + rangeLabel);
+    var head = el("thead"), hr = el("tr");
+    ["Step", "Count", "Of the step before", "Dropped on the way here"].forEach(function (t) {
+      var th = td("th", t); th.setAttribute("scope", "col"); hr.appendChild(th);
+    });
+    head.appendChild(hr);
+    var tbody = el("tbody"), before = null;
+    steps.forEach(function (st) {
+      var tr = el("tr"), name = td("th", st.label);
+      name.setAttribute("scope", "row");
+      tr.appendChild(name);
+      tr.appendChild(td("td", st.count === null ? "–" : fmtNumber(st.count), "num"));
+      var share = tr.appendChild(el("td")), box = el("div", "pipeline-share"), f = shareOf(st.count, before);
+      if (before === null && st.count !== null) f = 1;
+      if (f !== null) {
+        var bar = el("span", "pipeline-bar"), fill = el("span");
+        fill.style.width = Math.min(100, Math.round(f * 1000) / 10) + "%";
+        bar.appendChild(fill);
+        bar.setAttribute("aria-hidden", "true");
+        box.appendChild(bar);
+      }
+      box.appendChild(el("span", "", f === null ? "–" : (f * 100).toFixed(1) + " %"));
+      share.appendChild(box);
+      tr.appendChild(td("td", st.lost.length ? st.lost.map(function (x) { return x.label + " " + fmtNumber(x.count); }).join("; ") : "–"));
+      tbody.appendChild(tr);
+      before = st.count;
+    });
+    table.appendChild(cap); table.appendChild(head); table.appendChild(tbody);
+    body.appendChild(table);
+  }
+
+  var PIPELINE_RANGES = [["hour", "Hour", "last hour"], ["day", "Day", "last day"], ["week", "Week", "last week"]];
+
+  function startPipeline() {
+    var sec = first("[data-pipeline]");
+    if (!sec) return;
+    var base = sec.getAttribute("data-series-url") || "", bar = sec.querySelector(".chart-controls"),
+      status = sec.querySelector(".chart-status"), body = sec.querySelector(".pipeline-body"), asof = sec.querySelector(".chart-asof");
+    var token = 0, buttons = {};
+    var say = function (text, isError) { status.textContent = text; status.className = "chart-status" + (isError ? " error" : ""); status.hidden = !text; };
+    var load = function (range) {
+      var t = ++token, groups = pipelineGroups();
+      PIPELINE_RANGES.forEach(function (r) { buttons[r[0]].setAttribute("aria-pressed", r[0] === range[0] ? "true" : "false"); });
+      say("Loading…", false);
+      Promise.all(groups.map(function (g) { return seriesOnce(seriesURL(base, "telemetry", g, range[0], "")); })).then(function (list) {
+        if (t !== token) return;
+        var by = {}, caption = { text: "", stale: false };
+        groups.forEach(function (g, i) {
+          by[g] = list[i];
+          var f = freshnessCaption(list[i].freshness);
+          if (f.text && (!caption.text || f.stale)) caption = f;
+        });
+        renderPipeline(body, range[2], by);
+        if (asof) { asof.textContent = caption.text; asof.className = "chart-asof" + (caption.stale ? " stale" : ""); asof.hidden = !caption.text; }
+        say("", false);
+      }).catch(function (err) {
+        if (t !== token) return;
+        while (body.firstChild) body.removeChild(body.firstChild);
+        if (asof) { asof.textContent = ""; asof.hidden = true; }
+        var st = failureStatus(err);
+        say(st === 0 ? "Could not reach the server." : problemMessage(st, true), st !== 404);
+      });
+    };
+    PIPELINE_RANGES.forEach(function (r) {
+      var b = el("button", "btn small ghost", r[1]);
+      b.type = "button";
+      b.addEventListener("click", function () { load(r); });
+      buttons[r[0]] = b;
+      if (bar) bar.appendChild(b);
+    });
+    load(PIPELINE_RANGES[1]);
+  }
+
   var cards = [];
   function start() {
+    startTiles();
+    startPipeline();
     var nodes = doc.querySelectorAll("[data-chart]");
     for (var i = 0; i < nodes.length; i++) cards.push(new Card(nodes[i]));
     cards.forEach(function (c) {
@@ -667,7 +895,10 @@
       c.load();
     });
   }
-  function retheme() { cards.forEach(function (c) { if (c.series && !c.isClosed()) c.render(c.series); }); }
+  function retheme() {
+    cards.forEach(function (c) { if (c.series && !c.isClosed()) c.render(c.series); });
+    sparks.forEach(drawSpark);
+  }
 
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start); else start();
   if (root.matchMedia) {

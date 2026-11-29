@@ -261,7 +261,7 @@ func TestCurrentValuesAndTiles(t *testing.T) {
 		tiles[tl.Key] = tl.Value
 	}
 	for k, want := range map[string]string{
-		"dht_results": "12.5/s", "send_acked": "3.0/s", "cpu_ms": "0.35 cores", "saturation": "25 % (50 of 200)",
+		"dht_results": "12.5/s", "send_acked": "3.0/s", "cpu": "0.35 cores", "saturation": "25 % (50 of 200)",
 		"enqueue_appended": dash, "queue_records": dash, "rss_bytes": dash,
 	} {
 		if tiles[k] != want {

@@ -208,7 +208,7 @@ test("cachedDataNeverReadsAsCurrent", () => {
 class FakeElement {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this._text = ""; this.className = ""; this.hidden = false;
-    this.style = {}; this.clientWidth = 600;
+    this.style = {}; this.clientWidth = 600; this.found = {}; this.foundAll = {};
     const self = this;
     Object.defineProperty(this, "innerHTML", { set() { throw new Error("innerHTML was assigned"); }, get() { return ""; } });
     Object.defineProperty(this, "outerHTML", { set() { throw new Error("outerHTML was assigned"); } });
@@ -222,9 +222,18 @@ class FakeElement {
   getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
   addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
   querySelector(sel) { return this.found[sel] || null; }
+  querySelectorAll(sel) { return this.foundAll[sel] || []; }
 }
 
-function runDom(responder, attrs, found) {
+// A recording 2D context: what a sparkline draws, as a list of calls.
+function recorder() {
+  const log = [];
+  const ctx = { log };
+  ["clearRect", "beginPath", "moveTo", "lineTo", "stroke", "arc", "fill"].forEach((m) => { ctx[m] = (...a) => log.push([m, ...a]); });
+  return ctx;
+}
+
+function runDom(responder, attrs, found, docAll) {
   const created = [];
   const card = new FakeElement("article");
   card.attrs["data-chart"] = "throughput";
@@ -236,8 +245,13 @@ function runDom(responder, attrs, found) {
     document: {
       readyState: "complete",
       documentElement: new FakeElement("html"),
-      querySelectorAll: (sel) => (sel === "[data-chart]" ? [card] : []),
-      createElement: (tag) => { const e = new FakeElement(tag); created.push(e); return e; },
+      querySelectorAll: (sel) => (sel === "[data-chart]" ? [card] : (docAll && docAll[sel]) || []),
+      createElement: (tag) => {
+        const e = new FakeElement(tag);
+        if (tag === "canvas") { const r = recorder(); e.ctx = r; e.getContext = () => r; }
+        created.push(e);
+        return e;
+      },
       addEventListener() {},
     },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -349,6 +363,43 @@ test("telemetryMarkersAreSessionStartsAndGaps", () => {
     "the text table lists the restarts, so a marker is never the only way to find one");
 });
 
+const stepSeries = (lines) => ({ lines: Object.entries(lines).map(([key, counts]) => ({ key, label: key, unit: "per_s", counts, values: counts })) });
+
+test("pipelineSumsTheCountsOfEachStepAndWhatLeftTheFlow", () => {
+  const by = {
+    dht: stepSeries({ dht_results: [500, 500, null] }),
+    precheck: stepSeries({ precheck_missing: [100, 50], precheck_unknown_response: [10, null], precheck_failed_hashes: [null, null], precheck_unsent_hashes: [0, 5],
+      precheck_existing: [300, 200], precheck_cancelled_hashes: [0, 0], precheck_dropped: [7, null] }),
+    retrieval: stepSeries({ leech_started: [90, 60], leech_busy: [20, 0], leech_gate: [null, null], retrieval_succeeded: [40, 30], retrieval_exhausted: [45, 25], retrieval_cancelled: [5, 5] }),
+    queue: stepSeries({ enqueue_appended: [60, 5], enqueue_duplicate: [5, 0] }),
+    delivery: stepSeries({ send_acked: [null, null], send_quarantined: [null, null] }),
+  };
+  const steps = pure.pipelineTotals(by), byKey = Object.fromEntries(steps.map((x) => [x.key, x]));
+  assert.deepStrictEqual(steps.map((x) => x.key), ["dht", "precheck", "started", "retrieved", "queued", "acked"]);
+  assert.strictEqual(byKey.dht.count, 1000, "a gap adds nothing");
+  assert.strictEqual(byKey.precheck.count, 165, "missing plus the fail-open admitted: 150 + 10 + 0 + 5");
+  assert.deepStrictEqual(byKey.precheck.lost, [{ label: "already stored", count: 500 }, { label: "dropped (buffer full)", count: 7 }], "a zero is left out");
+  assert.strictEqual(byKey.started.count, 150);
+  assert.deepStrictEqual(byKey.started.lost, [{ label: "dropped: leech limit", count: 20 }], "an unobserved counter is left out");
+  assert.strictEqual(byKey.retrieved.count, 70);
+  assert.strictEqual(byKey.queued.count, 65);
+  assert.strictEqual(byKey.acked.count, null, "nothing observed is not zero");
+  assert.deepStrictEqual(byKey.acked.lost, []);
+  assert.strictEqual(pure.pipelineTotals({})[0].count, null, "a group that did not load has no count");
+  assert.deepStrictEqual(pure.pipelineGroups(), ["dht", "precheck", "retrieval", "queue", "delivery"], "each group is asked for once");
+  assert.strictEqual(pure.sumCounts({ counts: [null, 0, null] }), 0, "a measured zero stays zero");
+  assert.strictEqual(pure.sumCounts({ counts: [null] }), null);
+});
+
+test("pipelineShareIsOfTheStepBefore", () => {
+  assert.strictEqual(pure.shareOf(50, 200), 0.25);
+  assert.strictEqual(pure.shareOf(300, 200), 1.5, "the steps are not conserved: more than the step before is shown as it is");
+  assert.strictEqual(pure.shareOf(0, 200), 0);
+  assert.strictEqual(pure.shareOf(null, 200), null);
+  assert.strictEqual(pure.shareOf(5, null), null);
+  assert.strictEqual(pure.shareOf(5, 0), null, "no division by zero");
+});
+
 async function domTests() {
   const hostile = { chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial,
     previous: "2026-11-23", lines: [{ key: "h", label: "<img src=x onerror=alert(1)>", unit: "records", group: "<script>alert(2)</script>", values: [1, null, 2, 3] }] };
@@ -433,6 +484,79 @@ async function domTests() {
     assert.ok(marks.children.some((c) => c.className === "marker-swatch dashed"), "the gap key is dashed, the session key solid");
     assert.ok(marks.children.some((c) => c.className === "marker-swatch"));
     assert.ok(typeof env.plots[0].opts.hooks.draw[0] === "function", "markers are drawn over the series");
+  });
+
+  // The overview: sparklines behind the headline values (one request per chart group) and the
+  // pipeline table with its own range.
+  // The harness always has the default statistics card, whose request has no group.
+  const noGroup = () => ({ chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial, lines: [] });
+  const seriesFor = (url) => {
+    if (!/group=/.test(url)) return noGroup();
+    const g = /group=([a-z]+)/.exec(url)[1];
+    const lines = { dht: ["dht_results"], retrieval: ["retrieval_succeeded", "saturation"], queue: ["enqueue_appended", "queue_records"] }[g] || [];
+    return { chart: g, granularity: "hour", resolution: "minute", period: "latest", buckets: tel.buckets, partial: [false, false, false],
+      freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: false },
+      lines: lines.map((k) => ({ key: k, label: k, unit: "per_s", group: g, values: [1, null, 3], counts: [60, null, 180] })) };
+  };
+  const box = new FakeElement("dl"), spark = () => { const e = new FakeElement("span"); return e; };
+  box.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+  const mkTile = (key, group) => { const t = new FakeElement("div"); t.attrs["data-tile"] = key; t.attrs["data-group"] = group; t.found[".spark"] = spark(); return t; };
+  const tiles = [mkTile("dht_results", "dht"), mkTile("retrieval_succeeded", "retrieval"), mkTile("saturation", "retrieval"), mkTile("enqueue_appended", "queue"), mkTile("unknown_key", "queue")];
+  box.foundAll["[data-tile]"] = tiles;
+  const note = new FakeElement("p"); note.hidden = true;
+  urls = [];
+  env = runDom((url) => { urls.push(url); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(seriesFor(url)) }); }, undefined, undefined,
+    { ".stat-tiles": [box], ".spark-note": [note] });
+  await tick(); await tick(); await tick();
+  test("overviewTilesGetALastHourSparklineEachGroupAskedOnce", () => {
+    assert.deepStrictEqual(urls.filter((u) => u.includes("group=")).sort(), [
+      "/admin/api/crawlers/x/series?group=dht&range=hour", "/admin/api/crawlers/x/series?group=queue&range=hour", "/admin/api/crawlers/x/series?group=retrieval&range=hour"]);
+    const canvases = tiles.map((t) => t.found[".spark"].children[0]);
+    assert.deepStrictEqual(canvases.map((c) => !!c), [true, true, true, true, false], "a tile whose line is not in the series gets no sparkline");
+    assert.ok(canvases[0].attrs["aria-hidden"] === "true", "decoration, hidden from assistive technology");
+    const calls = canvases[0].ctx.log.map((c) => c[0]);
+    assert.ok(calls.includes("arc") && !calls.includes("stroke"), "two values around a gap are two dots, never a line through the gap: " + calls);
+    assert.strictEqual(note.hidden, false);
+  });
+
+  const pipeAll = new FakeElement("section");
+  pipeAll.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+  const bar = new FakeElement("div"), body = new FakeElement("div"), status = new FakeElement("p"), asof = new FakeElement("p");
+  pipeAll.found = { ".chart-controls": bar, ".pipeline-body": body, ".chart-status": status, ".chart-asof": asof };
+  urls = [];
+  env = runDom((url) => {
+    urls.push(url);
+    if (url.includes("range=week")) return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) });
+    if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+    const g = /group=([a-z]+)/.exec(url)[1];
+    const counts = { dht: { dht_results: [400, 600] }, precheck: { precheck_missing: [80, 20], precheck_existing: [300, 100] }, retrieval: { leech_started: [40, 10] },
+      queue: {}, delivery: {} }[g];
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(Object.assign(stepSeries(counts), { freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: false } })) });
+  }, undefined, undefined, { "[data-pipeline]": [pipeAll] });
+  await tick(); await tick(); await tick();
+  test("pipelineTableShowsStepsSharesAndDrops", () => {
+    assert.strictEqual(urls.filter((u) => u.includes("range=day")).length, 5, "the five groups, for the default day");
+    assert.deepStrictEqual(bar.children.map((b) => b.textContent), ["Hour", "Day", "Week"]);
+    assert.deepStrictEqual(bar.children.map((b) => b.attrs["aria-pressed"]), ["false", "true", "false"]);
+    const text = body.textContent;
+    for (const want of ["DHT results", "1,000", "100.0 %", "Admitted by the precheck", "100", "10.0 %", "already stored 400", "Retrieval started", "50", "50.0 %"]) assert.ok(text.includes(want), want + " in " + text);
+    assert.ok(text.includes("–"), "a step without observations is a dash, not 0");
+    const table = body.children[0];
+    assert.strictEqual(table.tag, "table");
+    const headers = table.children[1].children[0].children;
+    assert.ok(headers.every((h) => h.tag === "th" && h.attrs.scope === "col"), "a real table with column headers");
+    assert.ok(table.children[2].children.every((r) => r.children[0].tag === "th" && r.children[0].attrs.scope === "row"), "and row headers");
+    assert.strictEqual(status.hidden, true);
+    assert.ok(asof.textContent.startsWith("Data read at"));
+    // an unreadable range shows the message and no table, never partial numbers
+    bar.children[2].listeners.click[0]();
+  });
+  await tick(); await tick(); await tick();
+  test("pipelineUnavailableRangeIsAnErrorWithoutNumbers", () => {
+    assert.strictEqual(status.textContent, pure.TELEMETRY_UNAVAILABLE);
+    assert.ok(status.className.includes("error"));
+    assert.strictEqual(body.children.length, 0);
+    assert.deepStrictEqual(bar.children.map((b) => b.attrs["aria-pressed"]), ["false", "false", "true"]);
   });
 
   env = runDom(() => Promise.reject(new Error("network")));
