@@ -48,17 +48,17 @@ type rss struct {
 }
 
 type channel struct {
-	Title         string   `xml:"title"`
-	Description   string   `xml:"description"`
-	PubDate       string   `xml:"pubDate"`
-	LastBuildDate string   `xml:"lastBuildDate"`
-	Generator     string   `xml:"generator"`
-	Link          string   `xml:"link"`
-	Language      string   `xml:"language"`
-	AtomLink      atomLink `xml:"atom:link"`
-	Author        string   `xml:"author,omitempty"`
-	Creator       string   `xml:"dc:creator"`
-	Items         []item   `xml:"item"`
+	Title         string     `xml:"title"`
+	Description   string     `xml:"description"`
+	PubDate       string     `xml:"pubDate"`
+	LastBuildDate string     `xml:"lastBuildDate"`
+	Generator     string     `xml:"generator"`
+	Link          string     `xml:"link"`
+	Language      string     `xml:"language"`
+	AtomLinks     []atomLink `xml:"atom:link"`
+	Author        string     `xml:"author,omitempty"`
+	Creator       string     `xml:"dc:creator"`
+	Items         []item     `xml:"item"`
 }
 
 type atomLink struct {
@@ -88,18 +88,53 @@ type enclosure struct {
 	Type   string `xml:"type,attr"`
 }
 
+// pageLinks is what a feed page needs to link its neighbours (RFC 5005 section 3, paged feeds).
+// The links carry only the page number, never a credential: the document is shared through the
+// page cache and the token is never echoed (docs/specs/web-v1.md section 8.2.3), so a client
+// that follows a link sends its own token again.
+type pageLinks struct {
+	page    int  // the page this document is, from 1
+	hasNext bool // a following page may hold items
+}
+
+// links returns the atom:link elements of the document: self, then first and previous on every
+// page after the first, then next when another page may follow. The self link of page 1 is the
+// bare feed path, as it always was.
+func (p pageLinks) links(root, selfPath string) []atomLink {
+	at := func(rel string, page int) atomLink {
+		return atomLink{Href: root + selfPath + "?page=" + strconv.Itoa(page), Rel: rel, Type: "application/rss+xml"}
+	}
+	self := atomLink{Href: root + selfPath, Rel: "self", Type: "application/rss+xml"}
+	if p.page > 1 {
+		self = at("self", p.page)
+	}
+	out := []atomLink{self}
+	if p.page > 1 {
+		out = append(out, at("first", 1), at("previous", p.page-1))
+	}
+	if p.hasNext {
+		out = append(out, at("next", p.page+1))
+	}
+	return out
+}
+
 // render builds the document for the rows. base is the public URL (never the
 // Host header); selfPath is the feed's own path WITHOUT any query, so the
-// credential is never echoed into the document.
-func render(rows []persistence.Torrent, urls []string, base *url.URL, selfPath string, legacyAuthor bool, now time.Time) ([]byte, error) {
+// credential is never echoed into the document. A non-nil paging adds the RFC 5005 links
+// of the paged v2 feed; the v1 document is generated without it and stays as it was.
+func render(rows []persistence.Torrent, urls []string, base *url.URL, selfPath string, legacyAuthor bool, now time.Time, paging *pageLinks) ([]byte, error) {
 	root := strings.TrimRight(base.String(), "/")
 	date := now.UTC().Format(time.RFC1123Z)
+	atomLinks := []atomLink{{Href: root + selfPath, Rel: "self", Type: "application/rss+xml"}}
+	if paging != nil {
+		atomLinks = paging.links(root, selfPath)
+	}
 	doc := rss{Version: "2.0", AtomNS: atomNS, DCNS: dcNS, Channel: channel{
 		Title: feedTitle, Description: "Last Last torrents", PubDate: date, LastBuildDate: date,
 		Generator: "Magnetico", Link: root + "/", Language: "en-US",
-		AtomLink: atomLink{Href: root + selfPath, Rel: "self", Type: "application/rss+xml"},
-		Creator:  feedOwner,
-		Items:    make([]item, 0, len(rows)),
+		AtomLinks: atomLinks,
+		Creator:   feedOwner,
+		Items:     make([]item, 0, len(rows)),
 	}}
 	if legacyAuthor {
 		doc.Channel.Author = feedOwner

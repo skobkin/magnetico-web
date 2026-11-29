@@ -100,6 +100,9 @@ const (
 type policy struct {
 	name string // "v1" or "v2", for logs
 	path string
+	// paging adds the RFC 5005 links to the neighbouring pages (the v2 feed only: the v1
+	// document keeps the legacy channel element set).
+	paging bool
 	// token extracts the credential; present reports that something was sent.
 	token func(r *http.Request) string
 	// reply writes a failure.
@@ -147,8 +150,9 @@ var v1Policy = policy{
 
 // v2Policy: feed_token query parameter only (exactly one value); problem+json.
 var v2Policy = policy{
-	name: "v2",
-	path: V2Path,
+	name:   "v2",
+	path:   V2Path,
+	paging: true,
 	token: func(r *http.Request) string {
 		vals := r.URL.Query()["feed_token"]
 		if len(vals) != 1 {
@@ -328,7 +332,12 @@ func (h *Handlers) build(ctx context.Context, p policy, page int, urls []string)
 	if err != nil {
 		return nil, err
 	}
-	return render(rows, urls, h.cfg.PublicBase, p.path, p.name == "v1", h.now())
+	var paging *pageLinks
+	if p.paging {
+		// A full page may be followed by another one (it may then be empty); a short one is the last.
+		paging = &pageLinks{page: page, hasNext: len(rows) == PerPage && page < MaxPage}
+	}
+	return render(rows, urls, h.cfg.PublicBase, p.path, p.name == "v1", h.now(), paging)
 }
 
 func (h *Handlers) touch(r *http.Request, tokenID int64) {

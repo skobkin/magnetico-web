@@ -212,7 +212,17 @@ paths:
         channel-level `author` element (RSS 2.0 defines `author` for items).
         Characters that XML 1.0 forbids in a torrent name are written as U+FFFD;
         every other character, bidirectional formatting characters included, is
-        written unchanged. Because the token is part of
+        written unchanged.
+
+        The channel links its neighbouring pages with RFC 5005 `atom:link`
+        elements: `first` and `previous` on every page after the first, `next`
+        when the page is full (1,000 items) and below page 10 (the following
+        page may be empty), and `self`, which is the bare feed path on page 1
+        and carries `?page=N` after it. The links hold the page number only,
+        never the token (the document is shared between tokens through a
+        cache): append your own `feed_token` when you follow one.
+
+        Because the token is part of
         the URL, the response carries `Referrer-Policy: no-referrer` and
         `Cache-Control: private, no-store`; the server never logs or echoes the
         token. Treat the URL like a password.
@@ -226,7 +236,7 @@ paths:
           schema: {type: string, maxLength: 256}
         - name: page
           in: query
-          description: 1 to 10; larger values are treated as 10, anything else as 1.
+          description: 1 to 10; larger values are treated as 10, anything else as 1. The document links the neighbouring pages (see above).
           schema: {type: integer, minimum: 1, maximum: 10, default: 1}
       responses:
         "200":

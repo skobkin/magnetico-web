@@ -43,7 +43,7 @@ func TestXMLKeepsAllowedCharactersAndReplacesOnlyProhibitedOnes(t *testing.T) {
 		}
 		row := persistence.Torrent{ID: 1, InfoHash: []byte(strings.Repeat("\xab", 20)), Name: name, TotalSize: 5, DiscoveredOn: 1_700_000_000}
 		for _, legacy := range []bool{true, false} {
-			doc, err := render([]persistence.Torrent{row}, []string{"udp://t.example:1/announce"}, &url.URL{Scheme: "https", Host: "magnet.example.org"}, V2Path, legacy, time.Unix(1_800_000_000, 0))
+			doc, err := render([]persistence.Torrent{row}, []string{"udp://t.example:1/announce"}, &url.URL{Scheme: "https", Host: "magnet.example.org"}, V2Path, legacy, time.Unix(1_800_000_000, 0), nil)
 			if err != nil {
 				t.Fatalf("%q: %v", name, err)
 			}
@@ -81,7 +81,7 @@ func TestXMLKeepsAllowedCharactersAndReplacesOnlyProhibitedOnes(t *testing.T) {
 		}
 	}
 	// A bidi character survives byte for byte in the document itself.
-	doc, _ := render([]persistence.Torrent{{ID: 2, InfoHash: []byte(strings.Repeat("\xcd", 20)), Name: "x\u202ey", TotalSize: 1, DiscoveredOn: 1}}, nil, &url.URL{Scheme: "https", Host: "h"}, V2Path, false, time.Unix(1, 0))
+	doc, _ := render([]persistence.Torrent{{ID: 2, InfoHash: []byte(strings.Repeat("\xcd", 20)), Name: "x\u202ey", TotalSize: 1, DiscoveredOn: 1}}, nil, &url.URL{Scheme: "https", Host: "h"}, V2Path, false, time.Unix(1, 0), nil)
 	if !strings.Contains(string(doc), "<title>x\u202ey</title>") {
 		t.Errorf("the bidi override was altered in the document:\n%s", doc)
 	}

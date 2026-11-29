@@ -311,7 +311,7 @@ Measured on one host with synthetic data (3.5 million torrents, about 20,000 wit
 | Path | Credential | Notes |
 |---|---|---|
 | `GET /api/v2/torrents`, `/torrents/{id}`, `/torrents/{id}/files/tree`, `/torrents/{id}/files` | API token (`mgt_…`) in `Authorization: Bearer` only | JSON, `private, no-store`; same limits as the web file browser (§7) |
-| `GET /api/v2/feeds/latest.rss?feed_token=` | RSS token (`mgf_…`, or a migrated legacy token) in `feed_token` only | RSS 2.0, newest 1,000 per page, `page` 1–10 |
+| `GET /api/v2/feeds/latest.rss?feed_token=` | RSS token (`mgf_…`, or a migrated legacy token) in `feed_token` only | RSS 2.0, newest 1,000 per page, `page` 1–10; `atom:link` `first`/`previous`/`next` (RFC 5005, page number only, append your token) |
 | `GET /api/v1/feed/rss/last` (deprecated; on unless `MAGNETICO_WEB_RSS_V1_ENABLED=false`) | RSS token in the `api-token` header, cookie or query | same document; failures use the legacy JSON envelope; `page=1` is now the newest 1,000 (clients may see up to 1,000 recent items they have never seen once after the upgrade; GUIDs are info hashes) |
 | `GET /magnet/{infohash}` | none | `307` to `magnet:?xt=urn:btih:…&tr=…` with the configured trackers, no name; never looks the torrent up |
 | `GET /api`, `/api/v1`, `/api/v2`, `/api/{v1,v2}/openapi.yaml` | session cookie (anonymous requests are redirected to `/login`) | `noindex`, `private`; interactive documentation (Swagger UI, vendored; "Try it out" is `GET` only and uses a token the user pastes in) |
