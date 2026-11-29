@@ -15,6 +15,7 @@
   --muted:#849aa3;
   --accent:#62cbae;
   --accent-hover:#83dcc1;
+  --on-accent:#072219;
   --accent-bg:#17342d;
   --danger:#f59d9a;
   --danger-bg:#342322;
@@ -37,6 +38,7 @@
   --muted:#587270;
   --accent:#087b60;
   --accent-hover:#05694f;
+  --on-accent:#fff;
   --accent-bg:#e4f6ee;
   --danger:#b23e3e;
   --danger-bg:#fff0ef;
@@ -59,6 +61,7 @@
     --muted:#587270;
     --accent:#087b60;
     --accent-hover:#05694f;
+    --on-accent:#fff;
     --accent-bg:#e4f6ee;
     --danger:#b23e3e;
     --danger-bg:#fff0ef;
@@ -83,6 +86,10 @@ body {
 a {
   color:var(--accent);
   text-decoration:none;
+}
+main :is(p, .subtext, .help-text, .notice, .field-hint) a:not(.btn) {
+  text-decoration:underline;
+  text-underline-offset:.15em;
 }
 a:hover {
   text-decoration:underline;
@@ -374,11 +381,8 @@ main {
 }
 .btn.primary {
   background:var(--accent);
-  color:#072219;
+  color:var(--on-accent);
   border-color:var(--accent);
-}
-:root[data-theme="light"] .btn.primary {
-  color:#fff;
 }
 .btn.primary:hover {
   background:var(--accent-hover);
@@ -413,9 +417,14 @@ main {
 }
 .searchbox {
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   gap:9px;
   margin-bottom:10px;
+}
+.searchbox > input[type="search"] {
+  flex:1 1 11em;
+  min-width:0;
 }
 .search-input-wrap {
   display:flex;
@@ -1464,7 +1473,7 @@ main {
 }
 
 /* ── Server-rendered additions (not in the demo) ─────────────────────── */
-.skip-link{position:absolute;left:8px;top:-60px;z-index:100;background:var(--accent);color:#072219;padding:8px 12px;border-radius:6px;font-weight:650}
+.skip-link{position:absolute;left:8px;top:-60px;z-index:100;background:var(--accent);color:var(--on-accent);padding:8px 12px;border-radius:6px;font-weight:650}
 .skip-link:focus{top:8px;text-decoration:none}
 .header-action[hidden]{display:none!important}
 .header-end form{margin:0;display:flex}

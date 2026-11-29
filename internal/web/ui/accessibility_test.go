@@ -119,11 +119,13 @@ func TestTemplatesImagesAndIconsHaveATextAlternativeOrAreHidden(t *testing.T) {
 	}
 }
 
-// Every page names itself with a heading level one. layout.html is the shared frame, not a page.
+// Every page names itself with a heading level one. layout.html is the shared frame, not a page, and
+// api_docs.html is a standalone page whose heading and main landmark are rendered by Swagger UI itself
+// (the browser check of #51 found exactly one of each at run time).
 func TestEveryPageTemplateHasAnH1(t *testing.T) {
 	t.Parallel()
 	eachTemplate(t, func(name, src string) {
-		if name == "layout.html" {
+		if name == "layout.html" || name == "api_docs.html" {
 			return
 		}
 		if !strings.Contains(strings.ToLower(src), "<h1") {
@@ -132,21 +134,41 @@ func TestEveryPageTemplateHasAnH1(t *testing.T) {
 	})
 }
 
-// The standalone documentation page carries its own landmark, because it does not use the layout.
-func TestDocsPageHasAMainLandmark(t *testing.T) {
+// The standalone documentation page must not add a second <main> or <h1> of its own: Swagger UI renders
+// both, and a duplicate landmark was a regression of an earlier revision (axe: landmark-no-duplicate-main).
+func TestDocsPageAddsNoLandmarkOrHeadingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	b, err := fs.ReadFile(embedded, "templates/api_docs.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(b)
-	for _, want := range []string{`<main id="main">`, `</main>`, `<html lang="en">`, `<h1 class="sr-only">`} {
-		if !strings.Contains(src, want) {
-			t.Errorf("api_docs.html lacks %q", want)
+	src := strings.ToLower(string(b))
+	for _, forbidden := range []string{"<main", "<h1"} {
+		if strings.Contains(src, forbidden) {
+			t.Errorf("api_docs.html contains %q: Swagger UI already renders it", forbidden)
 		}
 	}
-	css, _ := fs.ReadFile(embedded, "static/docs.css")
-	if !strings.Contains(string(css), ".sr-only") {
-		t.Error("docs.css does not define .sr-only, which the page's heading needs")
+	if !strings.Contains(src, `<html lang="en">`) {
+		t.Error("api_docs.html lacks the page language")
+	}
+}
+
+// The light theme's primary button and the skip link take their text colour from the theme token, in
+// every block that defines the accent (dark, explicit light, and the system light preference). A fixed
+// dark colour on the light accent was 3.2:1 (axe: color-contrast).
+func TestAccentTextColourComesFromTheTokenInEveryTheme(t *testing.T) {
+	t.Parallel()
+	b, err := fs.ReadFile(embedded, "static/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(b)
+	if n, a := strings.Count(css, "--on-accent:"), strings.Count(css, "--accent:"); n != a || n != 3 {
+		t.Errorf("--on-accent is defined %d times, --accent %d times: every theme block needs both", n, a)
+	}
+	for _, fixed := range []string{"color:#072219", "color: #072219"} {
+		if strings.Contains(css, fixed) {
+			t.Errorf("app.css has %q: use var(--on-accent)", fixed)
+		}
 	}
 }

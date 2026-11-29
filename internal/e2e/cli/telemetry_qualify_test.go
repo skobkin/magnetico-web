@@ -416,30 +416,12 @@ func TestTelemetryQualifyC2(t *testing.T) {
 	}
 }
 
-// TestTelemetryQualifyC8Browser prepares the real web binary with telemetry
-// of five crawlers (reporting with gaps, multi-session, gap-spanning and
-// sparse buckets; stale; not reporting; stopped; never reported), signs in as
-// an administrator and hands the session to the headless-browser driver
-// (docs/wip/11-measurements/c8-browser.js) through
-// MAGNETICO_TELEMETRY_C8_HANDOFF, then waits for its result file. A second
-// phase makes the telemetry migration pending (telemetry unavailable).
-func TestTelemetryQualifyC8Browser(t *testing.T) {
-	handoff := os.Getenv("MAGNETICO_TELEMETRY_C8_HANDOFF")
-	if handoff == "" {
-		t.Skip("MAGNETICO_TELEMETRY_C8_HANDOFF is not set")
-	}
-	bin := buildBinary(t)
-	dsn := initializedDatabase(t, bin)
-	const pw = "c8-browser-password-1"
-	for _, args := range [][]string{{"user", "add", "root"}, {"user", "set-password", "root"}, {"user", "set-role", "root", "admin"}} {
-		stdin := ""
-		if args[1] == "set-password" {
-			stdin = pw + "\n"
-		}
-		if out, errOut, code := runWebAdminBinary(t, bin, dsn, stdin, nil, args...); code != 0 {
-			t.Fatalf("%v: %d %s%s", args, code, out, errOut)
-		}
-	}
+// seedTelemetryFixture registers five crawlers (c8-reporting, c8-stale, c8-silent, c8-stopped, c8-never) and
+// writes the telemetry rows of the C8 browser check: the latest snapshots, and one hour of minute, 5-minute and
+// hourly rows for the reporting crawler with a gap, a multi-session bucket, a gap-spanning bucket and a sparse
+// bucket. It returns the crawler ids by short name. Also used by the accessibility browser check.
+func seedTelemetryFixture(t *testing.T, bin, dsn string) map[string]string {
+	t.Helper()
 	ids := map[string]string{}
 	for _, n := range []string{"reporting", "stale", "silent", "stopped", "never"} {
 		registerCrawler(t, bin, dsn, "c8-"+n)
@@ -504,6 +486,34 @@ ON CONFLICT (crawler_id, bucket_start) DO UPDATE SET reports = t.reports + 1, mu
 				ids["reporting"], map[string]string{"crawler_telemetry_minute": "minute", "crawler_telemetry_5min": "minute", "crawler_telemetry_hour": "hour"}[tbl], back, cms, gap, n)
 		}
 	}
+	return ids
+}
+
+// TestTelemetryQualifyC8Browser prepares the real web binary with telemetry
+// of five crawlers (reporting with gaps, multi-session, gap-spanning and
+// sparse buckets; stale; not reporting; stopped; never reported), signs in as
+// an administrator and hands the session to the headless-browser driver
+// (docs/wip/11-measurements/c8-browser.js) through
+// MAGNETICO_TELEMETRY_C8_HANDOFF, then waits for its result file. A second
+// phase makes the telemetry migration pending (telemetry unavailable).
+func TestTelemetryQualifyC8Browser(t *testing.T) {
+	handoff := os.Getenv("MAGNETICO_TELEMETRY_C8_HANDOFF")
+	if handoff == "" {
+		t.Skip("MAGNETICO_TELEMETRY_C8_HANDOFF is not set")
+	}
+	bin := buildBinary(t)
+	dsn := initializedDatabase(t, bin)
+	const pw = "c8-browser-password-1"
+	for _, args := range [][]string{{"user", "add", "root"}, {"user", "set-password", "root"}, {"user", "set-role", "root", "admin"}} {
+		stdin := ""
+		if args[1] == "set-password" {
+			stdin = pw + "\n"
+		}
+		if out, errOut, code := runWebAdminBinary(t, bin, dsn, stdin, nil, args...); code != 0 {
+			t.Fatalf("%v: %d %s%s", args, code, out, errOut)
+		}
+	}
+	ids := seedTelemetryFixture(t, bin, dsn)
 	w := startWeb(t, bin, dsn, "http")
 	defer stopWeb(t, w)
 	br := newBrowser(t, w.addr)
