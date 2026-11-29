@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/codec"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -329,8 +330,8 @@ func TestSeedFailsClosedOnIncompatibleDatabases(t *testing.T) {
 	t.Run("wrong schema version", func(t *testing.T) {
 		dsn := initialized(t)
 		exec(t, dsn, `UPDATE magneticod.schema_version SET version = 2`)
-		if _, err := Seed(tctx(t), dsn, false); !errors.Is(err, persistence.ErrUnsupportedSchema) {
-			t.Fatalf("err = %v, want ErrUnsupportedSchema", err)
+		if _, err := Seed(tctx(t), dsn, false); !errors.Is(err, schemamig.ErrGeneration) {
+			t.Fatalf("err = %v, want ErrGeneration", err)
 		}
 		if got := count(t, dsn, `SELECT count(*) FROM magneticod.torrents`); got != 0 {
 			t.Fatal("rows were written")

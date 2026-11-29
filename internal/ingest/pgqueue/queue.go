@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -65,7 +66,7 @@ type Queue struct {
 	dsn  string
 }
 
-// Open connects the queue pool and verifies, read-only, the schema version,
+// Open connects the queue pool and checks, read-only, the schema (CheckSchema),
 // fsync, and that no import is in progress. It never creates anything.
 func Open(ctx context.Context, dsn string, opts Options) (*Queue, error) {
 	if opts.MaxBytes <= 0 {
@@ -95,13 +96,8 @@ func (q *Queue) verify(ctx context.Context) error {
 	if err := q.pool.Ping(ctx); err != nil {
 		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 	}
-	if err := verifySchema(ctx, q.pool); err != nil {
-		if errors.Is(err, ErrSchemaMissing) || errors.Is(err, ErrSchemaInvalid) {
-			return err
-		}
-		// A missing schema surfaces as to_regclass NULL (handled); anything
-		// else is a storage failure.
-		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
+	if err := CheckSchema(ctx, q.pool); err != nil {
+		return err
 	}
 	if !q.opts.AllowNonDurable {
 		var fsync string
@@ -112,15 +108,23 @@ func (q *Queue) verify(ctx context.Context) error {
 			return ErrNonDurableDatabase
 		}
 	}
+	return CheckImportComplete(ctx, q.pool)
+}
+
+// CheckImportComplete returns ErrImportIncomplete while a `migrate torrents`
+// import is in progress or incomplete. Ingest runs it before any schema
+// migration (plan §6), so magneticod is never migrated under an incomplete
+// import. It only reads.
+func CheckImportComplete(ctx context.Context, db schemamig.Querier) error {
 	// The progress table exists only after a `migrate torrents` run. Check
 	// for it first: referencing a missing relation fails at planning time.
 	var progressTable *string
-	if err := q.pool.QueryRow(ctx, `SELECT to_regclass('magnetico_migration.progress')::text`).Scan(&progressTable); err != nil {
+	if err := db.QueryRow(ctx, `SELECT to_regclass('magnetico_migration.progress')::text`).Scan(&progressTable); err != nil {
 		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 	}
 	var incomplete int64
 	if progressTable != nil {
-		if err := q.pool.QueryRow(ctx, `
+		if err := db.QueryRow(ctx, `
 SELECT count(*) FROM magnetico_migration.progress
 WHERE phase NOT IN ('import_complete', 'import_complete_with_errors')`).Scan(&incomplete); err != nil {
 			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)

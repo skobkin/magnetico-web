@@ -83,7 +83,7 @@ func dataConstraintCount(t *testing.T, dsn string) int64 {
 	if err := poolFor(t, dsn).QueryRow(ctx, `SELECT COUNT(*) FROM pg_constraint con
         JOIN pg_class c ON c.oid = con.conrelid
         JOIN pg_namespace ns ON ns.oid = con.connamespace
-        WHERE ns.nspname = 'magneticod' AND con.contype IN ('p','u','f')`).Scan(&n); err != nil {
+        WHERE ns.nspname = 'magneticod' AND con.contype IN ('p','u','f') AND c.relname <> 'schema_migrations'`).Scan(&n); err != nil {
 		t.Fatalf("constraint count: %v", err)
 	}
 	return n

@@ -254,6 +254,10 @@ WHERE datname = current_database() AND application_name = $1 AND state = 'active
 func TestLockWaitIsBoundedAndNamesTheHolder(t *testing.T) {
 	dsn := testDB(t)
 	createSynth(t, dsn)
+	// The same key held in another database of the cluster is a different lock
+	// (advisory locks are per database) and must not be named.
+	elsewhere := connect(t, withApp(t, testDB(t), "elsewhere"))
+	exec(t, elsewhere, `SELECT pg_advisory_lock(7881644658832750193)`)
 	holder := connect(t, withApp(t, dsn, "the-holder"))
 	exec(t, holder, `SELECT pg_advisory_lock(7881644658832750193)`)
 	old := lockReportAfter
@@ -268,6 +272,7 @@ func TestLockWaitIsBoundedAndNamesTheHolder(t *testing.T) {
 	}
 	l.has(t, "schema migration: waiting for the schema migration lock (held by pid ")
 	l.has(t, "application the-holder")
+	l.lacks(t, "elsewhere")
 }
 
 func TestLockTimeoutIsRetriedThenFails(t *testing.T) {
@@ -344,7 +349,7 @@ func TestRunLockConnectionIsUsedAndKept(t *testing.T) {
 	m2 := Def{ID: synthM2, Description: "observes the locks", DataLoss: "none", Down: SQL(`SELECT 1`),
 		Up: Func(func(ctx context.Context, tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1
-AND classid = (4048864026886105453::bigint >> 32)::oid AND objid = (4048864026886105453::bigint & 4294967295)::oid), pg_backend_pid()`).Scan(&holders, &ranOn)
+AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = (4048864026886105453::bigint >> 32)::oid AND objid = (4048864026886105453::bigint & 4294967295)::oid), pg_backend_pid()`).Scan(&holders, &ranOn)
 		})}
 	if _, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline(), m2}, nil, runLocked())}, o); err != nil {
 		t.Fatal(err)
@@ -360,5 +365,34 @@ AND classid = (4048864026886105453::bigint >> 32)::oid AND objid = (404886402688
 	}
 	if n := advisoryHolders(t, dsn, schemaLockKey); n != 0 {
 		t.Fatalf("SchemaMigrate held by %d", n)
+	}
+}
+
+// Concurrent runners of a run-locked schema (several ingest instances,
+// concurrent schema initialisations) wait for each other on SchemaMigrate:
+// none mistakes another runner's MigrationRun for a legacy operation.
+func TestConcurrentRunsOfARunLockedSchemaAllSucceed(t *testing.T) {
+	dsn := testDB(t)
+	set := synthSet(t, []Def{synthBaseline(), synthM2Def()}, nil, runLocked())
+	const n = 4
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			o := opts(&lineLog{})
+			o.Create = true
+			_, errs[i] = Migrate(context.Background(), dsn, []*Set{set}, o)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("runner %d: %v", i, err)
+		}
+	}
+	if got := strings.Join(history(t, connect(t, dsn)), ","); got != synthBase+","+synthM2 {
+		t.Fatalf("history %s", got)
 	}
 }

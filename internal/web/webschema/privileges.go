@@ -25,16 +25,19 @@ type tablePriv struct {
 	privs []string
 }
 
-// torrentPrivileges are read by persistence.VerifySchema and the later search
-// and details code; schema_version is read at every startup.
+// torrentPrivileges are read by persistence.CheckSchema and the search and
+// details code; schema_version and the migration history are read at every
+// startup.
 var torrentPrivileges = []tablePriv{
 	{"magneticod.torrents", []string{"SELECT"}},
 	{"magneticod.torrent_file_blobs", []string{"SELECT"}},
 	{"magneticod.schema_version", []string{"SELECT"}},
+	{"magneticod.schema_migrations", []string{"SELECT"}},
 }
 
 var webPrivileges = []tablePriv{
 	{"magnetico_web.web_version", []string{"SELECT"}},
+	{"magnetico_web.schema_migrations", []string{"SELECT"}},
 	{"magnetico_web.settings", []string{"SELECT"}},
 	{"magnetico_web.trackers", []string{"SELECT"}},
 	{"magnetico_web.users", []string{"SELECT", "INSERT", "UPDATE"}},
@@ -99,8 +102,8 @@ func readOnly(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error)
 }
 
 // VerifyTorrentPrivileges reports, as ErrWebPrivileges with the missing
-// privilege names, a role that cannot read what persistence.VerifySchema and
-// the web service read. It runs BEFORE persistence.VerifySchema so that a
+// privilege names, a role that cannot read what persistence.CheckSchema and
+// the web service read. It runs BEFORE persistence.CheckSchema so that a
 // missing grant produces a controlled message instead of a raw driver error.
 // An absent torrent schema is not this function's concern (nil).
 func VerifyTorrentPrivileges(ctx context.Context, pool *pgxpool.Pool) error {
@@ -116,18 +119,16 @@ func VerifyTorrentPrivileges(ctx context.Context, pool *pgxpool.Pool) error {
 	})
 }
 
-// Verify is the read-only startup verification of the web schema shared by the
-// web service and the operator CLI: the exact version-1 structure (the same
-// check Init applies) and then the privileges of req. It never modifies the
-// database.
+// Check is the read-only startup check of the web schema shared by the web
+// service and the operator CLI: the privileges of req, then the migration
+// history (CheckIn). It never modifies the database.
 //
-//   - ErrWebSchemaMissing: the schema or web_version table is absent;
-//   - ErrWebSchemaUnsupported (a *StateError): the structure differs;
-//   - ErrWebPrivileges (a *StateError): a required privilege is missing.
-func Verify(ctx context.Context, pool *pgxpool.Pool, req Requirement) error {
+//   - ErrWebPrivileges (a *StateError): a required privilege is missing;
+//   - the errors of CheckIn.
+func Check(ctx context.Context, pool *pgxpool.Pool, req Requirement) error {
 	return readOnly(ctx, pool, func(tx pgx.Tx) error {
-		// Privileges first: inspect reads web_version, and an absent object
-		// is skipped here rather than raising.
+		// Privileges first: an absent object is skipped here rather than
+		// raising, and the history read needs SELECT on schema_migrations.
 		list := webPrivileges
 		if req == Operator {
 			list = append(append([]tablePriv{}, webPrivileges...), operatorExtra...)
@@ -139,16 +140,6 @@ func Verify(ctx context.Context, pool *pgxpool.Pool, req Requirement) error {
 		if len(missing) > 0 {
 			return &StateError{Err: ErrWebPrivileges, Details: missing}
 		}
-		st, details, err := inspect(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
-		}
-		switch st {
-		case stateAbsent, stateNoVersion:
-			return ErrWebSchemaMissing
-		case stateBad:
-			return &StateError{Err: ErrWebSchemaUnsupported, Details: details}
-		}
-		return nil
+		return CheckIn(ctx, tx)
 	})
 }

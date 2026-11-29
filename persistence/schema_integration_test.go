@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
+	"github.com/skobkin/magnetico-web/internal/schemamig/schemacatalog"
+	torrentmig "github.com/skobkin/magnetico-web/persistence/migrations"
 )
 
 // catalogSnapshot renders the magnetico-relevant catalog state as
@@ -124,6 +127,19 @@ func trgmInstalled(t *testing.T, dsn string) bool {
 		t.Fatalf("extension check: %v", err)
 	}
 	return installed
+}
+
+// createRC2Schema creates magneticod exactly as 0.8.0-rc2 did: the frozen
+// baseline's statements, without migration history.
+func createRC2Schema(t *testing.T, dsn string) {
+	t.Helper()
+	conn := openConn(t, dsn)
+	defer conn.Close(context.Background())
+	for _, stmt := range schemacatalog.BaselineStatements(t, "migrations/"+torrentmig.Baseline+".go") {
+		if _, err := conn.Exec(context.Background(), stmt); err != nil {
+			t.Fatalf("RC2 schema: %v", err)
+		}
+	}
 }
 
 func TestInitSchemaFreshAndIdempotent(t *testing.T) {
@@ -341,18 +357,17 @@ func TestInitSchemaRefusesPartialState(t *testing.T) {
 	}
 }
 
-// An unknown table inside magneticod makes the schema state unverifiable:
-// both InitSchema and the startup verification refuse it, and the refusal
-// leaves the database byte-identical.
+// An unknown table inside an 0.8.0-rc2 magneticod (no migration history yet)
+// makes it unverifiable: adoption is refused by both InitSchema and the
+// startup check, and the refusal leaves the database byte-identical.
 func TestUnknownTableInsideMagneticodRefused(t *testing.T) {
 	t.Parallel()
 
 	dsn := integrationCluster(t).TestDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := InitSchema(ctx, dsn); err != nil {
-		t.Fatalf("InitSchema() error = %v", err)
-	}
+	createRC2Schema(t, dsn)
+	_ = ctx
 
 	conn := openConn(t, dsn)
 	execCtx, execCancel := context.WithTimeout(context.Background(), dbOpTimeout)
@@ -428,9 +443,8 @@ func TestUnknownNonTableRelationsRefused(t *testing.T) {
 	dsn := integrationCluster(t).TestDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := InitSchema(ctx, dsn); err != nil {
-		t.Fatalf("InitSchema() error = %v", err)
-	}
+	createRC2Schema(t, dsn)
+	_ = ctx
 
 	conn := openConn(t, dsn)
 	execCtx, execCancel := context.WithTimeout(context.Background(), dbOpTimeout)
@@ -518,9 +532,8 @@ func TestFamilyNamedViewIsUnsupportedNotLegacy(t *testing.T) {
 		dsn := integrationCluster(t).TestDatabase(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		if err := InitSchema(ctx, dsn); err != nil {
-			t.Fatalf("InitSchema() error = %v", err)
-		}
+		createRC2Schema(t, dsn)
+		_ = ctx
 
 		conn := openConn(t, dsn)
 		execCtx, execCancel := context.WithTimeout(context.Background(), dbOpTimeout)
@@ -668,4 +681,91 @@ func TestMakeDatabaseStartupVerification(t *testing.T) {
 			t.Errorf("error lacks the operator hint: %v", err)
 		}
 	})
+}
+
+// Schema initialisation records the baseline in the history (not adopted),
+// and a second run writes nothing.
+func TestInitSchemaRecordsTheHistory(t *testing.T) {
+	t.Parallel()
+	dsn := integrationCluster(t).TestDatabase(t)
+	ctx := context.Background()
+	if err := InitSchema(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	conn := openConn(t, dsn)
+	defer conn.Close(ctx)
+	var ids []string
+	rows, err := conn.Query(ctx, `SELECT id || ':' || adopted FROM magneticod.schema_migrations ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || strings.Join(ids, ",") != torrentmig.Baseline+":false" {
+		t.Fatalf("history %v %v", ids, err)
+	}
+}
+
+// An exact 0.8.0-rc2 schema with data is adopted by InitSchema: the baseline
+// is recorded as adopted and the rows are untouched. Before that, the startup
+// check reports adoption pending with the manual command.
+func TestRC2SchemaIsAdoptedAndKeepsItsRows(t *testing.T) {
+	t.Parallel()
+	dsn := integrationCluster(t).TestDatabase(t)
+	ctx := context.Background()
+	createRC2Schema(t, dsn)
+	conn := openConn(t, dsn)
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `INSERT INTO magneticod.torrents (info_hash, name, total_size, discovered_on, file_count)
+VALUES ('\x0102030405060708090a0b0c0d0e0f1011121314', 'kept', 10, 1700000000, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MakeDatabase(ctx, dsn)
+	if !errors.Is(err, schemamig.ErrAdoptionPending) || !strings.Contains(err.Error(), "migrate schema up --schema magneticod") {
+		t.Fatalf("MakeDatabase on an RC2 schema: %v", err)
+	}
+	if err := InitSchema(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	var adopted bool
+	var name string
+	if err := conn.QueryRow(ctx, `SELECT adopted FROM magneticod.schema_migrations WHERE id = $1`, torrentmig.Baseline).Scan(&adopted); err != nil || !adopted {
+		t.Fatalf("adopted %v %v", adopted, err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT name FROM magneticod.torrents`).Scan(&name); err != nil || name != "kept" {
+		t.Fatalf("row %q %v", name, err)
+	}
+	store, err := MakeDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+}
+
+// With a migration history the startup check compares the history only
+// (plan §10): an operator's extra object no longer refuses the schema, while
+// an unknown history entry (a newer release) does.
+func TestCheckSchemaComparesTheHistoryOnly(t *testing.T) {
+	t.Parallel()
+	dsn := integrationCluster(t).TestDatabase(t)
+	ctx := context.Background()
+	if err := InitSchema(ctx, dsn); err != nil {
+		t.Fatal(err)
+	}
+	conn := openConn(t, dsn)
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `CREATE TABLE magneticod.operator_notes (id integer PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	store, err := MakeDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatalf("an extra object with history: %v", err)
+	}
+	store.Close()
+	if _, err := conn.Exec(ctx, `INSERT INTO magneticod.schema_migrations (id, checksum, duration_ms, app_version)
+VALUES ('2099_01_01_000000__from_the_future', decode(repeat('00', 32), 'hex'), 0, 'future')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MakeDatabase(ctx, dsn); !errors.Is(err, schemamig.ErrUnknownMigration) {
+		t.Fatalf("unknown history: %v", err)
+	}
 }

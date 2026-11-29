@@ -84,9 +84,15 @@ type Result struct {
 }
 
 // Migrate brings every schema of sets up to date, in the given order, under
-// the locks of plan §6: MigrationRun (only for RunLocked schemas that need a
-// write, try only), then SchemaMigrate (bounded wait), then the schemas'
-// transaction keys inside each transaction. It stops at the first schema that
+// the locks of plan §6: SchemaMigrate (bounded wait), then, for a RunLocked
+// schema that needs a write, MigrationRun with a try-lock that never waits
+// (busy: a legacy data migration operation runs, and the schema is
+// postponed), then the schema's transaction keys inside each transaction.
+// A legacy command holds MigrationRun and then waits for SchemaMigrate; the
+// runner never waits for MigrationRun, so no cycle is possible. Taking
+// SchemaMigrate first is what lets concurrent runners (several ingest
+// instances) wait for each other instead of mistaking each other's
+// MigrationRun for a legacy operation. It stops at the first schema that
 // fails; the results of the schemas before it stay committed.
 func Migrate(ctx context.Context, dsn string, sets []*Set, o Options) (Result, error) {
 	o.defaults()
@@ -112,24 +118,6 @@ func Migrate(ctx context.Context, dsn string, sets []*Set, o Options) (Result, e
 			return res, errors.New("schema migration: internal error: the run-lock connection does not hold MigrationRun")
 		}
 		r.haveRunLock = true
-	} else if !o.VerifyOnly {
-		// Pre-classification (read-only): take MigrationRun first, in lock
-		// order, when a RunLocked schema will need a write.
-		for _, s := range sets {
-			if !s.spec.RunLocked {
-				continue
-			}
-			rep, err := Status(ctx, lc.conn, s)
-			if err != nil {
-				return res, err
-			}
-			if rep.needsWrite() || (rep.State == StateAbsent && o.Create) {
-				if err := r.takeRunLock(ctx, s.Schema()); err != nil {
-					return res, err
-				}
-				break
-			}
-		}
 	}
 
 	if !o.VerifyOnly {
@@ -193,7 +181,7 @@ func (r *runner) migrateSchema(ctx context.Context, s *Set) (SchemaResult, error
 		}
 	case StateAdoptionPending, StatePending:
 		if r.o.VerifyOnly {
-			return sr, rep.Err()
+			return sr, WithHint(rep.Err(), ManualHint(s.Schema()))
 		}
 	}
 
@@ -325,9 +313,7 @@ type lockTimeoutError struct {
 	retries int
 }
 
-func (e *lockTimeoutError) Error() string {
-	return fmt.Sprintf("%s (retried %d times)", describe(e.err), e.retries)
-}
+func (e *lockTimeoutError) Error() string { return describe(e) }
 func (e *lockTimeoutError) Unwrap() error { return e.err }
 
 func isLockTimeout(err error) bool {
@@ -379,10 +365,19 @@ func (r *runner) attempt(ctx context.Context, s *Set, body txBody) (outcome, err
 // the SQL is ours).
 func describe(err error) string {
 	var pe *pgconn.PgError
-	if errors.As(err, &pe) {
+	var lt *lockTimeoutError
+	switch {
+	case errors.As(err, &lt):
+		return fmt.Sprintf("%s (retried %d times)", describe(lt.err), lt.retries)
+	case errors.As(err, &pe):
 		return fmt.Sprintf("SQLSTATE %s %s", pe.Code, pe.Message)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return err.Error()
+	case pgconn.SafeToRetry(err) || pgconn.Timeout(err):
+		return "the connection failed"
 	}
-	return err.Error()
+	// Other errors may carry connection details: only their class is shown.
+	return fmt.Sprintf("%T", err)
 }
 
 func insertHistory(ctx context.Context, tx pgx.Tx, schema string, m *migration, app string, adopted bool) error {
@@ -398,16 +393,17 @@ func setDuration(ctx context.Context, tx pgx.Tx, schema, id string, d time.Durat
 
 // finish logs and converts the outcome of a forward transaction.
 func (r *runner) finish(label, verb, id string, oc outcome, d time.Duration, err error) error {
+	schema := strings.TrimPrefix(label, "schema migration ")
 	switch oc {
 	case committed:
 		r.o.Log.Printf("%s: [ok] %s (%d ms)", label, id, d.Milliseconds())
 		return nil
 	case unknown:
 		r.o.Log.Printf("%s: [unknown] %s: %s", label, id, ErrCommitOutcomeUnknown)
-		return fmt.Errorf("%s: %s: %w", label, id, ErrCommitOutcomeUnknown)
+		return &StepError{Verb: "schema migration", Schema: schema, Step: verb, ID: id, Err: ErrCommitOutcomeUnknown}
 	}
 	r.o.Log.Printf("%s: [failed] %s after %d ms: %s; nothing was recorded", label, id, d.Milliseconds(), describe(err))
-	return fmt.Errorf("%s: %s %s failed: %s: %w", label, verb, id, describe(err), err)
+	return &StepError{Verb: "schema migration", Schema: schema, Step: verb, ID: id, Cause: describe(err), Err: err}
 }
 
 // create initialises an absent schema: the baseline, the history table and

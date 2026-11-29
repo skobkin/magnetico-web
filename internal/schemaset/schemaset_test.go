@@ -43,3 +43,15 @@ func TestIdentifiersAreUniqueAcrossAllSchemas(t *testing.T) {
 		t.Fatal("a schema registered twice was accepted")
 	}
 }
+
+// The test-only synthetic migrations (build tag schemamig_synthetic) are never
+// part of a build without the tag, which is every release build.
+func TestNoSyntheticMigrationWithoutTheTag(t *testing.T) {
+	for _, s := range All() {
+		for _, m := range s.Migrations() {
+			if strings.Contains(m.ID(), "synthetic") {
+				t.Errorf("%s: %s is compiled into an untagged build", s.Schema(), m.ID())
+			}
+		}
+	}
+}

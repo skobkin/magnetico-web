@@ -607,12 +607,38 @@ func TestOverviewWithoutTheStatsSchemaSaysSo(t *testing.T) {
 	if err != nil || len(s.Buckets) != 24 {
 		t.Fatalf("series without the schema: %v %d", err, len(s.Buckets))
 	}
-	// An incompatible schema is "unavailable", not an error and not data.
+	// A history from a newer release is "unavailable", not an error and not data.
 	e2 := newEnv(t, flags{stats: true})
-	e2.exec(`ALTER TABLE magnetico_stats.snapshot ADD COLUMN junk text`)
+	e2.exec(`INSERT INTO magnetico_stats.schema_migrations (id, checksum, duration_ms, app_version)
+VALUES ('2099_01_01_000000__from_a_newer_release', decode(repeat('00', 32), 'hex'), 0, 'future')`)
 	o, _, err = e2.svc.Overview(bg, admin)
-	if err != nil || o.Schema != StateUnavailable {
-		t.Fatalf("incompatible schema: %v %v", o.Schema, err)
+	if err != nil || o.Schema != StateUnavailable || !strings.Contains(o.Problem, "2099_01_01_000000__from_a_newer_release") {
+		t.Fatalf("newer history: %v %q %v", o.Schema, o.Problem, err)
+	}
+}
+
+// When web starts before ingest, the statistics are "pending" (ingest of this
+// release migrates them) and become available at the next cache refresh after
+// ingest's migration, without a web restart (plan §10).
+func TestStatisticsPendingUntilIngestMigratesThemWithoutARestart(t *testing.T) {
+	e := newEnv(t, flags{stats: true})
+	e.exec(`DROP TABLE magnetico_stats.schema_migrations`) // an 0.8.0-rc2 schema: adoption pending
+	o, f, err := e.svc.Overview(bg, admin)
+	if err != nil || o.Schema != StatePending || f.Ingest != StatePending || !strings.Contains(o.Problem, "being upgraded by ingest") {
+		t.Fatalf("pending: %v %+v %q %v", o.Schema, f, o.Problem, err)
+	}
+	// Ingest's migration, from another connection.
+	if err := opstats.InitSchema(bg, e.dsn); err != nil {
+		t.Fatal(err)
+	}
+	// Within the cache lifetime the pending state is still served...
+	if o, _, _ = e.svc.Overview(bg, admin); o.Schema != StatePending {
+		t.Fatalf("cached: %v", o.Schema)
+	}
+	// ...and the next refresh sees the migrated schema.
+	e.clk.advance(SnapshotTTL + time.Second)
+	if o, _, err = e.svc.Overview(bg, admin); err != nil || o.Schema != StateUp {
+		t.Fatalf("after ingest's migration: %v %v", o.Schema, err)
 	}
 }
 

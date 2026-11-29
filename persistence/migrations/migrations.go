@@ -43,6 +43,7 @@ var set = sync.OnceValue(func() *schemamig.Set {
 		TxLocks:   []int64{advisory.TorrentSchemaInit},
 		RunLocked: true,
 		Marker:    schemamig.Marker{Query: `SELECT version::bigint FROM magneticod.schema_version`, Want: 1},
+		Guard:     guardLegacy,
 		VerifyRC2: verifyRC2,
 	}, sources, defs)
 })

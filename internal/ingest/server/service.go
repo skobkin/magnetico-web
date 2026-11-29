@@ -14,13 +14,18 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skobkin/magnetico-web/internal/buildinfo"
 	"github.com/skobkin/magnetico-web/internal/ingest/cache"
 	"github.com/skobkin/magnetico-web/internal/ingest/crawlerauth"
 	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
 	"github.com/skobkin/magnetico-web/internal/ingest/existence"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
+	queuemig "github.com/skobkin/magnetico-web/internal/ingest/pgqueue/migrations"
 	"github.com/skobkin/magnetico-web/internal/ingest/stats"
+	statsmig "github.com/skobkin/magnetico-web/internal/opstats/migrations"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
+	torrentmig "github.com/skobkin/magnetico-web/persistence/migrations"
 )
 
 // HTTP server limits (spec §5.5).
@@ -92,6 +97,15 @@ type Options struct {
 	// collected. Authentication and admission never depend on statistics.
 	StatsDisabled bool
 
+	// SchemaAutoMigrate applies the pending schema migrations (and the
+	// one-time RC2 adoption) of magneticod, magnetico_ingest and, when it
+	// exists, magnetico_stats at startup. Off: a schema that is not up to date
+	// stops ingest (statistics: disabled) with the manual command.
+	SchemaAutoMigrate bool
+	// SchemaLockTimeout and SchemaWait bound each migration transaction's
+	// lock waits and the wait for the schema migration lock (zero: defaults).
+	SchemaLockTimeout, SchemaWait time.Duration
+
 	Logger *log.Logger
 	// Ready, when set, receives the bound listen address once the service
 	// accepts requests (tests use ":0").
@@ -108,6 +122,49 @@ type Options struct {
 
 	// consumerStore, set by tests only, wraps the consumer's store.
 	consumerStore func(real pgqueue.Store) pgqueue.Store
+}
+
+// migrateSchemas is the schema step of the startup (plan §10), before
+// anything depends on the schemas: the incomplete-import refusal, then the
+// schema migration of the owned schemas in their fixed order — magneticod and
+// magnetico_ingest (mandatory: a failure stops ingest), then magnetico_stats
+// when it exists (optional: a failure disables statistics and ingestion
+// continues, D7). All of them run with the store DSN (the owning role); an
+// absent schema is left to the checks that follow, which name its
+// initialisation command.
+func migrateSchemas(ctx context.Context, o Options, lg *log.Logger) error {
+	pool, err := pgxpool.New(ctx, o.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
+	}
+	err = pgqueue.CheckImportComplete(ctx, pool)
+	pool.Close()
+	if err != nil {
+		return err
+	}
+	opts := schemamig.Options{
+		AppVersion: buildinfo.Info().Version, VerifyOnly: !o.SchemaAutoMigrate, Log: lg,
+		LockTimeout: o.SchemaLockTimeout, Wait: o.SchemaWait,
+	}
+	if opts.Wait <= 0 {
+		opts.Wait = schemamig.DefaultServiceWait
+	}
+	if _, err := schemamig.Migrate(ctx, o.DatabaseURL, []*schemamig.Set{torrentmig.Set(), queuemig.Set()}, opts); err != nil &&
+		!errors.Is(err, schemamig.ErrSchemaAbsent) {
+		return fmt.Errorf("schema migration: %w", err)
+	}
+	if _, err := schemamig.Migrate(ctx, o.DatabaseURL, []*schemamig.Set{statsmig.Set()}, opts); err != nil &&
+		!errors.Is(err, schemamig.ErrSchemaAbsent) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		detail, ok := schemamig.Controlled(err)
+		if !ok {
+			detail = fmt.Sprintf("%T", err)
+		}
+		lg.Printf("schema migration magnetico_stats: %s; statistics disabled, ingestion continues", detail)
+	}
+	return nil
 }
 
 // Run opens the store and queue, starts the consumer and the HTTP server and
@@ -127,6 +184,10 @@ func Run(ctx context.Context, o Options) error {
 	// still checked out blocks forever and would yank it from under the stuck
 	// goroutine, so in that case the pools are left to process exit.
 	var abandoned atomic.Bool
+
+	if err := migrateSchemas(ctx, o, lg); err != nil {
+		return err
+	}
 
 	store, err := persistence.MakeDatabase(ctx, o.DatabaseURL)
 	if err != nil {

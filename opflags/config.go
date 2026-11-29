@@ -278,6 +278,9 @@ func (o *OpFlags) applyYamlConfig(data []byte, explicit map[string]bool) error {
 		o.Migrate.IngestSchemaInit.DatabaseURL = file.MigrateDatabaseURL
 		o.Migrate.StatsSchemaInit.DatabaseURL = file.MigrateDatabaseURL
 		o.Migrate.WebSchemaInit.DatabaseURL = file.MigrateDatabaseURL
+		o.Migrate.Schema.Status.DatabaseURL = file.MigrateDatabaseURL
+		o.Migrate.Schema.Up.DatabaseURL = file.MigrateDatabaseURL
+		o.Migrate.Schema.Down.DatabaseURL = file.MigrateDatabaseURL
 		o.Migrate.Torrents.DatabaseURL = file.MigrateDatabaseURL
 		o.Migrate.VerifyDecode.DatabaseURL = file.MigrateDatabaseURL
 		o.Migrate.VerifyContent.DatabaseURL = file.MigrateDatabaseURL
@@ -363,6 +366,9 @@ func (o *OpFlags) applyEnvMigrateConfig(explicit map[string]bool) error {
 			o.Migrate.IngestSchemaInit.DatabaseURL = value
 			o.Migrate.StatsSchemaInit.DatabaseURL = value
 			o.Migrate.WebSchemaInit.DatabaseURL = value
+			o.Migrate.Schema.Status.DatabaseURL = value
+			o.Migrate.Schema.Up.DatabaseURL = value
+			o.Migrate.Schema.Down.DatabaseURL = value
 			o.Migrate.Torrents.DatabaseURL = value
 			o.Migrate.VerifyDecode.DatabaseURL = value
 			o.Migrate.VerifyContent.DatabaseURL = value

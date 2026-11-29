@@ -69,6 +69,7 @@ type Report struct {
 	Mismatched []string // applied ids whose checksum differs
 	OutOfOrder []string // pending ids sorting before the newest applied one
 	Generation string   // the marker problem, if any
+	Guard      error    // the schema's guard refusal (a legacy layout), if any
 }
 
 // Latest is the newest applied id ("" when none).
@@ -97,11 +98,13 @@ func (r *Report) Err() error {
 	case StateAbsent:
 		return &StatusError{Schema: r.Schema, Err: ErrSchemaAbsent}
 	case StateAdoptionPending:
-		return &StatusError{Schema: r.Schema, Err: ErrAdoptionPending, Hint: ManualHint(r.Schema)}
+		return &StatusError{Schema: r.Schema, Err: ErrAdoptionPending, Hint: DefaultHint(r.Schema)}
 	case StatePending:
-		return &StatusError{Schema: r.Schema, Err: ErrPending, IDs: r.PendingIDs(), Hint: ManualHint(r.Schema)}
+		return &StatusError{Schema: r.Schema, Err: ErrPending, IDs: r.PendingIDs(), Hint: DefaultHint(r.Schema)}
 	}
 	switch {
+	case r.Guard != nil:
+		return &StatusError{Schema: r.Schema, Err: ErrGuard, Detail: r.Guard.Error()}
 	case r.Generation != "":
 		return &StatusError{Schema: r.Schema, Err: ErrGeneration, Detail: r.Generation}
 	case len(r.Unknown) > 0:
@@ -113,11 +116,6 @@ func (r *Report) Err() error {
 	}
 }
 
-// needsWrite reports whether a writing run would change the schema.
-func (r *Report) needsWrite() bool {
-	return r.State == StateAdoptionPending || r.State == StatePending
-}
-
 // Status classifies set's schema with SELECTs only. It never takes a lock and
 // works with a role that holds only USAGE on the schema and SELECT on its
 // schema_migrations table. A missing privilege is returned as an error naming
@@ -125,6 +123,16 @@ func (r *Report) needsWrite() bool {
 func Status(ctx context.Context, q Querier, set *Set) (*Report, error) {
 	schema := set.Schema()
 	rep := &Report{Schema: schema}
+	if g := set.spec.Guard; g != nil {
+		if err := g(ctx, q); err != nil {
+			var pe *pgconn.PgError
+			if errors.As(err, &pe) {
+				return nil, err
+			}
+			rep.State, rep.Guard = StateRefused, err
+			return rep, nil
+		}
+	}
 	var hasSchema, hasHistory bool
 	// Catalog reads need no privilege on the schema itself.
 	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1),
@@ -223,8 +231,8 @@ func StatusReadOnly(ctx context.Context, db ReadOnlyBeginner, set *Set) (*Report
 	return Status(ctx, tx, set)
 }
 
-// RequireCurrent returns nil only when set's schema is up to date. Its errors
-// carry hint (ManualHint when hint is "").
+// RequireCurrent returns nil only when set's schema is up to date. A pending
+// or adoption-pending schema's error carries hint (DefaultHint when "").
 func RequireCurrent(ctx context.Context, db ReadOnlyBeginner, set *Set, hint string) error {
 	rep, err := StatusReadOnly(ctx, db, set)
 	if err != nil {

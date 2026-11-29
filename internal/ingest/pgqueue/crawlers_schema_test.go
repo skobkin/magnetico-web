@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -101,10 +102,27 @@ func TestInitIsIdempotentAndRefusesUnknownVersions(t *testing.T) {
 	}
 }
 
+// withoutHistory turns a schema created by this release into an adoption
+// candidate, exactly as 0.8.0-rc2 left it: the same objects, no history.
+func withoutHistory(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `DROP TABLE magnetico_ingest.schema_migrations`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // legacyDevelopmentSchema drops the crawlers table to imitate an unreleased
-// development schema created before the registry existed.
+// development schema created before the registry existed (and so before
+// migration history).
 func legacyDevelopmentSchema(t *testing.T, dsn string) {
 	t.Helper()
+	withoutHistory(t, dsn)
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -164,6 +182,7 @@ func TestVerifyDetectsMissingCrawlersColumnIndexOrForeignTrigger(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
+			withoutHistory(t, e.dsn) // an RC2 schema: adoption checks the structure
 			ctx := context.Background()
 			conn, err := pgx.Connect(ctx, e.dsn)
 			if err != nil {
@@ -245,4 +264,51 @@ func TestReinitializingTheIngestSchemaLeavesMagneticodAndWebUntouched(t *testing
 		t.Fatalf("Open after reinit: %v", err)
 	}
 	q.Close()
+}
+
+// The migrations produce the structure the code expects (the RC2 verifier is
+// the drift oracle), and an RC2 schema with queued records is adopted with
+// every row kept.
+func TestMigrationsProduceTheExpectedStructureAndAdoptionKeepsRows(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if err := verifySchema(ctx, conn); err != nil {
+		t.Fatalf("drift: %v", err)
+	}
+	q := e.open(t, Options{})
+	if _, err := q.Admit(ctx, []Item{payloadFor(t, 7, 100)}); err != nil {
+		t.Fatal(err)
+	}
+	withoutHistory(t, e.dsn)
+	before := catalogDigest(t, e.dsn)
+	if _, err := Open(ctx, e.dsn, Options{}); !errors.Is(err, schemamig.ErrAdoptionPending) {
+		t.Fatalf("Open on an RC2 schema: %v", err)
+	}
+	if err := InitSchema(ctx, e.dsn); err != nil {
+		t.Fatal(err)
+	}
+	after := catalogDigest(t, e.dsn)
+	for _, l := range strings.Split(before, "\n") {
+		if !strings.Contains(after, l) {
+			t.Errorf("adoption removed or changed %q", l)
+		}
+	}
+	for _, l := range strings.Split(after, "\n") {
+		if !strings.Contains(before, l) && !strings.Contains(l, "schema_migrations") {
+			t.Errorf("adoption added %q", l)
+		}
+	}
+	var adopted bool
+	if err := conn.QueryRow(ctx, `SELECT adopted FROM magnetico_ingest.schema_migrations`).Scan(&adopted); err != nil || !adopted {
+		t.Fatalf("adopted %v %v", adopted, err)
+	}
+	var queued int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM magnetico_ingest.queue`).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("queued %d %v", queued, err)
+	}
 }

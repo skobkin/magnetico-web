@@ -25,7 +25,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/migration/state"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
+	torrentmig "github.com/skobkin/magnetico-web/persistence/migrations"
 )
 
 // verifyInput describes the tolerance the run state authorizes.
@@ -124,7 +126,7 @@ func verifyDeferredState(ctx context.Context, pool *pgxpool.Pool, in verifyInput
 	}
 	for name, kind := range relkind {
 		if (kind == "r" || kind == "p") &&
-			name != "torrents" && name != "torrent_file_blobs" && name != "schema_version" {
+			name != "torrents" && name != "torrent_file_blobs" && name != "schema_version" && name != "schema_migrations" {
 			details = append(details, "unexpected table magneticod."+name)
 		}
 	}
@@ -157,7 +159,20 @@ func verifyDeferredState(ctx context.Context, pool *pgxpool.Pool, in verifyInput
 	if len(details) > 0 {
 		return &persistence.SchemaStateError{Err: persistence.ErrUnsupportedSchema, Details: details}
 	}
-	return nil
+
+	// The migration history must equal this binary's list, as in the strict
+	// state. An import deferred under 0.8.0-rc2 has no history and cannot be
+	// adopted while its indexes are missing (adoption proves the exact RC2
+	// structure): such an import is finished with 0.8.0-rc2 first.
+	rep, err := schemamig.StatusReadOnly(ctx, pool, torrentmig.Set())
+	if err != nil {
+		return err
+	}
+	if rep.State == schemamig.StateAdoptionPending {
+		return schemamig.WithHint(rep.Err(), "this import was started with 0.8.0-rc2 and deferred its secondary indexes: "+
+			"finish it with 0.8.0-rc2, then upgrade (adoption needs the exact RC2 structure, indexes included)")
+	}
+	return rep.Err()
 }
 
 func constraintsIntact(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {

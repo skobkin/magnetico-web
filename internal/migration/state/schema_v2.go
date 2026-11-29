@@ -401,7 +401,9 @@ var expectedSchemaV2 = map[string]expectedTable{
 }
 
 // EnsureOperationalSchema classifies an existing magnetico_migration schema
-// and brings it to the current operational version:
+// without migration history and brings it to operational version 2 (the
+// 0.8.0-rc2 structure, which MigrateOperationalSchema then adopts); a schema
+// with history is left to the versioned migrations:
 //
 //   - schema absent: fresh target, nothing to do (InitRun creates v2);
 //   - exact v1 (04A): full definition validation, then one atomic upgrade
@@ -421,6 +423,11 @@ func EnsureOperationalSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if !schemaExists {
 		return nil // fresh target
+	}
+	if hasHistory, err := hasMigrationHistory(ctx, pool); err != nil {
+		return err
+	} else if hasHistory {
+		return nil // the versioned migrations own the structure (MigrateOperationalSchema)
 	}
 
 	inventory, details := readInventory(ctx, pool)

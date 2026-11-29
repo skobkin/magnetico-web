@@ -116,7 +116,7 @@ func (o *OpFlags) parseArgs(args []string) (string, error) {
 		}
 	case "migrate":
 		if active.Active == nil {
-			return "", errors.New("migrate: expected a subcommand; expected: schema-init, ingest-schema-init, stats-schema-init, web-schema-init, torrents, users, verify-decode, verify-content, errors, cleanup (see --help)")
+			return "", errors.New("migrate: expected a subcommand; expected: schema-init, ingest-schema-init, stats-schema-init, web-schema-init, schema, torrents, users, verify-decode, verify-content, errors, cleanup (see --help)")
 		}
 		sub := active.Active
 		switch {
@@ -131,6 +131,16 @@ func (o *OpFlags) parseArgs(args []string) (string, error) {
 			// effective subcommand.
 			o.Migrate.Subcommand = "users-verify"
 			o.transferSharedFlagsToUsersVerify(sub, sub.Active)
+		case sub.Name == "schema":
+			if sub.Active == nil {
+				return "", errors.New("migrate schema: expected a subcommand; expected: status, up, down (see --help)")
+			}
+			o.Migrate.Subcommand = "schema-" + sub.Active.Name
+			if sub.Active.Name == "down" {
+				if err := o.Migrate.Schema.Down.check(); err != nil {
+					return "", err
+				}
+			}
 		case sub.Name == "errors":
 			// `migrate errors export` — the nested forensic export is the
 			// effective subcommand; bare `migrate errors` is a usage error.

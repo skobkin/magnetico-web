@@ -872,3 +872,49 @@ func TestParseArgs_Cleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestMigrateSchemaCommandsParse(t *testing.T) {
+	cases := []struct {
+		args []string
+		sub  string
+	}{
+		{[]string{"migrate", "schema", "status", "--json"}, "schema-status"},
+		{[]string{"migrate", "schema", "status", "--schema", "magnetico_web"}, "schema-status"},
+		{[]string{"migrate", "schema", "up", "--dry-run", "--wait", "30s"}, "schema-up"},
+		{[]string{"migrate", "schema", "down", "2026_12_05_120000__add_crawler_telemetry", "--dry-run"}, "schema-down"},
+		{[]string{"migrate", "schema", "down", "--drop-history", "--schema", "magneticod", "--allow-other-sessions"}, "schema-down"},
+	}
+	for _, c := range cases {
+		o := &OpFlags{}
+		cmd, err := o.parseArgs(c.args)
+		if err != nil || cmd != "migrate" || o.Migrate.Subcommand != c.sub {
+			t.Errorf("%v: cmd=%q sub=%q err=%v", c.args, cmd, o.Migrate.Subcommand, err)
+		}
+	}
+	o := &OpFlags{}
+	if _, err := o.parseArgs([]string{"migrate", "schema", "down", "2026_12_05_120000__x"}); err != nil || o.Migrate.Schema.Down.Args.ID != "2026_12_05_120000__x" {
+		t.Fatalf("id: %q %v", o.Migrate.Schema.Down.Args.ID, err)
+	}
+	for _, bad := range [][]string{
+		{"migrate", "schema"},
+		{"migrate", "schema", "down"},
+		{"migrate", "schema", "down", "--drop-history"},
+		{"migrate", "schema", "down", "2026_12_05_120000__x", "--schema", "magneticod"},
+		{"migrate", "schema", "down", "2026_12_05_120000__x", "--drop-history", "--schema", "magneticod"},
+		{"migrate", "schema", "down", "--to", "x"},
+		{"migrate", "schema", "down", "--steps", "2"},
+	} {
+		if _, err := (&OpFlags{}).parseArgs(bad); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	// The migrate DSN precedence reaches the new commands.
+	t.Setenv("MAGNETICO_MIGRATE_DATABASE", "postgres://env@localhost/db")
+	o = &OpFlags{}
+	if _, err := o.parseArgs([]string{"migrate", "schema", "up"}); err != nil || o.Migrate.Schema.Up.DatabaseURL != "postgres://env@localhost/db" {
+		t.Fatalf("env DSN: %q %v", o.Migrate.Schema.Up.DatabaseURL, err)
+	}
+	if !strings.HasPrefix(o.Migrate.Schema.Status.DatabaseURL, "postgres://env@") || !strings.HasPrefix(o.Migrate.Schema.Down.DatabaseURL, "postgres://env@") {
+		t.Fatal("env DSN not applied to status and down")
+	}
+}

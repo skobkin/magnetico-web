@@ -62,6 +62,12 @@ func Main() {
 			runMigrateStatsSchemaInit(&opFlags.Migrate.StatsSchemaInit)
 		case "web-schema-init":
 			runMigrateWebSchemaInit(&opFlags.Migrate.WebSchemaInit)
+		case "schema-status":
+			runMigrateSchemaStatus(&opFlags.Migrate.Schema.Status)
+		case "schema-up":
+			runMigrateSchemaUp(&opFlags.Migrate.Schema.Up)
+		case "schema-down":
+			runMigrateSchemaDown(&opFlags.Migrate.Schema.Down)
 		case "torrents":
 			runMigrateTorrents(&opFlags.Migrate.Torrents)
 		case "retry-errors":
@@ -80,7 +86,7 @@ func Main() {
 			runMigrateCleanup(&opFlags.Migrate.Cleanup)
 		default:
 			// parseArgs guarantees a subcommand; this is defense in depth.
-			log.Fatalln("migrate: expected a subcommand; expected: schema-init, ingest-schema-init, stats-schema-init, web-schema-init, torrents, users, verify-decode, verify-content, errors, cleanup (see --help)")
+			log.Fatalln("migrate: expected a subcommand; expected: schema-init, ingest-schema-init, stats-schema-init, web-schema-init, schema, torrents, users, verify-decode, verify-content, errors, cleanup (see --help)")
 		}
 	}
 }

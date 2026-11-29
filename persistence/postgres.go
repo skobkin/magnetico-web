@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/codec"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
+	torrentmig "github.com/skobkin/magnetico-web/persistence/migrations"
 )
 
 // connectPool opens a connection pool. Parse or connect failures are reduced
@@ -67,9 +69,9 @@ func newPostgresStore(pool *pgxpool.Pool, profile codec.Profile, limits codec.Li
 	}
 }
 
-// MakeDatabase connects to a PostgreSQL database and verifies the expected
-// 0.8.0 schema state read-only before any use (spec §6): pg_trgm installed,
-// exact schema version state, no legacy shapes. Any mismatch fails fast with
+// MakeDatabase connects to a PostgreSQL database and checks the 0.8.0 schema
+// read-only before any use (spec §6, CheckSchema): pg_trgm installed, the
+// migration history up to date, no legacy shapes. Any mismatch fails fast with
 // a typed error and actionable text; nothing is ever created, altered or
 // migrated here. Non-postgres schemes fail closed with
 // ErrStorageNotImplemented.
@@ -97,21 +99,25 @@ func MakeDatabase(ctx context.Context, rawURL string) (Store, error) {
 	return store, nil
 }
 
-// verifyStartup runs the read-only startup verification: exactly the expected
-// schema objects and exactly one schema_version row carrying SchemaVersion,
-// plus pg_trgm installed. On a fresh database (neither schema nor extension)
-// the schema-init hint is the actionable one; wherever schema objects exist,
-// a missing pg_trgm is reported first — its GIN index cannot exist without
-// the extension, so it is the root cause of any missing-index state. It never
-// creates, alters or migrates anything.
+// verifyStartup is CheckSchema over the store's pool.
 func (s *pgxStore) verifyStartup(ctx context.Context) error {
-	return VerifySchema(ctx, s.pool)
+	return CheckSchema(ctx, s.pool)
 }
 
-// VerifySchema is the read-only startup verification of verifyStartup over a
-// caller-owned pool (used by services that manage their own pool limits, such
-// as the web service). It never creates, alters or migrates anything.
-func VerifySchema(ctx context.Context, pool *pgxpool.Pool) error {
+// CheckSchema is the read-only startup check of magneticod (plan §10),
+// shared by every process that reads or writes torrents: no legacy layout
+// anywhere, pg_trgm installed, and a migration history equal to this binary's
+// list. A magneticod schema without history is refused with its structural
+// findings unless it is exactly the 0.8.0-rc2 structure, which is reported as
+// adoption pending (ingest adopts it at startup; `migrate schema up` does it
+// by hand). There is no exhaustive structural comparison of a schema with
+// history: the versioned migrations are the authority. It never creates,
+// alters or migrates anything.
+//
+// Errors: ErrUnsupportedSchema (absent or not RC2, with the schema-init hint),
+// ErrLegacySchema, ErrMissingExtension, a *schemamig.StatusError (adoption or
+// migrations pending, unknown or mismatched history), or ErrStorageIO.
+func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	inv, err := readInventory(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrStorageIO, err)
@@ -126,10 +132,29 @@ func VerifySchema(ctx context.Context, pool *pgxpool.Pool) error {
 	if !inv.trgm {
 		return ErrMissingExtension
 	}
-	if state != stateOK {
+	if !inv.hasHistory() && state != stateOK {
 		return stateError(stateUnsupported, details)
 	}
-	return nil
+	// The one structural invariant kept for a schema with history: the three
+	// secondary indexes the application's queries depend on. Their absence
+	// means a `migrate torrents` import with deferred indexes is in progress
+	// (or an index was dropped by hand); the application never runs on it.
+	var missing []string
+	for _, index := range expectedIndexes {
+		if !containsString(inv.indexes, index) {
+			missing = append(missing, "missing index magneticod."+index+
+				" (an import with deferred secondary indexes is in progress, or the index was dropped)")
+		}
+	}
+	if len(missing) > 0 {
+		return stateError(stateUnsupported, missing)
+	}
+	err = schemamig.RequireCurrent(ctx, pool, torrentmig.Set(), "")
+	var se *schemamig.StatusError
+	if err != nil && !errors.As(err, &se) {
+		return fmt.Errorf("%w: %w", ErrStorageIO, err)
+	}
+	return err
 }
 
 func (s *pgxStore) AddTorrent(ctx context.Context, meta Torrent, files []File) (bool, int32, error) {

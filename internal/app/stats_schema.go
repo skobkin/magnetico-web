@@ -15,7 +15,7 @@ import (
 // schema (non-destructive, idempotent, advisory-locked). An existing schema
 // that does not verify is refused and left untouched.
 func runMigrateStatsSchemaInit(o *opflags.SchemaInitOptions) {
-	if err := opstats.InitSchema(context.Background(), o.DatabaseURL); err != nil {
+	if err := opstats.InitSchemaWith(context.Background(), o.DatabaseURL, cliMigrateOptions()); err != nil {
 		detail := controlledErrorDetail(err)
 		if errors.Is(err, opstats.ErrSchemaMissing) || errors.Is(err, opstats.ErrSchemaInvalid) {
 			detail = err.Error()

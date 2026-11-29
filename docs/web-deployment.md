@@ -157,12 +157,14 @@ If `CONNECT` on the database was revoked from `PUBLIC`, also grant it to both ro
 
 <!-- grants:begin -->
 ```sql
--- the torrent schema, read-only (the startup verification also reads schema_version)
+-- the torrent schema, read-only (the startup check also reads schema_version and the migration history)
 GRANT USAGE ON SCHEMA magneticod TO magnetico_web_rt, magnetico_web_op;
-GRANT SELECT ON magneticod.torrents, magneticod.torrent_file_blobs, magneticod.schema_version TO magnetico_web_rt, magnetico_web_op;
--- magnetico_web: DML, no DDL
+GRANT SELECT ON magneticod.torrents, magneticod.torrent_file_blobs, magneticod.schema_version,
+      magneticod.schema_migrations TO magnetico_web_rt, magnetico_web_op;
+-- magnetico_web: DML, no DDL (the startup check reads the migration history)
 GRANT USAGE ON SCHEMA magnetico_web TO magnetico_web_rt, magnetico_web_op;
-GRANT SELECT ON magnetico_web.web_version, magnetico_web.settings, magnetico_web.trackers TO magnetico_web_rt, magnetico_web_op;
+GRANT SELECT ON magnetico_web.web_version, magnetico_web.schema_migrations, magnetico_web.settings,
+      magnetico_web.trackers TO magnetico_web_rt, magnetico_web_op;
 GRANT SELECT, INSERT, UPDATE ON magnetico_web.users, magnetico_web.api_tokens,
       magnetico_web.rss_tokens, magnetico_web.invites TO magnetico_web_rt, magnetico_web_op;
 GRANT SELECT, INSERT, UPDATE, DELETE ON magnetico_web.sessions, magnetico_web.one_time_tokens TO magnetico_web_rt, magnetico_web_op;
@@ -173,6 +175,15 @@ GRANT INSERT, UPDATE, DELETE ON magnetico_web.trackers TO magnetico_web_op;
 <!-- grants:end -->
 
 These statements are executed verbatim by the integration tests, which start the real service as the restricted role, run the administrator commands as the operator role, and check that revoking any of them (for example `SELECT` on `magneticod.schema_version`) makes startup fail with a controlled message. With these roles, `MAGNETICO_WEB_DATABASE` of the service names the runtime role and that of the administrator commands the operator role.
+
+**Schema migrations with the restricted roles.** The web service applies the pending schema migrations of
+`magnetico_web` at start (`MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE`, default `true`; the first start on an 0.8.0-rc2 schema adopts
+it once). That needs `CREATE` on the schema and ownership of its tables, which the runtime role does not have: with it, start
+the service with `MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE=false` and apply a release's migrations with the owner account first
+(`magnetico migrate schema up`). With automatic migration on, the runtime role gets a controlled refusal naming that command
+as soon as a migration is pending. The runtime role reads the migration histories (`SELECT` on the two `schema_migrations`
+tables in the block above) at every start. `magneticod` belongs to ingest: the web service waits for it (exit 1 and a restart)
+while it is behind. See `UPGRADE.md` for upgrades and rollbacks.
 
 ### Optional: ingestion statistics and the administrator pages (`magnetico_stats`)
 
@@ -194,7 +205,8 @@ GRANT SELECT (id, reason_code, detail, attempts, payload_bytes, received_at, qua
 <!-- stats-grants:end -->
 
 `ingest` writes the statistics as the owner account. After a reinitialisation of `magnetico_stats` run the grants again
-(`ON ALL TABLES` covers only the tables that exist at that moment).
+(`ON ALL TABLES` covers only the tables that exist at that moment, including `magnetico_stats.schema_migrations`, which the
+reader's status check needs; a later schema migration that adds a statistics table needs the grant again).
 
 The Users and Invitations pages read `magnetico_web.users` and `invites` with explicit column lists (no `password_hash`, no invitation `code`), using the table grants of §4 that the service needs anyway; the tests run them through a role that holds only the safe columns, so the guarantee does not depend on the grant.
 

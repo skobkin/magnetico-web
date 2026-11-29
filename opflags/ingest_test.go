@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 const goodToken = "0123456789abcdef0123456789abcdef"
@@ -113,5 +114,43 @@ func TestIngestTrustedProxiesAndStatsKillSwitch(t *testing.T) {
 	o = &OpFlags{}
 	if _, err := o.parseArgs([]string{"ingest", "--trusted-proxies", "198.51.100.0/24"}); err != nil || len(o.Ingest.TrustedProxyPrefixes) != 1 {
 		t.Fatalf("flag: %v %v", err, o.Ingest.TrustedProxyPrefixes)
+	}
+}
+
+// Automatic schema migration is on by default (plan §13); it can be turned off
+// by flag (=false) or variable, and the bounds are validated without echoing
+// a value.
+func TestIngestSchemaMigrationSettings(t *testing.T) {
+	o := &OpFlags{}
+	if _, err := o.parseArgs([]string{"ingest"}); err != nil {
+		t.Fatal(err)
+	}
+	if !o.Ingest.SchemaAutoMigrateOn || o.Ingest.SchemaMigrateLockTimeout != 5*time.Second || o.Ingest.SchemaMigrateWait != 10*time.Minute {
+		t.Fatalf("defaults: %v %v %v", o.Ingest.SchemaAutoMigrateOn, o.Ingest.SchemaMigrateLockTimeout, o.Ingest.SchemaMigrateWait)
+	}
+	o = &OpFlags{}
+	if _, err := o.parseArgs([]string{"ingest", "--schema-auto-migrate=false", "--schema-migrate-wait", "30s"}); err != nil || o.Ingest.SchemaAutoMigrateOn || o.Ingest.SchemaMigrateWait != 30*time.Second {
+		t.Fatalf("flags: %v %v", o.Ingest.SchemaAutoMigrateOn, err)
+	}
+	t.Setenv("MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE", "false")
+	t.Setenv("MAGNETICO_INGEST_SCHEMA_MIGRATE_LOCK_TIMEOUT", "2s")
+	o = &OpFlags{}
+	if _, err := o.parseArgs([]string{"ingest"}); err != nil || o.Ingest.SchemaAutoMigrateOn || o.Ingest.SchemaMigrateLockTimeout != 2*time.Second {
+		t.Fatalf("env: %v %v", o.Ingest.SchemaAutoMigrateOn, err)
+	}
+	o = &OpFlags{}
+	if _, err := o.parseArgs([]string{"ingest", "--schema-auto-migrate=true"}); err != nil || !o.Ingest.SchemaAutoMigrateOn {
+		t.Fatalf("the flag wins over the variable: %v", err)
+	}
+	t.Setenv("MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE", "secret-ish")
+	if _, err := (&OpFlags{}).parseArgs([]string{"ingest"}); err == nil || strings.Contains(err.Error(), "secret-ish") ||
+		!strings.Contains(err.Error(), "MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE") {
+		t.Fatalf("invalid switch: %v", err)
+	}
+	os.Unsetenv("MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE")
+	for _, bad := range [][]string{{"--schema-migrate-lock-timeout", "10ms"}, {"--schema-migrate-wait", "0s"}, {"--schema-migrate-wait", "48h"}} {
+		if _, err := (&OpFlags{}).parseArgs(append([]string{"ingest"}, bad...)); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
 	}
 }

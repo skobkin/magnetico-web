@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/opstats"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 )
 
 // Owner says whether this process owns the queue consumer; only the owner
@@ -288,10 +289,19 @@ var errMissingPrivileges = errors.New("the ingest role lacks privileges on the s
 // the host, user and database of the connection, which the ingest log never
 // prints (the convention of the whole service).
 func safeErr(err error) string {
-	if errors.Is(err, opstats.ErrSchemaMissing) || errors.Is(err, opstats.ErrSchemaInvalid) || errors.Is(err, errMissingPrivileges) {
+	if schemaStateErr(err) || errors.Is(err, errMissingPrivileges) {
 		return err.Error()
 	}
 	return errClass(err)
+}
+
+// schemaStateErr reports the schema conditions that disable statistics until
+// the schema changes: absent, being upgraded, refused by its history. Their
+// text is ours (names and migration identifiers only).
+func schemaStateErr(err error) bool {
+	var se *schemamig.StatusError
+	return errors.Is(err, opstats.ErrSchemaMissing) || errors.Is(err, opstats.ErrSchemaInvalid) ||
+		errors.Is(err, opstats.ErrSchemaPending) || errors.As(err, &se)
 }
 
 func errClass(err error) string {
@@ -300,6 +310,12 @@ func errClass(err error) string {
 		return "schema-missing"
 	case errors.Is(err, opstats.ErrSchemaInvalid):
 		return "schema-invalid"
+	case errors.Is(err, opstats.ErrSchemaPending):
+		return "schema-pending"
+	}
+	var se *schemamig.StatusError
+	if errors.As(err, &se) {
+		return "schema-history"
 	}
 	// The class must not depend on how the driver wrapped the failure (a prepare
 	// error and an execute error carry the same SQLSTATE): a repeated condition
@@ -321,9 +337,12 @@ func errClass(err error) string {
 	return fmt.Sprintf("%T", err)
 }
 
-// prepare verifies the schema and the privileges and registers this instance.
+// prepare checks the schema's migration history and the privileges and
+// registers this instance. A schema that is absent, being upgraded or from a
+// newer release disables statistics with one line per state change; prepare is
+// re-run on every flush attempt while the writer is not ready.
 func (w *Writer) prepare(ctx context.Context) error {
-	if err := opstats.Verify(ctx, w.flushPool); err != nil {
+	if err := opstats.CheckSchema(ctx, w.flushPool); err != nil {
 		return err
 	}
 	missing, err := opstats.MissingPrivileges(ctx, w.flushPool, opstats.RoleIngest)
@@ -437,7 +456,7 @@ func (w *Writer) bumpFailure(err error) {
 	w.mu.Lock()
 	w.counters.FlushesFailed++
 	w.lastErr = err.Error()
-	if errors.Is(err, opstats.ErrSchemaMissing) || errors.Is(err, opstats.ErrSchemaInvalid) {
+	if schemaStateErr(err) {
 		w.ready = false
 	}
 	w.mu.Unlock()

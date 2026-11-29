@@ -59,7 +59,7 @@ func runIngestCrawler(o *opflags.IngestOptions) {
 	}
 	defer pool.Close()
 
-	if err := pgqueue.VerifySchema(ctx, pool); err != nil {
+	if err := pgqueue.CheckSchema(ctx, pool); err != nil {
 		pool.Close()
 		log.Fatalln(appendSchemaStateDetails(fmt.Sprintf("The crawler command cannot run: database %s. %s",
 			redactDatabaseURL(dsn), crawlerErrorDetail(err)), err))

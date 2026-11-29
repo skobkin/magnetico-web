@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/advisory"
 	"github.com/skobkin/magnetico-web/internal/migration/pgidentity"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 )
 
@@ -178,11 +179,16 @@ func sameDatabase(ctx context.Context, srcID pgidentity.Identity, tgt *pgx.Conn)
 
 func targetSchemaErr(err error) *Error {
 	var se *webschema.StateError
+	var st *schemamig.StatusError
 	switch {
 	case errors.Is(err, webschema.ErrWebSchemaMissing):
 		return newErr(ClassTargetSchema, "the magnetico_web schema is missing (run migrate web-schema-init)")
 	case errors.As(err, &se):
 		return newErr(ClassTargetSchema, "the magnetico_web schema is not exactly the supported version; it is never repaired", se.Details...)
+	case errors.As(err, &st):
+		// Adoption or migrations pending, or a history from a newer release:
+		// the users import writes only into the schema this binary knows.
+		return newErr(ClassTargetSchema, st.Error())
 	}
 	return storageErr("verify target schema", err)
 }
@@ -499,7 +505,7 @@ func (r *runCtx) dryRun(ctx context.Context, tgt *pgx.Conn) (*Report, error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
 		return fail(r.rep, storageErr("target search_path", err))
 	}
-	if err := webschema.VerifyIn(ctx, tx); err != nil {
+	if err := webschema.CheckIn(ctx, tx); err != nil {
 		return fail(r.rep, targetSchemaErr(err))
 	}
 	mode := privRead
@@ -551,7 +557,7 @@ func (r *runCtx) final(ctx context.Context, tgt *pgx.Conn, src *source) (*Report
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", advisoryKey); err != nil {
 		return fail(r.rep, storageErr("target advisory lock", err))
 	}
-	if err := webschema.VerifyIn(ctx, tx); err != nil {
+	if err := webschema.CheckIn(ctx, tx); err != nil {
 		return fail(r.rep, targetSchemaErr(err))
 	}
 	mode := privWrite
@@ -730,7 +736,7 @@ func Verify(ctx context.Context, cfg Config) (*Report, error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
 		return fail(rep, storageErr("target search_path", err))
 	}
-	if err := webschema.VerifyIn(ctx, tx); err != nil {
+	if err := webschema.CheckIn(ctx, tx); err != nil {
 		return fail(rep, targetSchemaErr(err))
 	}
 	if e := checkPrivileges(ctx, tx, privRead); e != nil {

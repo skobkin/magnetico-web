@@ -24,10 +24,13 @@ const (
 	StateUnavailable
 	// StateUninitialised: the statistics schema does not exist.
 	StateUninitialised
+	// StatePending: the statistics schema has pending migrations (or awaits
+	// adoption) that ingest of this release applies; no number is shown.
+	StatePending
 )
 
 func (s State) String() string {
-	return [...]string{"up", "stale", "unavailable", "uninitialised"}[s]
+	return [...]string{"up", "stale", "unavailable", "uninitialised", "pending"}[s]
 }
 
 // Freshness windows (docs/specs/statistics-v1.md §8): three independent clocks.

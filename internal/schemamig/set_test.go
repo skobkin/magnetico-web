@@ -172,3 +172,26 @@ func ids(ms []Migration) []string {
 	}
 	return out
 }
+
+// A build-constrained migration file (the test-only synthetic migrations,
+// build tag schemamig_synthetic) is embedded by every build but registered
+// only by the builds that compile it: unregistered, it is ignored.
+func TestBuildConstrainedFileIsIgnoredWhenUnregistered(t *testing.T) {
+	fs := src(base)
+	fs["2099_01_01_000000__synthetic_e2e_test.go"] = &fstest.MapFile{Data: []byte("//go:build schemamig_synthetic\n\npackage migrations\n")}
+	s, err := NewSet(spec(), fs, []Def{baseline()})
+	if err != nil || len(s.Migrations()) != 1 {
+		t.Fatalf("%v %v", s, err)
+	}
+	// Registered (the tagged build), it is an ordinary migration.
+	syn := rev("2099_01_01_000000__synthetic_e2e_test")
+	s, err = NewSet(spec(), fs, []Def{baseline(), syn})
+	if err != nil || len(s.Migrations()) != 2 {
+		t.Fatalf("%v %v", s, err)
+	}
+	// An unconstrained orphan is still refused.
+	fs["2099_01_02_000000__orphan.go"] = &fstest.MapFile{Data: []byte("package migrations\n")}
+	if _, err := NewSet(spec(), fs, []Def{baseline()}); err == nil {
+		t.Fatal("an unconstrained orphan was accepted")
+	}
+}

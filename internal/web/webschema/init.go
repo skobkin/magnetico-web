@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
+	webmig "github.com/skobkin/magnetico-web/internal/web/webschema/migrations"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -53,20 +55,25 @@ func seedList() ([]string, error) {
 	return urls, nil
 }
 
-// Init creates the magnetico_web schema and applies the approved tracker seed.
-// It is explicit, non-destructive and idempotent:
-//
-//  1. a verified torrent schema is required (read-only) before anything is
-//     written;
-//  2. everything runs in one transaction under pg_advisory_xact_lock;
-//  3. an absent schema is created and immediately self-checked against the
-//     structural expectation (a drift between DDL and expectation rolls the
-//     whole transaction back);
-//  4. an existing schema is accepted only if it is exactly the version-1
-//     structure; anything else is refused with ErrWebSchemaUnsupported and
-//     nothing is written or repaired;
-//  5. the seed step runs only for an accepted schema.
+// Init is InitWith without progress lines.
 func Init(ctx context.Context, dsn string) (Report, error) {
+	return InitWith(ctx, dsn, schemamig.Options{})
+}
+
+// InitWith is schema initialisation of magnetico_web (`migrate
+// web-schema-init`). It is explicit, non-destructive and idempotent:
+//
+//  1. an up-to-date torrent schema is required (read-only) before anything
+//     is written;
+//  2. a magnetico_web schema without migration history must be exactly the
+//     0.8.0-rc2 structure; anything else is refused with
+//     ErrWebSchemaUnsupported and nothing is written or repaired;
+//  3. the schema migration runner then creates an absent schema (the
+//     baseline, which carries the approved tracker seed, and every later
+//     migration), adopts an RC2 schema, or applies pending migrations;
+//  4. the seed step runs for an existing schema: it inserts the approved list
+//     only when the table is empty and unmarked.
+func InitWith(ctx context.Context, dsn string, o schemamig.Options) (Report, error) {
 	urls, err := seedList()
 	if err != nil {
 		return Report{}, err
@@ -79,54 +86,44 @@ func Init(ctx context.Context, dsn string) (Report, error) {
 	if err := pool.Ping(ctx); err != nil {
 		return Report{}, fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 	}
-	if err := persistence.VerifySchema(ctx, pool); err != nil {
+	if err := persistence.CheckSchema(ctx, pool); err != nil {
+		return Report{}, err
+	}
+	// An adoption candidate that is not exactly RC2 is refused read-only.
+	if err := readOnly(ctx, pool, func(tx pgx.Tx) error {
+		rep, err := schemamig.Status(ctx, tx, webmig.Set())
+		if err != nil {
+			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
+		}
+		if rep.State != schemamig.StateAdoptionPending {
+			return nil
+		}
+		if err := adoptable(ctx, tx); err != nil {
+			if errors.Is(err, ErrWebSchemaMissing) {
+				return &StateError{Err: ErrWebSchemaUnsupported, Details: []string{"magnetico_web.web_version absent"}}
+			}
+			return err
+		}
+		return nil
+	}); err != nil {
 		return Report{}, err
 	}
 
-	var report Report
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", initAdvisoryKey); err != nil {
-			return err
-		}
-		// Normalize deparsed definitions; every statement below is schema-
-		// qualified, so this changes nothing else.
-		if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
-			return err
-		}
-		st, details, err := inspect(ctx, tx)
-		if err != nil {
-			return err
-		}
-		switch st {
-		case stateAbsent:
-			for _, stmt := range ddl {
-				if _, err := tx.Exec(ctx, stmt); err != nil {
-					return err
-				}
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO magnetico_web.web_version (version) VALUES ($1)`, Version); err != nil {
-				return err
-			}
-			// Self-check: the DDL must equal the expectation.
-			st, details, err = inspect(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if st != stateOK {
-				return &StateError{Err: ErrWebSchemaUnsupported, Details: append([]string{"internal DDL/expectation mismatch"}, details...)}
-			}
-			report.Created = true
-		case stateNoVersion, stateBad:
-			return &StateError{Err: ErrWebSchemaUnsupported, Details: details}
-		}
-		return seed(ctx, tx, urls, &report)
-	})
+	o.Create = true
+	res, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{webmig.Set()}, o)
 	if err != nil {
-		var se *StateError
-		if errors.As(err, &se) {
-			return Report{}, se
-		}
+		return Report{}, err
+	}
+	var report Report
+	report.Created = len(res.Schemas) == 1 && res.Schemas[0].Created
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return seed(ctx, tx, urls, &report)
+	}); err != nil {
 		return Report{}, fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
+	}
+	if report.Created {
+		// The baseline inserted the seed together with the schema.
+		report.Seed, report.SeededCount = SeedApplied, len(urls)
 	}
 	return report, nil
 }

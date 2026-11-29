@@ -530,3 +530,25 @@ func TestWebRSSV1Switch(t *testing.T) {
 		t.Errorf("quoted title: %v %q", err, o.Web.SiteTitle)
 	}
 }
+
+func TestWebSchemaMigrationSettings(t *testing.T) {
+	o, err := parseWeb(t, "--public-url", webPublic)
+	if err != nil || !o.Web.SchemaAutoMigrateOn || o.Web.SchemaMigrateWait != 10*time.Minute || o.Web.SchemaMigrateLockTimeout != 5*time.Second {
+		t.Fatalf("defaults: %+v %v", o.Web.SchemaAutoMigrateOn, err)
+	}
+	if o, err := parseWeb(t, "--public-url", webPublic, "--schema-auto-migrate=false"); err != nil || o.Web.SchemaAutoMigrateOn {
+		t.Fatalf("flag: %v", err)
+	}
+	t.Setenv("MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE", "false")
+	if o, err := parseWeb(t, "--public-url", webPublic); err != nil || o.Web.SchemaAutoMigrateOn {
+		t.Fatalf("env: %v", err)
+	}
+	os.Unsetenv("MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE")
+	if o, err := parseWebFile(t, writeWebConfig(t, "web:\n  publicURL: "+webPublic+"\n  schemaAutoMigrate: false\n  schemaMigrateWait: 2m\n")); err != nil ||
+		o.Web.SchemaAutoMigrateOn || o.Web.SchemaMigrateWait != 2*time.Minute {
+		t.Fatalf("file: %v", err)
+	}
+	if _, err := parseWeb(t, "--public-url", webPublic, "--schema-migrate-lock-timeout", "1h"); err == nil {
+		t.Fatal("an out-of-range lock timeout was accepted")
+	}
+}

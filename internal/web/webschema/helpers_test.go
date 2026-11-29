@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig/schemacatalog"
+	webmig "github.com/skobkin/magnetico-web/internal/web/webschema/migrations"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -43,6 +45,16 @@ func webDB(t *testing.T) string {
 	if _, err := Init(tctx(t), dsn); err != nil {
 		t.Fatal(err)
 	}
+	return dsn
+}
+
+// rc2WebDB is torrentDB plus a magnetico_web schema exactly as 0.8.0-rc2
+// created it: the frozen baseline's statements, without migration history
+// (an adoption candidate).
+func rc2WebDB(t *testing.T) string {
+	t.Helper()
+	dsn, _ := torrentDB(t)
+	execSQL(t, dsn, schemacatalog.BaselineStatements(t, "migrations/"+webmig.Baseline+".go")...)
 	return dsn
 }
 

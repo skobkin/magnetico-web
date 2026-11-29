@@ -232,12 +232,15 @@ COALESCE((SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_user_tables
 	return fmt.Sprintf("writes=%d relations=%d history=%d", w, rels, hist)
 }
 
-// advisoryHolders counts the sessions holding key (from another session).
+// advisoryHolders counts the sessions holding key in the test database (from
+// another session; advisory locks are per database, other packages share the
+// cluster).
 func advisoryHolders(t *testing.T, dsn string, key int64) int {
 	t.Helper()
 	conn := connect(t, dsn)
 	var n int
 	if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
+AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
 AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid AND objsubid = 1 AND granted`, key).Scan(&n); err != nil {
 		t.Fatal(err)
 	}

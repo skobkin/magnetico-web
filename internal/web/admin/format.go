@@ -114,6 +114,8 @@ func stateText(s stats.State, age time.Duration) string {
 		return "stale (last seen " + fmtDuration(age) + " ago)"
 	case stats.StateUninitialised:
 		return "not initialised"
+	case stats.StatePending:
+		return "pending (being upgraded by ingest)"
 	}
 	return "unavailable"
 }
@@ -123,7 +125,7 @@ func stateClass(s stats.State) string {
 	switch s {
 	case stats.StateUp:
 		return "ok"
-	case stats.StateStale:
+	case stats.StateStale, stats.StatePending:
 		return "warning"
 	}
 	return "error"

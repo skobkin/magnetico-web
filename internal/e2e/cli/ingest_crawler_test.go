@@ -165,8 +165,9 @@ func TestIngestCrawlerCommandsRefuseAnIncompatibleSchemaAndMissingPrivileges(t *
 		t.Fatalf("add without privileges: exit %d\n%s%s", code, out, errOut)
 	}
 
-	// An older development schema.
-	if _, err := conn.Exec(ctx, `DROP TABLE magnetico_ingest.crawlers`); err != nil {
+	// An older development schema (before the registry, and so before
+	// migration history).
+	if _, err := conn.Exec(ctx, `DROP TABLE magnetico_ingest.schema_migrations; DROP TABLE magnetico_ingest.crawlers`); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"list"}, {"add", "alpha"}} {

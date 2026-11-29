@@ -39,8 +39,14 @@ COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'USAGE'), 
 		return []string{SchemaName + ": USAGE"}, nil
 	}
 	var missing []string
-	for _, t := range tables {
-		qualified := SchemaName + "." + t.name
+	// The migration history is read by every status check (SELECT for both).
+	names := append(TableNames(), "schema_migrations")
+	for _, name := range names {
+		privs := role.privileges()
+		if name == "schema_migrations" {
+			privs = []string{"SELECT"}
+		}
+		qualified := SchemaName + "." + name
 		var present bool
 		if err := db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, qualified).Scan(&present); err != nil {
 			return nil, err
@@ -48,7 +54,7 @@ COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'USAGE'), 
 		if !present {
 			continue
 		}
-		for _, p := range role.privileges() {
+		for _, p := range privs {
 			var ok bool
 			if err := db.QueryRow(ctx, `SELECT has_table_privilege(current_user, $1, $2)`, qualified, p).Scan(&ok); err != nil {
 				return nil, err

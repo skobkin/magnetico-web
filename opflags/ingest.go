@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -35,6 +36,15 @@ type IngestOptions struct {
 	TrustedProxies   string `long:"trusted-proxies" description:"Comma-separated CIDRs (or addresses) of reverse proxies whose X-Forwarded-For is trusted when recording a crawler's last address. Empty: the TCP peer is used." default:""`
 	StatsDisabled    bool   `long:"stats-disabled" description:"Kill switch: collect and persist no ingestion statistics. Authentication and admission are unaffected either way."`
 	AllowNonDurable  bool   `long:"allow-non-durable-db" description:"Allow a PostgreSQL server running with fsync=off (development and tests only)."`
+
+	// SchemaAutoMigrate is the raw switch (true or false), parsed by check()
+	// into SchemaAutoMigrateOn; a string so that it can be turned off.
+	SchemaAutoMigrate        string        `long:"schema-auto-migrate" description:"At startup, apply the pending schema migrations of magneticod, magnetico_ingest and magnetico_stats (and adopt an 0.8.0-rc2 schema once): true or false. With false, a schema that is not up to date stops ingest with the manual command (restricted roles: run magnetico migrate schema up with the owning role)." default:"true"`
+	SchemaMigrateLockTimeout time.Duration `long:"schema-migrate-lock-timeout" description:"lock_timeout of each schema migration transaction (100ms-10m; a lock timeout is retried 3 times)." default:"5s"`
+	SchemaMigrateWait        time.Duration `long:"schema-migrate-wait" description:"Longest wait for the schema migration lock held by another instance (1s-24h); then ingest exits non-zero and its restart policy retries." default:"10m"`
+
+	// SchemaAutoMigrateOn is the parsed SchemaAutoMigrate.
+	SchemaAutoMigrateOn bool `yaml:"-"`
 
 	// TrustedProxyPrefixes is the parsed form of TrustedProxies.
 	TrustedProxyPrefixes []netip.Prefix `yaml:"-"`
@@ -99,6 +109,15 @@ var ingestEnvs = []ingestEnv{
 		o.AllowNonDurable, err = parseBool(v)
 		return
 	}},
+	{ingestEnvPrefix + "SCHEMA_AUTO_MIGRATE", func(o *IngestOptions, v string) error { o.SchemaAutoMigrate = v; return nil }},
+	{ingestEnvPrefix + "SCHEMA_MIGRATE_LOCK_TIMEOUT", func(o *IngestOptions, v string) (err error) {
+		o.SchemaMigrateLockTimeout, err = time.ParseDuration(strings.TrimSpace(v))
+		return
+	}},
+	{ingestEnvPrefix + "SCHEMA_MIGRATE_WAIT", func(o *IngestOptions, v string) (err error) {
+		o.SchemaMigrateWait, err = time.ParseDuration(strings.TrimSpace(v))
+		return
+	}},
 }
 
 // ingestEnvFlag maps an env name to the CLI long name it must not override.
@@ -112,6 +131,10 @@ var ingestEnvFlag = map[string]string{
 	ingestEnvPrefix + "TRUSTED_PROXIES":      "trusted-proxies",
 	ingestEnvPrefix + "STATS_DISABLED":       "stats-disabled",
 	ingestEnvPrefix + "ALLOW_NON_DURABLE_DB": "allow-non-durable-db",
+
+	ingestEnvPrefix + "SCHEMA_AUTO_MIGRATE":         "schema-auto-migrate",
+	ingestEnvPrefix + "SCHEMA_MIGRATE_LOCK_TIMEOUT": "schema-migrate-lock-timeout",
+	ingestEnvPrefix + "SCHEMA_MIGRATE_WAIT":         "schema-migrate-wait",
 }
 
 // applyEnvIngestConfig applies MAGNETICO_INGEST_* variables (CLI wins) and
@@ -174,5 +197,26 @@ func (o *IngestOptions) check() error {
 		return err
 	}
 	o.TrustedProxyPrefixes = prefixes
+	on, err := checkSchemaMigration(o.SchemaAutoMigrate, o.SchemaMigrateLockTimeout, o.SchemaMigrateWait, "MAGNETICO_INGEST_")
+	if err != nil {
+		return err
+	}
+	o.SchemaAutoMigrateOn = on
 	return nil
+}
+
+// checkSchemaMigration validates the schema migration settings shared by
+// ingest and web and returns the parsed switch.
+func checkSchemaMigration(auto string, lockTimeout, wait time.Duration, envPrefix string) (bool, error) {
+	on, err := strconv.ParseBool(strings.TrimSpace(auto))
+	if err != nil {
+		return false, errors.New("schema-auto-migrate must be true or false (--schema-auto-migrate / " + envPrefix + "SCHEMA_AUTO_MIGRATE)")
+	}
+	if lockTimeout < 100*time.Millisecond || lockTimeout > 10*time.Minute {
+		return false, errors.New("schema-migrate-lock-timeout must be between 100ms and 10m")
+	}
+	if wait < time.Second || wait > 24*time.Hour {
+		return false, errors.New("schema-migrate-wait must be between 1s and 24h")
+	}
+	return on, nil
 }

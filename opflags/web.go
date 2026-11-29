@@ -69,6 +69,12 @@ type WebOptions struct {
 	// (--rss-v1-enabled=false) like the environment variable and the file key.
 	RSSV1 string `long:"rss-v1-enabled" description:"Serve the deprecated RSS v1 feed /api/v1/feed/rss/last (true or false). When false the path answers 404 without reading any credential; the v2 feed is unaffected." default:"true"`
 
+	// SchemaAutoMigrate is the raw switch (true or false), parsed by check()
+	// into SchemaAutoMigrateOn; a string so that it can be turned off.
+	SchemaAutoMigrate        string        `long:"schema-auto-migrate" description:"At startup, apply the pending schema migrations of magnetico_web (and adopt an 0.8.0-rc2 schema once): true or false. With false, a schema that is not up to date stops the web service with the manual command (restricted roles: run magnetico migrate schema up with the owning role)." default:"true"`
+	SchemaMigrateLockTimeout time.Duration `long:"schema-migrate-lock-timeout" description:"lock_timeout of each schema migration transaction (100ms-10m; a lock timeout is retried 3 times)." default:"5s"`
+	SchemaMigrateWait        time.Duration `long:"schema-migrate-wait" description:"Longest wait for the schema migration lock held by another process (1s-24h); then the web service exits non-zero and its restart policy retries." default:"10m"`
+
 	// SMTPPassword is MAGNETICO_WEB_SMTP_PASSWORD only: no flag, never printed.
 	SMTPPassword string `yaml:"-"`
 
@@ -80,6 +86,8 @@ type WebOptions struct {
 	// RSSV1Disabled is the parsed RSSV1 switch, inverted so that the zero value
 	// of an options literal that skips check() keeps the feed (the default).
 	RSSV1Disabled bool `yaml:"-"`
+	// SchemaAutoMigrateOn is the parsed SchemaAutoMigrate.
+	SchemaAutoMigrateOn bool `yaml:"-"`
 
 	// Administrator subcommands (`web user …`, `web tracker …`); bare `web`
 	// runs the service. Subcommand records the selected one as "user add",
@@ -141,6 +149,9 @@ var webEnvs = []webEnv{
 	{webEnvPrefix + "LOG_LEVEL", "log-level", "logLevel", envString(func(o *WebOptions) *string { return &o.LogLevel })},
 	{webEnvPrefix + "LOG_FORMAT", "log-format", "logFormat", envString(func(o *WebOptions) *string { return &o.LogFormat })},
 	{webEnvPrefix + "RSS_V1_ENABLED", "rss-v1-enabled", "rssV1Enabled", envString(func(o *WebOptions) *string { return &o.RSSV1 })},
+	{webEnvPrefix + "SCHEMA_AUTO_MIGRATE", "schema-auto-migrate", "schemaAutoMigrate", envString(func(o *WebOptions) *string { return &o.SchemaAutoMigrate })},
+	{webEnvPrefix + "SCHEMA_MIGRATE_LOCK_TIMEOUT", "schema-migrate-lock-timeout", "schemaMigrateLockTimeout", envDuration(func(o *WebOptions) *time.Duration { return &o.SchemaMigrateLockTimeout })},
+	{webEnvPrefix + "SCHEMA_MIGRATE_WAIT", "schema-migrate-wait", "schemaMigrateWait", envDuration(func(o *WebOptions) *time.Duration { return &o.SchemaMigrateWait })},
 }
 
 // applyEnvWebConfig applies MAGNETICO_WEB_* variables (an explicit flag wins;
@@ -206,7 +217,7 @@ func (o *OpFlags) mergeWebYaml(section any, explicit map[string]bool) error {
 		case bool:
 			// A native YAML boolean is accepted for the boolean setting only;
 			// every other key keeps its own value types.
-			if key != "rssV1Enabled" {
+			if key != "rssV1Enabled" && key != "schemaAutoMigrate" {
 				return fmt.Errorf("config file: web.%s has an unsupported value type", key)
 			}
 			v = strconv.FormatBool(t)
@@ -283,6 +294,9 @@ func (o *WebOptions) check(explicitDatabase bool) error {
 		return errors.New("rss-v1-enabled must be true or false (--rss-v1-enabled / MAGNETICO_WEB_RSS_V1_ENABLED)")
 	}
 	o.RSSV1Disabled = !rssV1
+	if o.SchemaAutoMigrateOn, err = checkSchemaMigration(o.SchemaAutoMigrate, o.SchemaMigrateLockTimeout, o.SchemaMigrateWait, webEnvPrefix); err != nil {
+		return err
+	}
 	prefixes, err := parseTrustedProxies(o.TrustedProxies)
 	if err != nil {
 		return err

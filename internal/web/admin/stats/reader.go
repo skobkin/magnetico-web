@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/skobkin/magnetico-web/internal/opstats"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 )
 
 // Reader runs the queries. It has no state; caching lives in Service.
@@ -17,33 +18,42 @@ type Reader struct{ db opstats.DB }
 
 func secs(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
 
-// schemaState maps Verify to a State: StateUp, StateUninitialised (missing) or
-// StateUnavailable (structurally incompatible, or the web role lacks grants).
-// Any other error is returned. problem is the operator-facing explanation of a
-// state other than StateUp: names only, never SQL or a DSN.
+// schemaState maps the statistics schema's migration status to a State:
+// StateUp, StateUninitialised (absent), StatePending (adoption or migrations
+// pending: ingest of this release applies them, and the next cache refresh
+// sees them without a web restart) or StateUnavailable (a history from a newer
+// release or changed, or the web role lacks grants). Any other error is
+// returned. problem is the operator-facing explanation of a state other than
+// StateUp: names only, never SQL or a DSN.
 func (r *Reader) schemaState(ctx context.Context) (State, string, error) {
-	err := opstats.Verify(ctx, r.db)
-	switch {
-	case err == nil:
-		if missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb); merr == nil && len(missing) > 0 {
-			return StateUnavailable, "The web database role lacks privileges on the statistics schema: " + strings.Join(missing, ", ") +
-				" (see docs/web-deployment.md).", nil
-		}
-		return StateUp, "", nil
-	case errors.Is(err, opstats.ErrSchemaMissing):
-		return StateUninitialised, "The statistics schema has not been created. Run `magnetico migrate stats-schema-init`.", nil
-	case errors.Is(err, opstats.ErrSchemaInvalid):
-		return StateUnavailable, "The statistics schema is not compatible with this version. Statistics are disposable: drop it " +
-			"(`DROP SCHEMA magnetico_stats CASCADE;`) and run `magnetico migrate stats-schema-init`.", nil
-	}
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "42501" { // insufficient_privilege: even looking is not allowed
+	missingGrants := func() (State, string, error) {
 		missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb)
 		if merr == nil && len(missing) > 0 {
 			return StateUnavailable, "The web database role lacks privileges on the statistics schema: " + strings.Join(missing, ", ") +
 				" (see docs/web-deployment.md).", nil
 		}
 		return StateUnavailable, "The web database role may not read the statistics schema (see docs/web-deployment.md).", nil
+	}
+	err := opstats.CheckSchema(ctx, r.db)
+	var se *schemamig.StatusError
+	switch {
+	case err == nil:
+		if missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb); merr == nil && len(missing) > 0 {
+			return missingGrants()
+		}
+		return StateUp, "", nil
+	case errors.Is(err, opstats.ErrSchemaMissing):
+		return StateUninitialised, "The statistics schema has not been created. Run `magnetico migrate stats-schema-init`.", nil
+	case errors.Is(err, opstats.ErrSchemaPending):
+		return StatePending, "The statistics schema is being upgraded by ingest; statistics return once ingest runs this release.", nil
+	case errors.Is(err, schemamig.ErrPrivileges):
+		return missingGrants()
+	case errors.As(err, &se):
+		return StateUnavailable, "The statistics schema cannot be read by this version: " + se.Error() + ".", nil
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "42501" { // insufficient_privilege: even looking is not allowed
+		return missingGrants()
 	}
 	return 0, "", err
 }

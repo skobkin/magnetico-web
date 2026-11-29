@@ -19,18 +19,18 @@ func TestDocumentedMinimumGrantsSuffice(t *testing.T) {
 	if err := VerifyTorrentPrivileges(tctx(t), rtPool); err != nil {
 		t.Fatalf("torrent privileges: %v", err)
 	}
-	if err := persistence.VerifySchema(tctx(t), rtPool); err != nil {
-		t.Fatalf("persistence.VerifySchema as the runtime role: %v", err)
+	if err := persistence.CheckSchema(tctx(t), rtPool); err != nil {
+		t.Fatalf("persistence.CheckSchema as the runtime role: %v", err)
 	}
-	if err := Verify(tctx(t), rtPool, Runtime); err != nil {
+	if err := Check(tctx(t), rtPool, Runtime); err != nil {
 		t.Fatalf("runtime: %v", err)
 	}
 	// The runtime role cannot write trackers, so it is not an operator.
-	err := Verify(tctx(t), rtPool, Operator)
+	err := Check(tctx(t), rtPool, Operator)
 	if !errors.Is(err, ErrWebPrivileges) || !strings.Contains(err.Error(), "magnetico_web.trackers: INSERT") {
 		t.Fatalf("runtime as operator: %v", err)
 	}
-	if err := Verify(tctx(t), openPool(t, roleDSN(t, dsn, op)), Operator); err != nil {
+	if err := Check(tctx(t), openPool(t, roleDSN(t, dsn, op)), Operator); err != nil {
 		t.Fatalf("operator: %v", err)
 	}
 
@@ -81,7 +81,7 @@ func TestEveryMissingPrivilegeIsNamed(t *testing.T) {
 				if strings.HasPrefix(tp.table, "magneticod.") {
 					err = VerifyTorrentPrivileges(tctx(t), rtPool)
 				} else {
-					err = Verify(tctx(t), rtPool, Runtime)
+					err = Check(tctx(t), rtPool, Runtime)
 				}
 				var se *StateError
 				if !errors.As(err, &se) || !errors.Is(err, ErrWebPrivileges) || !strings.Contains(strings.Join(se.Details, ";"), want) {
@@ -99,7 +99,7 @@ func TestEveryMissingPrivilegeIsNamed(t *testing.T) {
 	t.Run("schema usage", func(t *testing.T) {
 		execSQL(t, dsn, "REVOKE USAGE ON SCHEMA magnetico_web FROM "+pgtest.QuoteIdent(rt))
 		defer execSQL(t, dsn, "GRANT USAGE ON SCHEMA magnetico_web TO "+pgtest.QuoteIdent(rt))
-		if err := Verify(tctx(t), rtPool, Runtime); !errors.Is(err, ErrWebPrivileges) {
+		if err := Check(tctx(t), rtPool, Runtime); !errors.Is(err, ErrWebPrivileges) {
 			t.Fatalf("err = %v", err)
 		}
 	})

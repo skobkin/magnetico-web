@@ -318,7 +318,7 @@ func TestMigrateWebSchemaInitBinary(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close(context.Background())
-		if _, err := conn.Exec(context.Background(), `ALTER TABLE magnetico_web.users DROP CONSTRAINT users_role_check`); err != nil {
+		if _, err := conn.Exec(context.Background(), `DROP TABLE magnetico_web.schema_migrations; ALTER TABLE magnetico_web.users DROP CONSTRAINT users_role_check`); err != nil {
 			t.Fatal(err)
 		}
 		out, code = runWebSchemaInit(t, bin, dsn, "web-schema-init")
@@ -519,8 +519,9 @@ func TestSchemaDiagnosticsDoNotLeakCatalogContentsBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
+	// An 0.8.0-rc2 schema (no migration history) is checked structurally.
 	if _, err := conn.Exec(context.Background(),
-		`ALTER TABLE magnetico_web.users ALTER COLUMN role SET DEFAULT '`+secret+`'`); err != nil {
+		`DROP TABLE magnetico_web.schema_migrations; ALTER TABLE magnetico_web.users ALTER COLUMN role SET DEFAULT '`+secret+`'`); err != nil {
 		t.Fatal(err)
 	}
 

@@ -14,6 +14,8 @@ import (
 	"github.com/skobkin/magnetico-web/internal/advisory"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
+	"github.com/skobkin/magnetico-web/internal/schemamig/schemacatalog"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -49,7 +51,7 @@ func exec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 
 func TestInitSchemaIsIdempotentAndNonDestructive(t *testing.T) {
 	dsn, pool := newDB(t, true)
-	if err := Verify(bg, pool); err != nil {
+	if err := verifyExact(bg, pool); err != nil {
 		t.Fatalf("Verify after init: %v", err)
 	}
 	exec(t, pool, `INSERT INTO magnetico_stats.agg_hour (bucket_start, records_received) VALUES ('2026-01-01T10:00:00Z', 42)`)
@@ -97,7 +99,7 @@ func TestInitSchemaTakesAdvisoryLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(bg, "SELECT pg_advisory_xact_lock($1)", initAdvisoryKey); err != nil {
+	if _, err := tx.Exec(bg, "SELECT pg_advisory_xact_lock($1)", advisory.StatsSchemaInit); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -132,7 +134,7 @@ func TestInitSchemaTakesAdvisoryLock(t *testing.T) {
 		}
 	}
 	for _, k := range []int64{advisory.TorrentSchemaInit, advisory.IngestSchemaInit, advisory.IngestConsumer, advisory.TrackersWrite, advisory.UsersMigration, advisory.DevSeed, advisory.WebSchemaInit, advisory.MigrationRun} {
-		if initAdvisoryKey == k {
+		if advisory.StatsSchemaInit == k {
 			t.Fatalf("the stats init key collides with the advisory key %d of another command", k)
 		}
 	}
@@ -174,9 +176,9 @@ func TestVerifyDetectsExtraColumnMissingIndexForeignTrigger(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			_, pool := newDB(t, true)
 			exec(t, pool, c.sql)
-			err := Verify(bg, pool)
+			err := verifyExact(bg, pool)
 			if !errors.Is(err, ErrSchemaInvalid) {
-				t.Fatalf("Verify: %v, want ErrSchemaInvalid", err)
+				t.Fatalf("verifyExact: %v, want ErrSchemaInvalid", err)
 			}
 			if !strings.Contains(err.Error(), c.detail) {
 				t.Errorf("error %q does not name %q", err, c.detail)
@@ -188,7 +190,7 @@ func TestVerifyDetectsExtraColumnMissingIndexForeignTrigger(t *testing.T) {
 func TestVerifyRefusesWrongVersionRow(t *testing.T) {
 	dsn, pool := newDB(t, true)
 	exec(t, pool, `UPDATE magnetico_stats.stats_version SET version = 2`)
-	if err := Verify(bg, pool); !errors.Is(err, ErrSchemaMissing) {
+	if err := verifyExact(bg, pool); !errors.Is(err, ErrSchemaMissing) {
 		t.Fatalf("Verify over version 2: %v", err)
 	}
 	if err := InitSchema(bg, dsn); !errors.Is(err, ErrSchemaMissing) {
@@ -196,11 +198,11 @@ func TestVerifyRefusesWrongVersionRow(t *testing.T) {
 	}
 	exec(t, pool, `UPDATE magnetico_stats.stats_version SET version = 1`)
 	exec(t, pool, `INSERT INTO magnetico_stats.stats_version VALUES (2)`)
-	if err := Verify(bg, pool); !errors.Is(err, ErrSchemaMissing) {
+	if err := verifyExact(bg, pool); !errors.Is(err, ErrSchemaMissing) {
 		t.Fatalf("Verify with an extra version row: %v", err)
 	}
 	_, bare := newDB(t, false)
-	if err := Verify(bg, bare); !errors.Is(err, ErrSchemaMissing) {
+	if err := verifyExact(bg, bare); !errors.Is(err, ErrSchemaMissing) {
 		t.Fatalf("Verify without the schema: %v", err)
 	}
 }
@@ -279,7 +281,24 @@ func TestBucketStartMustBeAligned(t *testing.T) {
 
 func TestNoColumnCanHoldPayloadHashTokenOrCode(t *testing.T) {
 	_, pool := newDB(t, true)
-	rows, err := pool.Query(bg, `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'magnetico_stats'`)
+	// The one named exception is schema_migrations, the migration bookkeeping
+	// every schema has (plan D1): migration identifiers, source-file checksums
+	// and release versions, never statistics. Its exact columns are pinned
+	// below, so the exception cannot grow.
+	var history []string
+	hrows, err := pool.Query(bg, `SELECT column_name || ' ' || data_type FROM information_schema.columns
+WHERE table_schema = 'magnetico_stats' AND table_name = 'schema_migrations' ORDER BY ordinal_position`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if history, err = pgx.CollectRows(hrows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(history, ","); got != "id text,checksum bytea,applied_at timestamp with time zone,duration_ms bigint,app_version text,adopted boolean" {
+		t.Fatalf("schema_migrations columns: %s", got)
+	}
+	rows, err := pool.Query(bg, `SELECT table_name, column_name, data_type FROM information_schema.columns
+WHERE table_schema = 'magnetico_stats' AND table_name <> 'schema_migrations'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,5 +489,73 @@ func TestBucketMath(t *testing.T) {
 	}
 	if AddSat(Saturation-1, 5) != Saturation || AddSat(3, 4) != 7 || AddSat(Saturation, Saturation) != Saturation {
 		t.Fatal("AddSat does not saturate at 2^62")
+	}
+}
+
+// The drift oracle (plan §4): the living table specifications, which the
+// writer and the reader build their column lists from, render exactly the
+// schema the migrations create (defaults, checks and storage options
+// included).
+func TestLivingDefinitionsMatchTheMigrations(t *testing.T) {
+	migrated, _ := newDB(t, true)
+	living := pgtest.IntegrationCluster(t).TestDatabase(t)
+	conn, err := pgx.Connect(bg, living)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(bg)
+	stmts := []string{"CREATE SCHEMA " + SchemaName}
+	for _, tb := range tables {
+		stmts = append(stmts, tb.ddl())
+	}
+	stmts = append(stmts, `INSERT INTO magnetico_stats.stats_version (version) VALUES (1)`, `INSERT INTO magnetico_stats.shared_state (id) VALUES (1)`)
+	for _, s := range stmts {
+		if _, err := conn.Exec(bg, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := schemacatalog.Capture(bg, conn, SchemaName, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mconn, err := pgx.Connect(bg, migrated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mconn.Close(bg)
+	got, err := schemacatalog.Capture(bg, mconn, SchemaName, schemacatalog.Exclude{"schema_migrations": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range schemacatalog.Diff(want, got) {
+		t.Errorf("living definitions and migrations differ: %s", d)
+	}
+}
+
+// An RC2 statistics schema with accumulated data is adopted with its rows;
+// before that, the status check reports it as pending (statistics disabled,
+// web shows pending).
+func TestRC2StatisticsAreAdoptedWithTheirRows(t *testing.T) {
+	dsn, pool := newDB(t, true)
+	exec(t, pool, `INSERT INTO magnetico_stats.agg_hour (bucket_start, records_received) VALUES ('2026-01-01T10:00:00Z', 42)`)
+	exec(t, pool, `DROP TABLE magnetico_stats.schema_migrations`)
+	if err := CheckSchema(bg, pool); !errors.Is(err, ErrSchemaPending) || !errors.Is(err, schemamig.ErrAdoptionPending) {
+		t.Fatalf("CheckSchema on RC2: %v", err)
+	}
+	if err := InitSchema(bg, dsn); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSchema(bg, pool); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := pool.QueryRow(bg, `SELECT records_received FROM magnetico_stats.agg_hour`).Scan(&n); err != nil || n != 42 {
+		t.Fatalf("rows %d %v", n, err)
+	}
+	// A tampered RC2 schema is refused, never adopted.
+	exec(t, pool, `DROP TABLE magnetico_stats.schema_migrations`)
+	exec(t, pool, `ALTER TABLE magnetico_stats.snapshot ADD COLUMN note text`)
+	if err := InitSchema(bg, dsn); !errors.Is(err, ErrSchemaInvalid) || !strings.Contains(err.Error(), "note") {
+		t.Fatalf("tampered RC2: %v", err)
 	}
 }

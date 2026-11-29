@@ -6,22 +6,25 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/advisory"
+	statsmig "github.com/skobkin/magnetico-web/internal/opstats/migrations"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
-// initAdvisoryKey serialises concurrent stats-schema-init runs. It must differ
-// from the keys of every other command (internal/advisory is the registry): the
-// ingest consumer holds its session lock for as long as ingest runs, and
-// initialising statistics must never wait for it.
-const initAdvisoryKey = advisory.StatsSchemaInit
-
-// InitSchema creates magnetico_stats. It is non-destructive and idempotent,
-// runs under pg_advisory_xact_lock, requires a verified magneticod schema
-// (persistence.MakeDatabase) and creates nothing else. An existing schema is
-// accepted only when it verifies exactly; it is never repaired or altered.
+// InitSchema is InitSchemaWith without progress lines.
 func InitSchema(ctx context.Context, dsn string) error {
+	return InitSchemaWith(ctx, dsn, schemamig.Options{})
+}
+
+// InitSchemaWith is schema initialisation of magnetico_stats (`migrate
+// stats-schema-init`): non-destructive and idempotent. It requires an
+// up-to-date magneticod schema, refuses (read-only) a schema without
+// migration history that 0.8.0-rc2 would not have accepted, and lets the
+// schema migration runner create an absent schema, adopt an RC2 one or apply
+// pending migrations. An existing schema is never repaired.
+func InitSchemaWith(ctx context.Context, dsn string, o schemamig.Options) error {
 	store, err := persistence.MakeDatabase(ctx, dsn)
 	if err != nil {
 		return err
@@ -33,38 +36,65 @@ func InitSchema(ctx context.Context, dsn string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 	}
-	defer pool.Close()
-
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", initAdvisoryKey); err != nil {
-			return err
-		}
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)`, SchemaName).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return verify(ctx, tx)
-		}
-		if _, err := tx.Exec(ctx, "CREATE SCHEMA "+SchemaName); err != nil {
-			return err
-		}
-		for _, t := range tables {
-			if _, err := tx.Exec(ctx, t.ddl()); err != nil {
-				return fmt.Errorf("creating %s: %w", t.name, err)
-			}
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO `+SchemaName+`.stats_version (version) VALUES ($1)`, SchemaVersion); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO `+SchemaName+`.shared_state (id) VALUES (1)`)
-		return err
-	})
+	err = adoptionCandidate(ctx, pool)
+	pool.Close()
 	if err != nil {
-		if errors.Is(err, ErrSchemaMissing) || errors.Is(err, ErrSchemaInvalid) {
-			return err
-		}
+		return err
+	}
+	o.Create = true
+	_, err = schemamig.Migrate(ctx, dsn, []*schemamig.Set{statsmig.Set()}, o)
+	return err
+}
+
+// adoptionCandidate refuses, read-only, what the runner must not touch: a
+// history from a newer release, a wrong version marker, or a schema without
+// history that is not exactly the 0.8.0-rc2 structure.
+func adoptionCandidate(ctx context.Context, pool *pgxpool.Pool) error {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
 		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 	}
-	return nil
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	err = CheckSchema(ctx, tx)
+	switch {
+	case err == nil, errors.Is(err, ErrSchemaPending) && !errors.Is(err, schemamig.ErrAdoptionPending):
+		return nil
+	case errors.Is(err, ErrSchemaMissing):
+		var present bool
+		if qerr := tx.QueryRow(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, SchemaName).Scan(&present); qerr != nil {
+			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
+		}
+		if !present {
+			return nil // absent: created by the runner
+		}
+		return err
+	case errors.Is(err, schemamig.ErrAdoptionPending):
+		// RC2 reported a missing or wrong version row as a missing schema.
+		var versions []int32
+		var present bool
+		if qerr := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, SchemaName+".stats_version").Scan(&present); qerr != nil {
+			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
+		}
+		if present {
+			rows, qerr := tx.Query(ctx, `SELECT version FROM `+SchemaName+`.stats_version`)
+			if qerr != nil {
+				return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
+			}
+			if versions, qerr = pgx.CollectRows(rows, pgx.RowTo[int32]); qerr != nil {
+				return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
+			}
+		}
+		if len(versions) != 1 || versions[0] != SchemaVersion {
+			return fmt.Errorf("%w (found versions %v)", ErrSchemaMissing, versions)
+		}
+		if verr := statsmig.Set().Spec().VerifyRC2(ctx, tx, schemamig.RC2Adopt); verr != nil {
+			var pe *pgconn.PgError
+			if errors.As(verr, &pe) {
+				return fmt.Errorf("%w: %w", persistence.ErrStorageIO, verr)
+			}
+			return &SchemaInvalidError{Details: []string{verr.Error()}}
+		}
+		return nil
+	}
+	return err
 }

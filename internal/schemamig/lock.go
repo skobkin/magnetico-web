@@ -109,7 +109,7 @@ func (l *lockConn) acquire(ctx context.Context, key int64, label string, wait ti
 			log.Printf("%s: waiting for the schema migration lock (%s)", label, l.holder(ctx, key))
 		}
 		if wait > 0 && elapsed >= wait {
-			return fmt.Errorf("%s: %w (waited %s; %s)", label, ErrLockWait, wait, l.holder(ctx, key))
+			return &LockWaitError{Label: label, Waited: wait.String(), Holder: l.holder(ctx, key)}
 		}
 		d := lockPoll/2 + rand.N(lockPoll) //nolint:gosec // G404: poll jitter, not a secret
 		t := time.NewTimer(d)
@@ -122,14 +122,15 @@ func (l *lockConn) acquire(ctx context.Context, key int64, label string, wait ti
 	}
 }
 
-// holder describes the backend holding key: pid, application name and state,
-// never query text.
+// holder describes the backend holding key in this database (advisory locks
+// are per database): pid, application name and state, never query text.
 func (l *lockConn) holder(ctx context.Context, key int64) string {
 	var pid int32
 	var app, state string
 	err := l.conn.QueryRow(ctx, `SELECT a.pid, COALESCE(a.application_name, ''), COALESCE(a.state, '')
 FROM pg_locks k JOIN pg_stat_activity a ON a.pid = k.pid
 WHERE k.locktype = 'advisory' AND k.granted AND k.objsubid = 1
+  AND k.database = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND k.classid = ($1::bigint >> 32)::oid AND k.objid = ($1::bigint & 4294967295)::oid
 LIMIT 1`, key).Scan(&pid, &app, &state)
 	if err != nil {

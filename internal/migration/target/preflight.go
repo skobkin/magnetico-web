@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -104,7 +105,7 @@ func Preflight(ctx context.Context, in Input) (*Result, error) {
 		return nil, err
 	}
 
-	result, err := preflightLocked(ctx, pool, in)
+	result, err := preflightLocked(ctx, pool, lock, in)
 	if err != nil {
 		lock.Release(context.WithoutCancel(ctx))
 		return nil, err
@@ -114,18 +115,19 @@ func Preflight(ctx context.Context, in Input) (*Result, error) {
 	return result, nil
 }
 
-func preflightLocked(ctx context.Context, pool *pgxpool.Pool, in Input) (*Result, error) {
+func preflightLocked(ctx context.Context, pool *pgxpool.Pool, lock *state.RunLock, in Input) (*Result, error) {
 	// Bring the operational schema to the current version before touching
-	// run state: 04A (v1) databases upgrade transparently, fresh targets
-	// pass through (InitRun creates v2), and anything unexpected refuses
-	// before any DDL runs.
-	if err := state.EnsureOperationalSchema(ctx, pool); err != nil {
+	// run state, under the run lock (plan §6, §9): 04A (v1) databases upgrade
+	// to v2, an RC2 schema is adopted and pending schema migrations are
+	// applied on the run-lock connection; a fresh target passes through (the
+	// fresh run creates it); anything unexpected refuses before any DDL runs.
+	if err := state.MigrateOperationalSchema(ctx, pool, lock, false, log.Default()); err != nil {
 		return nil, err
 	}
 	existing, err := state.Load(ctx, pool)
 	switch {
 	case errors.Is(err, state.ErrNoRunState):
-		return freshRun(ctx, pool, in)
+		return freshRun(ctx, pool, lock, in)
 	case err != nil:
 		return nil, err
 	}
@@ -185,7 +187,7 @@ func preflightLocked(ctx context.Context, pool *pgxpool.Pool, in Input) (*Result
 
 // freshRun verifies a fresh target (strict production schema state, empty
 // data, no foreign bookkeeping) and initializes the run state under the lock.
-func freshRun(ctx context.Context, pool *pgxpool.Pool, in Input) (*Result, error) {
+func freshRun(ctx context.Context, pool *pgxpool.Pool, lock *state.RunLock, in Input) (*Result, error) {
 	// Strict production verification: exactly the schema schema-init
 	// creates, including all three secondary indexes.
 	store, err := persistence.MakeDatabase(ctx, in.DSN)
@@ -210,6 +212,12 @@ func freshRun(ctx context.Context, pool *pgxpool.Pool, in Input) (*Result, error
 	}
 	fpRaw, err := json.Marshal(in.SourceFingerprint)
 	if err != nil {
+		return nil, err
+	}
+	// Schema initialisation of magnetico_migration through the runner (the
+	// baseline and every later migration, recorded in its history), on the
+	// run-lock connection; InitRun's idempotent DDL then finds it in place.
+	if err := state.MigrateOperationalSchema(ctx, pool, lock, true, log.Default()); err != nil {
 		return nil, err
 	}
 	progress, err := state.InitRun(ctx, pool, state.InitInput{

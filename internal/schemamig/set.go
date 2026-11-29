@@ -51,6 +51,9 @@ type Spec struct {
 	RunLocked bool
 	// Marker is the generation marker checked for a schema with history.
 	Marker Marker
+	// Guard, when set, runs before every classification and refuses a state
+	// that must never be touched (magneticod: a legacy magnetico layout).
+	Guard func(ctx context.Context, q Querier) error
 	// VerifyRC2 is the frozen copy of the 0.8.0-rc2 structural verifier
 	// (plan §4). It only reads, inside the given transaction.
 	VerifyRC2 func(ctx context.Context, tx pgx.Tx, mode RC2Mode) error
@@ -114,9 +117,17 @@ func NewSet(spec Spec, sources fs.FS, defs []Def) (*Set, error) {
 		return nil, err
 	}
 	for _, f := range files {
-		if _, ok := s.byID[strings.TrimSuffix(f, ".go")]; !ok {
-			return nil, fmt.Errorf("schemamig: %s: embedded file %s is not registered", spec.Schema, f)
+		if _, ok := s.byID[strings.TrimSuffix(f, ".go")]; ok {
+			continue
 		}
+		// go:embed ignores build constraints: a build-constrained migration
+		// (the test-only synthetic ones) is registered only by the builds
+		// that compile it, and ignored by the others.
+		raw, err := fs.ReadFile(sources, f)
+		if err == nil && bytes.HasPrefix(raw, []byte("//go:build ")) {
+			continue
+		}
+		return nil, fmt.Errorf("schemamig: %s: embedded file %s is not registered", spec.Schema, f)
 	}
 	if len(s.list) == 0 || s.list[0].def.ID != spec.Baseline {
 		return nil, fmt.Errorf("schemamig: %s: the first migration must be the baseline %s", spec.Schema, spec.Baseline)

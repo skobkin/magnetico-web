@@ -10,6 +10,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/migration/forensics"
 	"github.com/skobkin/magnetico-web/internal/migration/state"
 	"github.com/skobkin/magnetico-web/internal/migration/target"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 	"github.com/skobkin/magnetico-web/persistence"
 )
@@ -20,6 +21,11 @@ import (
 // A recognized sentinel contributes its own fixed message; anything else
 // contributes only the error's Go type, which carries no runtime content.
 func controlledErrorDetail(err error) string {
+	// Schema migration refusals and step failures carry names, migration
+	// identifiers, SQLSTATEs and fixed text only.
+	if text, ok := schemamig.Controlled(err); ok {
+		return text
+	}
 	switch {
 	case errors.Is(err, persistence.ErrStorageNotImplemented):
 		return persistence.ErrStorageNotImplemented.Error()

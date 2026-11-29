@@ -82,13 +82,13 @@ func Rollback(ctx context.Context, dsn string, reg *Registry, id string, o Rollb
 	}
 	defer lc.release()
 	r := &runner{lc: lc, o: o.Options}
+	if err := lc.acquire(ctx, schemaLockKey, label, o.Wait, o.Log); err != nil {
+		return 0, err
+	}
 	if set.spec.RunLocked {
 		if err := r.takeRunLockFor(ctx, set.Schema(), "schema rollback"); err != nil {
 			return 0, err
 		}
-	}
-	if err := lc.acquire(ctx, schemaLockKey, label, o.Wait, o.Log); err != nil {
-		return 0, err
 	}
 	rep, err := Status(ctx, lc.conn, set)
 	if err != nil {
@@ -121,10 +121,10 @@ func Rollback(ctx context.Context, dsn string, reg *Registry, id string, o Rollb
 		return RolledBack, nil
 	case unknown:
 		o.Log.Printf("%s: [unknown] %s: %s", label, m.def.ID, ErrCommitOutcomeUnknown)
-		return 0, fmt.Errorf("%s: %s: %w", label, m.def.ID, ErrCommitOutcomeUnknown)
+		return 0, &StepError{Verb: "schema rollback", Schema: set.Schema(), Step: "rollback of", ID: m.def.ID, Err: ErrCommitOutcomeUnknown}
 	}
 	o.Log.Printf("%s: [failed] %s after %d ms: %s; the migration is still applied", label, m.def.ID, d.Milliseconds(), describe(err))
-	return 0, fmt.Errorf("%s: %s failed: %s: %w", label, m.def.ID, describe(err), err)
+	return 0, &StepError{Verb: "schema rollback", Schema: set.Schema(), Step: "rollback of", ID: m.def.ID, Cause: describe(err), Err: err}
 }
 
 // decideRollback applies the decision table of plan §12 to the history.
@@ -265,13 +265,13 @@ func DropHistory(ctx context.Context, dsn string, set *Set, o RollbackOptions) (
 	}
 	defer lc.release()
 	r := &runner{lc: lc, o: o.Options}
+	if err := lc.acquire(ctx, schemaLockKey, label, o.Wait, o.Log); err != nil {
+		return 0, err
+	}
 	if set.spec.RunLocked {
 		if err := r.takeRunLockFor(ctx, set.Schema(), "schema rollback"); err != nil {
 			return 0, err
 		}
-	}
-	if err := lc.acquire(ctx, schemaLockKey, label, o.Wait, o.Log); err != nil {
-		return 0, err
 	}
 	var out RollbackOutcome
 	var verifyErr, decErr error

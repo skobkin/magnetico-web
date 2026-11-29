@@ -133,26 +133,42 @@ func Load(ctx context.Context, pool *pgxpool.Pool) (*Progress, error) {
 	if !schemaExists {
 		return nil, ErrNoRunState
 	}
+	hasHistory, err := hasMigrationHistory(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if !hasHistory {
+		if err := checkRunTables(ctx, pool); err != nil {
+			return nil, err
+		}
+	}
+	// With a migration history the versioned migrations own the structure:
+	// the caller has checked (or applied) them under the run lock.
+	return loadProgress(ctx, pool)
+}
 
+// checkRunTables is the exact relation inventory of an operational schema
+// without migration history (v2).
+func checkRunTables(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `SELECT c.relname, c.relkind
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'magnetico_migration' AND c.relkind IN ('r','p','v','m','f')
         ORDER BY 1`)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	inventory := map[string]string{}
 	for rows.Next() {
 		var name, kind string
 		if err := rows.Scan(&name, &kind); err != nil {
 			rows.Close()
-			return nil, err
+			return err
 		}
 		inventory[name] = kind
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	var details []string
 	for name, kind := range inventory {
@@ -166,9 +182,12 @@ func Load(ctx context.Context, pool *pgxpool.Pool) (*Progress, error) {
 		}
 	}
 	if len(details) > 0 {
-		return nil, &StateError{Err: ErrRunStateCorrupt, Details: details}
+		return &StateError{Err: ErrRunStateCorrupt, Details: details}
 	}
+	return nil
+}
 
+func loadProgress(ctx context.Context, pool *pgxpool.Pool) (*Progress, error) {
 	var count int64
 	if err := pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM magnetico_migration.progress`).Scan(&count); err != nil {
@@ -186,7 +205,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool) (*Progress, error) {
 
 	p := &Progress{}
 	var phase string
-	err = pool.QueryRow(ctx, `SELECT run_id::text, phase, source_fingerprint, source_adapter,
+	err := pool.QueryRow(ctx, `SELECT run_id::text, phase, source_fingerprint, source_adapter,
             contract_version, codec_profile, expected_total, source_min_id, source_max_id,
             source_file_rows, last_processed_id, scanned_count, success_count, error_count,
             run_error_count, blob_count, data_revision, defer_indexes, indexes_deferred, options,

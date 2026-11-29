@@ -151,6 +151,14 @@ func TestMigrationFilesBuildOnEveryPlatform(t *testing.T) {
 			if strings.HasSuffix(name, "_test.go") {
 				t.Errorf("%s is a test file name", name)
 			}
+			// The one allowed constraint: the test-only synthetic migrations,
+			// which schemamig ignores in every build that does not compile them.
+			if raw, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(raw), "//go:build ") {
+				if !strings.HasPrefix(string(raw), "//go:build schemamig_synthetic\n") || !strings.Contains(name, "__synthetic_e2e_") {
+					t.Errorf("%s has a build constraint; only the test-only synthetic migrations may (//go:build schemamig_synthetic)", name)
+				}
+				continue
+			}
 			for _, p := range platforms {
 				ctx := build.Default
 				ctx.GOOS, ctx.GOARCH = p[0], p[1]
@@ -164,5 +172,52 @@ func TestMigrationFilesBuildOnEveryPlatform(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// exactVerifiers are the 0.8.0-rc2 exact-structure verifiers that ran at every
+// start. Plan §10: a migrated schema must never be rejected afterwards by one
+// of them, so production code keeps none of them; they live on only as the
+// frozen adoption verifiers (migrations/rc2verify.go) and as test oracles.
+var exactVerifiers = map[string][]string{
+	"persistence":             {"VerifySchema"},
+	"internal/ingest/pgqueue": {"VerifySchema", "verifySchema", "verifyCrawlers", "verifyVersion"},
+	"internal/opstats":        {"Verify", "verify"},
+	"internal/web/webschema":  {"Verify", "VerifyIn", "inspect"},
+}
+
+func TestProductionCodeCallsNoExactVerifier(t *testing.T) {
+	files := productionGoFiles(t)
+	for _, sf := range files {
+		dir := filepath.ToSlash(filepath.Dir(sf.rel))
+		forbidden, own := exactVerifiers[dir]
+		ast.Inspect(sf.file, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncDecl:
+				if own && x.Recv == nil {
+					for _, name := range forbidden {
+						if x.Name.Name == name {
+							t.Errorf("%s declares %s, an exact RC2 verifier (keep it in a _test.go oracle or the frozen migrations/rc2verify.go)", sf.rel, name)
+						}
+					}
+				}
+			case *ast.SelectorExpr:
+				pkg, ok := x.X.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				for d, names := range exactVerifiers {
+					if pkg.Name != filepath.Base(d) {
+						continue
+					}
+					for _, name := range names {
+						if x.Sel.Name == name {
+							t.Errorf("%s calls %s.%s, an exact RC2 verifier", sf.rel, pkg.Name, name)
+						}
+					}
+				}
+			}
+			return true
+		})
 	}
 }

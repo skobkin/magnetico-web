@@ -45,8 +45,8 @@ func NewService(db opstats.DB, opts ...Option) *Service {
 func (s *Service) freshness(o Overview, at time.Time, stale bool) Freshness {
 	f := Freshness{FetchedAt: at, Stale: stale}
 	switch o.Schema {
-	case StateUninitialised:
-		f.Ingest, f.Queue, f.Storage = StateUninitialised, StateUninitialised, StateUninitialised
+	case StateUninitialised, StatePending:
+		f.Ingest, f.Queue, f.Storage = o.Schema, o.Schema, o.Schema
 		return f
 	case StateUnavailable:
 		f.Ingest, f.Queue, f.Storage = StateUnavailable, StateUnavailable, StateUnavailable

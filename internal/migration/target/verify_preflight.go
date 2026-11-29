@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/migration/pgidentity"
@@ -62,7 +63,7 @@ func CompletedRunPreflight(ctx context.Context, dsn string) (*CompletedResult, e
 		return nil, err
 	}
 
-	result, err := completedPreflightLocked(ctx, pool, dsn)
+	result, err := completedPreflightLocked(ctx, pool, lock, dsn)
 	if err != nil {
 		lock.Release(context.WithoutCancel(ctx))
 		pool.Close()
@@ -71,8 +72,11 @@ func CompletedRunPreflight(ctx context.Context, dsn string) (*CompletedResult, e
 	return &CompletedResult{Progress: result, Lock: lock, Pool: pool, Identity: identity}, nil
 }
 
-func completedPreflightLocked(ctx context.Context, pool *pgxpool.Pool, dsn string) (*state.Progress, error) {
-	if err := state.EnsureOperationalSchema(ctx, pool); err != nil {
+func completedPreflightLocked(ctx context.Context, pool *pgxpool.Pool, lock *state.RunLock, dsn string) (*state.Progress, error) {
+	// Mutating on operational state (verification and retry runs): v1 → v2,
+	// adoption and pending schema migrations of magnetico_migration under the
+	// run lock, on its connection. An absent schema stays absent.
+	if err := state.MigrateOperationalSchema(ctx, pool, lock, false, log.Default()); err != nil {
 		return nil, err
 	}
 	existing, err := state.Load(ctx, pool)

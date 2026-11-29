@@ -342,16 +342,18 @@ func TestWebStartsWithoutTheStatsSchemaAndSaysSo(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(b.body, `"schema":"uninitialised"`) {
 		t.Fatalf("overview JSON: %d %s", resp.StatusCode, b.body)
 	}
-	// An incompatible schema is reported, not repaired and not shown as data.
+	// A schema this version cannot read (a migration history written by a newer
+	// release) is reported, not repaired and not shown as data.
 	if out, code := runWebSchemaInit(t, bin, dsn, "stats-schema-init"); code != 0 {
 		t.Fatalf("stats-schema-init: %d %s", code, out)
 	}
-	sqlExec(t, dsn, `ALTER TABLE magnetico_stats.snapshot ADD COLUMN junk text`)
+	sqlExec(t, dsn, `INSERT INTO magnetico_stats.schema_migrations (id, checksum, duration_ms, app_version)
+VALUES ('2099_12_31_000000__from_a_newer_release', decode(repeat('00', 32), 'hex'), 0, 'future')`)
 	// The dashboard answer is cached for 10 s: wait for the state change to show.
 	deadline := time.Now().Add(25 * time.Second)
 	for {
 		b.get("/admin")
-		if strings.Contains(b.body, "not compatible") && strings.Contains(b.body, "stats-schema-init") {
+		if strings.Contains(b.body, "cannot be read by this version") && strings.Contains(b.body, "newer release") {
 			break
 		}
 		if time.Now().After(deadline) {

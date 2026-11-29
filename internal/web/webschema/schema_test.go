@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
+	webmig "github.com/skobkin/magnetico-web/internal/web/webschema/migrations"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -57,7 +59,7 @@ func TestInitFreshCreatesVerifiedSchemaAndSeed(t *testing.T) {
 	if !rep.Created || rep.Seed != SeedApplied || rep.SeededCount != 12 {
 		t.Fatalf("report = %+v", rep)
 	}
-	if err := Verify(tctx(t), openPool(t, dsn), Operator); err != nil {
+	if err := Check(tctx(t), openPool(t, dsn), Operator); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
 	got := trackerURLs(t, dsn)
@@ -148,7 +150,7 @@ func TestInitRequiresVerifiedTorrentSchema(t *testing.T) {
 		dsn, _ := torrentDB(t)
 		execSQL(t, dsn, `UPDATE magneticod.schema_version SET version = version + 100`)
 		_, err := Init(tctx(t), dsn)
-		if !errors.Is(err, persistence.ErrUnsupportedSchema) {
+		if !errors.Is(err, schemamig.ErrGeneration) {
 			t.Fatalf("err = %v", err)
 		}
 		if snapshot(t, dsn) != "" {
@@ -164,7 +166,7 @@ func TestCoexistsWithTorrentAndIngestSchemas(t *testing.T) {
 	if err := persistence.InitSchema(tctx(t), dsn); err != nil {
 		t.Fatalf("persistence.InitSchema after web init: %v", err)
 	}
-	if err := persistence.VerifySchema(tctx(t), openPool(t, dsn)); err != nil {
+	if err := persistence.CheckSchema(tctx(t), openPool(t, dsn)); err != nil {
 		t.Fatalf("VerifySchema: %v", err)
 	}
 	if err := pgqueue.InitSchema(tctx(t), dsn); err != nil {
@@ -227,8 +229,9 @@ func TestSeedNeverResurrectsOrOverrides(t *testing.T) {
 	})
 }
 
-// A damaged or foreign magnetico_web schema must be refused by BOTH the
-// initialization and the startup verification, with nothing changed.
+// A damaged or foreign magnetico_web schema without migration history (an
+// adoption candidate) must be refused by BOTH the initialization and the
+// startup check, with nothing changed.
 func TestIncompatibleSchemaIsRefusedWithoutChanges(t *testing.T) {
 	cases := []struct {
 		name string
@@ -282,7 +285,7 @@ func TestIncompatibleSchemaIsRefusedWithoutChanges(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			dsn := webDB(t)
+			dsn := rc2WebDB(t)
 			execSQL(t, dsn, c.sql...)
 			before := snapshot(t, dsn)
 
@@ -293,7 +296,7 @@ func TestIncompatibleSchemaIsRefusedWithoutChanges(t *testing.T) {
 			if !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Init error does not name %q: %v", c.want, err)
 			}
-			if err := Verify(tctx(t), openPool(t, dsn), Runtime); !isUnsupported(err) {
+			if err := Check(tctx(t), openPool(t, dsn), Runtime); !isUnsupported(err) {
 				t.Fatalf("Verify err = %v, want ErrWebSchemaUnsupported", err)
 			}
 			if after := snapshot(t, dsn); after != before {
@@ -310,7 +313,7 @@ func TestSchemaWithoutVersionTable(t *testing.T) {
 	if _, err := Init(tctx(t), dsn); !isUnsupported(err) {
 		t.Fatalf("Init: %v", err)
 	}
-	if err := Verify(tctx(t), openPool(t, dsn), Runtime); !errors.Is(err, ErrWebSchemaMissing) {
+	if err := Check(tctx(t), openPool(t, dsn), Runtime); !errors.Is(err, ErrWebSchemaMissing) {
 		t.Fatalf("Verify: %v", err)
 	}
 	if snapshot(t, dsn) != before {
@@ -320,7 +323,7 @@ func TestSchemaWithoutVersionTable(t *testing.T) {
 
 func TestVerifyReportsMissingSchema(t *testing.T) {
 	dsn, _ := torrentDB(t)
-	if err := Verify(tctx(t), openPool(t, dsn), Runtime); !errors.Is(err, ErrWebSchemaMissing) {
+	if err := Check(tctx(t), openPool(t, dsn), Runtime); !errors.Is(err, ErrWebSchemaMissing) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -328,7 +331,7 @@ func TestVerifyReportsMissingSchema(t *testing.T) {
 func TestVerifyIgnoresAdditionalGrantsAndAnOwnerChange(t *testing.T) {
 	dsn := webDB(t)
 	execSQL(t, dsn, `GRANT SELECT ON magnetico_web.users TO PUBLIC`)
-	if err := Verify(tctx(t), openPool(t, dsn), Operator); err != nil {
+	if err := Check(tctx(t), openPool(t, dsn), Operator); err != nil {
 		t.Fatalf("extra grants must not matter: %v", err)
 	}
 }
@@ -499,10 +502,10 @@ func TestDiagnosticsDoNotLeakCatalogContents(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			dsn := webDB(t)
+			dsn := rc2WebDB(t)
 			execSQL(t, dsn, c.sql...)
 			_, initErr := Init(tctx(t), dsn)
-			verifyErr := Verify(tctx(t), openPool(t, dsn), Runtime)
+			verifyErr := Check(tctx(t), openPool(t, dsn), Runtime)
 			for what, err := range map[string]error{"Init": initErr, "Verify": verifyErr} {
 				if !isUnsupported(err) {
 					t.Fatalf("%s err = %v, want ErrWebSchemaUnsupported", what, err)
@@ -519,5 +522,76 @@ func TestDiagnosticsDoNotLeakCatalogContents(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An 0.8.0-rc2 web schema with accounts is adopted by Init: the baseline is
+// recorded as adopted and every row is kept. Before that the startup check
+// reports adoption pending.
+func TestRC2WebSchemaIsAdoptedAndKeepsItsRows(t *testing.T) {
+	dsn := rc2WebDB(t)
+	execSQL(t, dsn, `INSERT INTO magnetico_web.users (username, role) VALUES ('alice', 'admin'), ('bob', 'user')`)
+	if err := Check(tctx(t), openPool(t, dsn), Runtime); !errors.Is(err, schemamig.ErrAdoptionPending) {
+		t.Fatalf("Check on RC2: %v", err)
+	}
+	before := snapshot(t, dsn)
+	rep, err := Init(tctx(t), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Created || rep.Seed != SeedAlreadyDone {
+		t.Fatalf("report %+v", rep)
+	}
+	after := snapshot(t, dsn)
+	// Only the history table and its row are new.
+	var extra []string
+	for _, l := range strings.Split(after, "\n") {
+		if !strings.Contains(before, l) {
+			extra = append(extra, l)
+		}
+	}
+	for _, l := range extra {
+		if !strings.Contains(l, "schema_migrations") {
+			t.Errorf("adoption changed %q", l)
+		}
+	}
+	if err := Check(tctx(t), openPool(t, dsn), Operator); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(tctx(t), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(tctx(t))
+	var adopted bool
+	if err := conn.QueryRow(tctx(t), `SELECT adopted FROM magnetico_web.schema_migrations WHERE id = $1`, webmig.Baseline).Scan(&adopted); err != nil || !adopted {
+		t.Fatalf("adopted %v %v", adopted, err)
+	}
+}
+
+// The schema the migrations create is the one the code expects: the exact
+// version-1 inspection (the drift oracle) accepts it, and the baseline's
+// tracker seed equals the embedded approved list.
+func TestMigrationsProduceTheExpectedStructure(t *testing.T) {
+	dsn := webDB(t)
+	conn, err := pgx.Connect(tctx(t), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(tctx(t))
+	tx, err := conn.Begin(tctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(tctx(t)) }()
+	if _, err := tx.Exec(tctx(t), "SET LOCAL search_path = pg_catalog"); err != nil {
+		t.Fatal(err)
+	}
+	st, details, err := inspect(tctx(t), tx)
+	if err != nil || st != stateOK {
+		t.Fatalf("drift: %v %v %v", st, details, err)
+	}
+	if got := trackerURLs(t, dsn); strings.Join(got, "\n") != strings.Join(specTrackers, "\n") {
+		t.Fatalf("seed = %v", got)
 	}
 }

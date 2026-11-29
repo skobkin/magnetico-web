@@ -112,20 +112,11 @@ type CleanupResult struct {
 // maxReasonBytes bounds the audit reason.
 const maxReasonBytes = 512
 
-// expectedDropList mirrors state.DropOperationalSchema's fixed statement
-// list for the preview (the executed DDL itself lives in the state package;
-// its no-CASCADE/no-IF-EXISTS invariants are pinned by state's own tests).
-func expectedDropList() []string {
-	return []string{
-		"DROP TABLE magnetico_migration.verification_issues",
-		"DROP TABLE magnetico_migration.verification_runs",
-		"DROP TABLE magnetico_migration.retry_attempts",
-		"DROP TABLE magnetico_migration.retry_runs",
-		"DROP TABLE magnetico_migration.errors",
-		"DROP TABLE magnetico_migration.progress",
-		"DROP TABLE magnetico_migration.operational_schema",
-		"DROP SCHEMA magnetico_migration RESTRICT",
-	}
+// expectedDropList is state.DropOperationalSchema's statement list for the
+// inspected schema (with the migration history table when there is one),
+// shown by the preview and recorded in the result.
+func expectedDropList(history bool) []string {
+	return state.DropStatements(history)
 }
 
 // validateCleanupFlags is gate G10: flag coherence, before any connection.
@@ -307,7 +298,7 @@ func Cleanup(ctx context.Context, in CleanupInput) (res *CleanupResult, err erro
 		return nil, err
 	}
 
-	res = &CleanupResult{Class: inspection.Class, ExpectedDrops: expectedDropList()}
+	res = &CleanupResult{Class: inspection.Class, ExpectedDrops: expectedDropList(inspection.History)}
 	refuse := func(format string, args ...any) (*CleanupResult, error) {
 		closePool()
 		return nil, fmt.Errorf("%w: %s", ErrCleanupRefused, fmt.Sprintf(format, args...))
@@ -320,7 +311,7 @@ func Cleanup(ctx context.Context, in CleanupInput) (res *CleanupResult, err erro
 		closePool()
 		return &CleanupResult{
 			NoOp:          true,
-			ExpectedDrops: expectedDropList(),
+			ExpectedDrops: expectedDropList(inspection.History),
 			Preview: []string{
 				"cleanup: no magnetico_migration schema exists — nothing to clean up",
 				"note: a past cleanup cannot be established from absence alone; " +
@@ -426,7 +417,15 @@ func evaluateCleanupGates(ctx context.Context, q state.Queryer, targetDSN string
 		return nil, nil, nil, err
 	}
 	if insp.Class == state.SchemaV2 {
-		pass("G2 operational schema", "exactly v2")
+		detail := "exactly v2"
+		if insp.History {
+			detail = "migration history known to this release (baseline v2"
+			if len(insp.Pending) > 0 {
+				detail += "; pending " + strings.Join(insp.Pending, ", ")
+			}
+			detail += ")"
+		}
+		pass("G2 operational schema", detail)
 	} else {
 		block("G2 operational schema",
 			fmt.Sprintf("operational schema is %s, want exactly v2", insp.Class))

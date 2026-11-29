@@ -40,6 +40,10 @@ func runIngest(opFlags *opflags.IngestOptions) {
 		AllowNonDurable:  opFlags.AllowNonDurable,
 		TrustedProxies:   opFlags.TrustedProxyPrefixes,
 		StatsDisabled:    opFlags.StatsDisabled,
+
+		SchemaAutoMigrate: opFlags.SchemaAutoMigrateOn,
+		SchemaLockTimeout: opFlags.SchemaMigrateLockTimeout,
+		SchemaWait:        opFlags.SchemaMigrateWait,
 	})
 	if errors.Is(err, ingestserver.ErrShutdownIncomplete) {
 		// Same convention as `crawl`: a stuck goroutine was abandoned within
@@ -77,7 +81,7 @@ func ingestErrorDetail(err error) string {
 // it creates the magnetico_ingest queue schema next to a verified 0.8.0
 // schema (non-destructive, idempotent, advisory-locked).
 func runMigrateIngestSchemaInit(opFlags *opflags.SchemaInitOptions) {
-	if err := pgqueue.InitSchema(context.Background(), opFlags.DatabaseURL); err != nil {
+	if err := pgqueue.InitSchemaWith(context.Background(), opFlags.DatabaseURL, cliMigrateOptions()); err != nil {
 		switch {
 		case errors.Is(err, pgqueue.ErrSchemaMissing), errors.Is(err, pgqueue.ErrSchemaInvalid):
 			log.Fatalln(appendSchemaStateDetails(fmt.Sprintf(

@@ -29,7 +29,8 @@ type OpFlags struct {
 
 // MigrateOptions carries the subcommands of `migrate`.
 type MigrateOptions struct {
-	SchemaInit       SchemaInitOptions `command:"schema-init" description:"Create the 0.8.0 PostgreSQL schema on a fresh database. Strictly non-destructive: existing and legacy databases are refused, never modified."`
+	SchemaInit       SchemaInitOptions `command:"schema-init" description:"Create the 0.8.0 PostgreSQL schema (magneticod) on a fresh database: the 0.8.0-rc2 baseline and every later schema migration. Strictly non-destructive: legacy databases are refused, never modified; an existing 0.8.0 schema is brought up to date (adoption of an exact 0.8.0-rc2 schema, pending schema migrations)."`
+	Schema           SchemaCommands    `command:"schema" description:"Versioned schema migrations of the 0.8.0 schemas (magneticod, magnetico_ingest, magnetico_stats, magnetico_web, magnetico_migration): status (read-only), up, down (explicit rollback of one named migration). See UPGRADE.md."`
 	StatsSchemaInit  SchemaInitOptions `command:"stats-schema-init" description:"Create the optional magnetico_stats schema (ingestion statistics: hourly, daily and monthly aggregates, instance snapshots, queue and storage state; requires a verified 0.8.0 schema). Non-destructive and idempotent; an existing schema that is not exactly the supported version and structure is refused and left untouched. ingest and web start without it."`
 	WebSchemaInit    SchemaInitOptions `command:"web-schema-init" description:"Create the magnetico_web schema (accounts, sessions, invitations, API and RSS tokens, one-time links, trackers, settings) and seed the approved tracker list once (requires a verified 0.8.0 schema; run before starting the web service). Non-destructive and idempotent; an existing schema that is not exactly the supported version is refused and left untouched."`
 	IngestSchemaInit SchemaInitOptions `command:"ingest-schema-init" description:"Create the magnetico_ingest queue schema (requires a verified 0.8.0 schema; run after the import and before starting ingest). Non-destructive and idempotent."`
@@ -107,6 +108,61 @@ type RetryErrorsOptions struct {
 	// Config file and MAGNETICO_MIGRATION_SOURCE_DSN only — no flag, no
 	// default, and it never falls back to the target DSN.
 	SourceDatabaseURL string `yaml:"migrateSourceDatabaseURL"`
+}
+
+// SchemaCommands is the `migrate schema` command group: schema migration and
+// schema rollback (docs/wip/10-automatic-schema-migrations-plan.md §13). The
+// target DSN follows the migrate precedence (flag, MAGNETICO_MIGRATE_DATABASE,
+// migrateDatabaseURL in the configuration file).
+type SchemaCommands struct {
+	Status SchemaStatusOptions `command:"status" description:"List per schema the applied (with adopted), pending, unknown and mismatched migrations. Read-only (works with USAGE and SELECT only); exits 0 only when every present schema is up to date."`
+	Up     SchemaUpOptions     `command:"up" description:"Apply every pending schema migration (and the one-time adoption of an exact 0.8.0-rc2 schema) of the selected schemas, in the fixed order magneticod, magnetico_ingest, magnetico_stats, magnetico_web, magnetico_migration. Run it with the role that owns the schemas. Absent schemas are skipped (schema initialisation is explicit)."`
+	Down   SchemaDownOptions   `command:"down" description:"Schema rollback: reverse exactly the named migration, which must be the latest applied one of its schema (its schema comes from the identifier); repeating a successful rollback is a no-op. --drop-history --schema S removes the migration history of a schema reduced to its 0.8.0-rc2 baseline, for a return to 0.8.0-rc2. Stop the services and automated container updates first, and use the newer binary."`
+}
+
+// SchemaStatusOptions carries the options of `migrate schema status`.
+type SchemaStatusOptions struct {
+	DatabaseURL string `long:"database" description:"URL of the PostgreSQL database." default:"postgres://magnetico:magnetico@localhost:5432/magnetico?sslmode=disable" yaml:"migrateDatabaseURL"`
+	Schema      string `long:"schema" description:"Only this schema (default: all)." default:""`
+	JSON        bool   `long:"json" description:"Print JSON instead of text."`
+}
+
+// SchemaUpOptions carries the options of `migrate schema up`.
+type SchemaUpOptions struct {
+	DatabaseURL string        `long:"database" description:"URL of the PostgreSQL database." default:"postgres://magnetico:magnetico@localhost:5432/magnetico?sslmode=disable" yaml:"migrateDatabaseURL"`
+	Schema      string        `long:"schema" description:"Only this schema (default: every present schema)." default:""`
+	DryRun      bool          `long:"dry-run" description:"Print the plan (adoption, identifiers, descriptions) and write nothing."`
+	Wait        time.Duration `long:"wait" description:"Longest wait for the schema migration lock (0: until interrupted)." default:"0s"`
+}
+
+// SchemaDownOptions carries the options of `migrate schema down`.
+type SchemaDownOptions struct {
+	DatabaseURL        string        `long:"database" description:"URL of the PostgreSQL database." default:"postgres://magnetico:magnetico@localhost:5432/magnetico?sslmode=disable" yaml:"migrateDatabaseURL"`
+	DropHistory        bool          `long:"drop-history" description:"Remove the migration history of the schema named by --schema (only its 0.8.0-rc2 baseline may remain) so that 0.8.0-rc2 accepts it again."`
+	Schema             string        `long:"schema" description:"With --drop-history only: the one schema whose history is removed." default:""`
+	DryRun             bool          `long:"dry-run" description:"Report what would happen and write nothing (no lock is taken)."`
+	AllowOtherSessions bool          `long:"allow-other-sessions" description:"Do not refuse while other client sessions are connected (a best-effort safeguard; stop the services anyway)."`
+	Wait               time.Duration `long:"wait" description:"Longest wait for the schema migration lock (0: until interrupted)." default:"0s"`
+
+	Args struct {
+		ID string `positional-arg-name:"migration-id"`
+	} `positional-args:"true"`
+}
+
+// check validates the shape of a rollback command (identifier xor history
+// removal; the schema names are checked against the registry by the command).
+func (o *SchemaDownOptions) check() error {
+	switch {
+	case o.DropHistory && o.Args.ID != "":
+		return errors.New("migrate schema down: give either a migration id or --drop-history --schema S, not both")
+	case o.DropHistory && o.Schema == "":
+		return errors.New("migrate schema down --drop-history: --schema is required (one schema; \"all\" is not accepted)")
+	case !o.DropHistory && o.Args.ID == "":
+		return errors.New("migrate schema down: name the migration to reverse (migrate schema down <migration-id>)")
+	case !o.DropHistory && o.Schema != "":
+		return errors.New("migrate schema down <migration-id>: --schema is not accepted with an identifier (the schema comes from the identifier)")
+	}
+	return nil
 }
 
 // SchemaInitOptions carries the options of `migrate schema-init`. The DSN is

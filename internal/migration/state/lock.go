@@ -25,8 +25,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ErrLockBusy reports another migration holds the run lock on the target.
-var ErrLockBusy = errors.New("another migration run holds the lock on this target")
+// ErrLockBusy reports another migration (or a schema migration of magneticod
+// or magnetico_migration) holds the run lock on the target.
+var ErrLockBusy = errors.New("another migration run or a schema migration holds the lock on this target")
 
 // pingInterval is the idle-time liveness probe cadence.
 const pingInterval = 5 * time.Second

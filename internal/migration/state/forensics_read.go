@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 )
 
 // Queryer is the read interface satisfied by *pgxpool.Pool, *pgx.Conn and
@@ -43,10 +44,15 @@ const (
 
 // SchemaInspection is the classification result. Details carries the sorted
 // mismatch catalog renderings for SchemaUnrecognized (same renderer as
-// EnsureOperationalSchema's refusal).
+// EnsureOperationalSchema's refusal). History reports a schema with migration
+// history: its class is then SchemaV2 when every applied migration is known
+// to this binary (Pending lists the ones it would still apply), and
+// SchemaUnrecognized for a history from a newer release.
 type SchemaInspection struct {
 	Class   SchemaClass
 	Details []string
+	History bool
+	Pending []string
 }
 
 // String names the class for logs and previews.
@@ -79,6 +85,21 @@ func InspectOperationalSchema(ctx context.Context, q Queryer) (SchemaInspection,
 	}
 	if !schemaExists {
 		return SchemaInspection{Class: SchemaAbsent}, nil
+	}
+	if hasHistory, err := hasMigrationHistory(ctx, q); err != nil {
+		return SchemaInspection{}, err
+	} else if hasHistory {
+		// The versioned migrations own the structure: the read-only status
+		// decides, never an exhaustive comparison (plan §9). Every migration
+		// keeps the run state of the baseline (v2) readable.
+		rep, err := OperationalSchemaStatus(ctx, q)
+		if err != nil {
+			return SchemaInspection{}, err
+		}
+		if err := rep.Err(); err != nil && rep.State != schemamig.StatePending {
+			return SchemaInspection{Class: SchemaUnrecognized, History: true, Details: []string{err.Error()}}, nil
+		}
+		return SchemaInspection{Class: SchemaV2, History: true, Pending: rep.PendingIDs()}, nil
 	}
 
 	inventory, details := readInventory(ctx, q)
@@ -483,12 +504,29 @@ var dropOperationalSchemaDDL = []string{
 	`DROP SCHEMA magnetico_migration RESTRICT`,
 }
 
+// DropStatements is the teardown statement list: dropOperationalSchemaDDL,
+// with the migration history table dropped just before the schema when the
+// schema has one. A later magnetico_migration migration that adds a table
+// adds its drop here.
+func DropStatements(history bool) []string {
+	if !history {
+		return append([]string(nil), dropOperationalSchemaDDL...)
+	}
+	n := len(dropOperationalSchemaDDL)
+	out := append([]string(nil), dropOperationalSchemaDDL[:n-1]...)
+	return append(out, `DROP TABLE magnetico_migration.schema_migrations`, dropOperationalSchemaDDL[n-1])
+}
+
 // DropOperationalSchema executes the teardown inside the caller's
 // transaction. Any error — a privilege failure, an unexpected dependency, a
 // missing object — aborts the whole transaction, leaving no half-cleaned
 // schema.
 func DropOperationalSchema(ctx context.Context, tx pgx.Tx) error {
-	for _, stmt := range dropOperationalSchemaDDL {
+	history, err := hasMigrationHistory(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, stmt := range DropStatements(history) {
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("cleanup drop step failed (%q): %w", stmt, err)
 		}

@@ -31,7 +31,9 @@ func TestMigrateStatsSchemaInitBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `ALTER TABLE magnetico_stats.snapshot ADD COLUMN note text`); err != nil {
+	// An 0.8.0-rc2 schema (no migration history) that is not the exact RC2
+	// structure cannot be adopted.
+	if _, err := conn.Exec(ctx, `DROP TABLE magnetico_stats.schema_migrations; ALTER TABLE magnetico_stats.snapshot ADD COLUMN note text`); err != nil {
 		t.Fatal(err)
 	}
 	out, code = runWebSchemaInit(t, bin, dsn, "stats-schema-init")

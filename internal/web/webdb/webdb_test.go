@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 	"github.com/skobkin/magnetico-web/persistence"
 )
@@ -117,8 +118,8 @@ func TestVerifyFailsClosed(t *testing.T) {
 		exec(t, dsn, `UPDATE magnetico_web.web_version SET version = 2`)
 		b, _ := Open(ctx(t), dsn, 4)
 		defer b.Close()
-		if err := b.Verify(ctx(t)); !errors.Is(err, ErrWebSchemaUnsupported) {
-			t.Fatalf("err = %v, want ErrWebSchemaUnsupported", err)
+		if err := b.Verify(ctx(t)); !errors.Is(err, schemamig.ErrGeneration) {
+			t.Fatalf("err = %v, want ErrGeneration", err)
 		}
 	})
 
@@ -130,6 +131,9 @@ func TestVerifyFailsClosed(t *testing.T) {
 		if _, err := webschema.Init(ctx(t), dsn); err != nil {
 			t.Fatal(err)
 		}
+		// An 0.8.0-rc2 schema (no history yet) is checked structurally: a
+		// damaged one cannot be adopted.
+		exec(t, dsn, `DROP TABLE magnetico_web.schema_migrations`)
 		exec(t, dsn, `ALTER TABLE magnetico_web.users DROP CONSTRAINT users_role_check`)
 		b, _ := Open(ctx(t), dsn, 4)
 		defer b.Close()

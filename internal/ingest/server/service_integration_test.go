@@ -21,6 +21,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
@@ -190,19 +191,21 @@ func TestServiceRefusesAMissingOrIncompatibleIngestSchema(t *testing.T) {
 	if !errors.Is(err, pgqueue.ErrSchemaMissing) {
 		t.Fatalf("Run without ingest schema: %v, want ErrSchemaMissing", err)
 	}
-	// An older development schema without the crawler registry is refused, not repaired.
+	// An older development schema without the crawler registry (and without
+	// migration history) is refused, not repaired: verify-only it is not
+	// adoptable; with automatic migration its adoption is refused.
 	dsn = prepareDB(t, true)
 	pool, perr := pgxpool.New(context.Background(), dsn)
 	if perr != nil {
 		t.Fatal(perr)
 	}
-	if _, perr = pool.Exec(context.Background(), `DROP TABLE magnetico_ingest.crawlers`); perr != nil {
+	if _, perr = pool.Exec(context.Background(), `DROP TABLE magnetico_ingest.schema_migrations; DROP TABLE magnetico_ingest.crawlers`); perr != nil {
 		t.Fatal(perr)
 	}
 	pool.Close()
-	err = Run(context.Background(), Options{Listen: "127.0.0.1:0", DatabaseURL: dsn})
-	if !errors.Is(err, pgqueue.ErrSchemaInvalid) {
-		t.Fatalf("Run over a schema without crawlers: %v, want ErrSchemaInvalid", err)
+	err = Run(context.Background(), Options{Listen: "127.0.0.1:0", DatabaseURL: dsn, SchemaAutoMigrate: true})
+	if !errors.Is(err, schemamig.ErrRC2Mismatch) || !strings.Contains(err.Error(), "crawlers") {
+		t.Fatalf("Run over a schema without crawlers: %v, want ErrRC2Mismatch naming crawlers", err)
 	}
 	if countRows(t, dsn, `SELECT count(*) FROM pg_class WHERE relname = 'crawlers'`) != 0 {
 		t.Fatal("the refused start recreated the crawlers table")

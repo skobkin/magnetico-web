@@ -2,7 +2,9 @@ package migrations
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -75,4 +77,31 @@ func TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges(t *testing.T) {
 			t.Error("a changed schema was accepted")
 		}
 	})
+}
+
+// A legacy magnetico layout anywhere in the database is refused before any
+// classification, by every run and by the read-only status.
+func TestLegacyLayoutIsNeverTouched(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `CREATE TABLE public.files (id integer)`); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := schemamig.Status(ctx, conn, Set())
+	if err != nil || rep.State != schemamig.StateRefused || !errors.Is(rep.Err(), schemamig.ErrGuard) {
+		t.Fatalf("status %+v %v", rep, err)
+	}
+	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{Set()}, schemamig.Options{Create: true}); !errors.Is(err, schemamig.ErrGuard) ||
+		!strings.Contains(err.Error(), "public.files") {
+		t.Fatalf("migrate: %v", err)
+	}
+	var schemas int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_namespace WHERE nspname = 'magneticod'`).Scan(&schemas); err != nil || schemas != 0 {
+		t.Fatalf("magneticod was created (%d, %v)", schemas, err)
+	}
 }

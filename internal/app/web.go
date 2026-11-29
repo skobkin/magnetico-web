@@ -5,15 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/skobkin/magnetico-web/internal/buildinfo"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/internal/web/assemble"
 	webauth "github.com/skobkin/magnetico-web/internal/web/auth"
 	webserver "github.com/skobkin/magnetico-web/internal/web/server"
 	webdb "github.com/skobkin/magnetico-web/internal/web/webdb"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
+	webmig "github.com/skobkin/magnetico-web/internal/web/webschema/migrations"
 	"github.com/skobkin/magnetico-web/opflags"
 )
 
@@ -35,6 +39,18 @@ func runWeb(o *opflags.WebOptions) {
 		log.Fatalf("The web service could not start: database %s. %s",
 			redactDatabaseURL(o.DatabaseURL), controlledErrorDetail(err))
 	}
+	// Schema migration of the owned schema, before anything depends on it
+	// (plan §10). An absent schema is left to the startup check, which names
+	// `migrate web-schema-init`; magneticod belongs to ingest and is only
+	// checked (exit non-zero while it is behind, D5).
+	if _, err := schemamig.Migrate(ctx, o.DatabaseURL, []*schemamig.Set{webmig.Set()}, schemamig.Options{
+		AppVersion: buildinfo.Info().Version, VerifyOnly: !o.SchemaAutoMigrateOn, Log: slogLines{logger},
+		LockTimeout: o.SchemaMigrateLockTimeout, Wait: o.SchemaMigrateWait,
+	}); err != nil && !errors.Is(err, schemamig.ErrSchemaAbsent) {
+		backend.Close()
+		log.Fatalf("The web service could not start: database %s. %s",
+			redactDatabaseURL(o.DatabaseURL), controlledErrorDetail(err))
+	}
 	srv, err := assemble.Web(o, backend, logger, diagHook)
 	if err != nil {
 		backend.Close()
@@ -52,6 +68,12 @@ func runWeb(o *opflags.WebOptions) {
 			"The web service stopped: database %s. %s", redactDatabaseURL(o.DatabaseURL), webErrorDetail(err)), err))
 	}
 }
+
+// slogLines writes the schema migration progress lines through the web
+// service's structured logger, with the same text as ingest and the CLI.
+type slogLines struct{ l *slog.Logger }
+
+func (s slogLines) Printf(format string, args ...any) { s.l.Info(fmt.Sprintf(format, args...)) }
 
 // webErrorDetail is controlledErrorDetail plus the web-schema sentinels
 // (fixed messages only; the catalog-object details are appended separately by
@@ -76,7 +98,7 @@ func webErrorDetail(err error) string {
 // existing schema that is not exactly the supported version is refused and
 // left untouched.
 func runMigrateWebSchemaInit(opFlags *opflags.SchemaInitOptions) {
-	report, err := webschema.Init(context.Background(), opFlags.DatabaseURL)
+	report, err := webschema.InitWith(context.Background(), opFlags.DatabaseURL, cliMigrateOptions())
 	if err != nil {
 		log.Fatalln(appendSchemaStateDetails(fmt.Sprintf(
 			"Could not initialize the web schema on %s. %s",

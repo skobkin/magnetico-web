@@ -377,3 +377,18 @@ type queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
+
+// guardLegacy refuses a legacy magnetico layout anywhere in the database (the
+// RC2 legacy detection above): such a database is never touched, whatever its
+// magneticod schema looks like.
+func guardLegacy(ctx context.Context, q schemamig.Querier) error {
+	inv, err := readInventory(ctx, q)
+	if err != nil {
+		return err
+	}
+	if state, details := inv.classify(); state == stateLegacy {
+		return errors.New("a legacy magnetico schema was detected (" + strings.Join(details, "; ") +
+			"); no automatic migration exists, use the offline migrator")
+	}
+	return nil
+}
