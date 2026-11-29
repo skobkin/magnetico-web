@@ -62,6 +62,21 @@ func hostilePayload(kind string, depth int) []byte {
 		b.WriteString("de")
 		b.WriteString(strings.Repeat("e", depth))
 		b.WriteString("4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
+	case "file-tree-wide":
+		// a "file tree" directory filled with file entries to about
+		// MAX_METADATA_SIZE under depth single-entry directories; each file
+		// entry nests two more levels, so depth 252 is the deepest chain
+		// that bencode.CheckDepth lets through
+		b.WriteString("d9:file tree")
+		b.WriteString(strings.Repeat("d1:a", depth))
+		b.WriteString("d")
+		for i := 0; b.Len() < MAX_METADATA_SIZE-1024; i++ {
+			k := strconv.Itoa(i)
+			b.WriteString(strconv.Itoa(len(k)) + ":" + k + "d0:d6:lengthi1eee")
+		}
+		b.WriteString("e")
+		b.WriteString(strings.Repeat("e", depth))
+		b.WriteString("4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
 	}
 	return b.Bytes()
 }
@@ -122,6 +137,10 @@ func TestHostileNesting(t *testing.T) {
 	// file-tree 10,000 and 100,000 → still running after the 20 s cap (CPU
 	// exhaustion: every subtree is re-decoded); file-tree 1,000 → 0.47 s for
 	// a 5 KB input.
+	// file-tree-wide on 9fd78700 (with CheckDepth, before #46): about 10 MiB
+	// at depth 0 and at depth 252 → both still running after the 20 s cap
+	// (the decoder copied its whole capture buffer per string length, and
+	// every level of the tree was re-parsed).
 	cases := []struct {
 		kind  string
 		depth int
@@ -136,6 +155,8 @@ func TestHostileNesting(t *testing.T) {
 		{"file-tree", 1_000, true},
 		{"file-tree", 10_000, true},
 		{"file-tree", 100_000, true},
+		{"file-tree-wide", 0, false},
+		{"file-tree-wide", 252, false},
 	}
 	for _, c := range cases {
 		o := runHostile(t, c.kind, c.depth)

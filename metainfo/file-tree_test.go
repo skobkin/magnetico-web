@@ -1,7 +1,12 @@
 package metainfo
 
 import (
+	"bytes"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/skobkin/magnetico-web/bencode"
 )
 
 func TestMarshalBencode(t *testing.T) {
@@ -184,4 +189,85 @@ func equalPaths(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// fileTreeInput returns a file tree whose innermost directory holds file
+// entries up to about size bytes, under chain single-entry directories.
+func fileTreeInput(chain, size int) []byte {
+	var b bytes.Buffer
+	b.Grow(size + 8*chain + 64)
+	b.WriteString(strings.Repeat("d1:a", chain))
+	b.WriteByte('d')
+	for i := 0; b.Len() < size; i++ {
+		k := strconv.Itoa(i)
+		b.WriteString(strconv.Itoa(len(k)) + ":" + k + "d0:d6:lengthi1eee")
+	}
+	b.WriteByte('e')
+	b.WriteString(strings.Repeat("e", chain))
+	return b.Bytes()
+}
+
+func BenchmarkFileTreeUnmarshal(b *testing.B) {
+	for _, c := range []struct {
+		name        string
+		chain, size int
+	}{
+		{"chain250", 250, 0},
+		{"wide1MiB", 0, 1 << 20},
+		{"wide10MiB", 0, 10 << 20},
+		{"chain250-wide1MiB", 250, 1 << 20},
+	} {
+		in := fileTreeInput(c.chain, c.size)
+		b.Run(c.name, func(b *testing.B) {
+			b.SetBytes(int64(len(in)))
+			b.ReportAllocs()
+			for b.Loop() {
+				var ft FileTree
+				if err := bencode.Unmarshal(in, &ft); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// Adapted from tgragnato/magnetico commits 3b69869a and 4bc0471c.
+func TestFileTreeUnmarshalRoundTripAndDeep(t *testing.T) {
+	t.Parallel()
+
+	orig := FileTree{Dir: map[string]FileTree{
+		"a": {Dir: map[string]FileTree{
+			"f": {File: FileTreeFile{Length: 7, PiecesRoot: "root"}},
+		}},
+	}}
+	enc, err := orig.MarshalBencode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got FileTree
+	if err := bencode.Unmarshal(enc, &got); err != nil {
+		t.Fatal(err)
+	}
+	if f := got.Dir["a"].Dir["f"].File; f.Length != 7 || f.PiecesRoot != "root" {
+		t.Fatalf("unexpected file %+v", f)
+	}
+	var viaMethod FileTree
+	if err := viaMethod.UnmarshalBencode(enc); err != nil {
+		t.Fatal(err)
+	}
+	if f := viaMethod.Dir["a"].Dir["f"].File; f.Length != 7 || f.PiecesRoot != "root" {
+		t.Fatalf("unexpected file via UnmarshalBencode %+v", f)
+	}
+
+	const depth = 200000
+	deep := strings.Repeat("d1:a", depth) + "de" + strings.Repeat("e", depth)
+	if err := bencode.Unmarshal([]byte(deep), new(FileTree)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"", "i1e", "d1:a", "d1:ai1ee", "d1:adeee", "d5:abe"} {
+		if err := bencode.Unmarshal([]byte(bad), new(FileTree)); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
 }
