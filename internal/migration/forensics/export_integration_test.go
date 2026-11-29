@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/codec"
 	"github.com/skobkin/magnetico-web/internal/migration/state"
+	"github.com/skobkin/magnetico-web/internal/migration/state/statetest"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 )
 
@@ -158,6 +159,7 @@ func seedV2Forensics(t *testing.T, pool *pgxpool.Pool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	statetest.InitOperationalSchema(t, pool)
 	if _, err := state.InitRun(ctx, pool, state.InitInput{
 		RunID:           runID,
 		FingerprintRaw:  json.RawMessage(`{"torrents":100,"min_id":1,"max_id":100,"database":"srcdb"}`),

@@ -216,7 +216,8 @@ func freshRun(ctx context.Context, pool *pgxpool.Pool, lock *state.RunLock, in I
 	}
 	// Schema initialisation of magnetico_migration through the runner (the
 	// baseline and every later migration, recorded in its history), on the
-	// run-lock connection; InitRun's idempotent DDL then finds it in place.
+	// run-lock connection. The runner is the only creator of the schema:
+	// InitRun executes no DDL and refuses a schema that is not up to date.
 	if err := state.MigrateOperationalSchema(ctx, pool, lock, true, log.Default()); err != nil {
 		return nil, err
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/codec"
 	"github.com/skobkin/magnetico-web/internal/migration/state"
+	"github.com/skobkin/magnetico-web/internal/migration/state/statetest"
 	"github.com/skobkin/magnetico-web/internal/migration/target"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 )
@@ -638,6 +639,7 @@ func TestVerifyDecodeRefusesIncompleteImport(t *testing.T) {
 		t.Parallel()
 		tgt := createTargetForRunner(t)
 		pool := poolForRunner(t, tgt)
+		statetest.InitOperationalSchema(t, pool)
 		if _, err := state.InitRun(context.Background(), pool, state.InitInput{
 			RunID: "55555555-5555-4555-8555-555555555555", FingerprintRaw: []byte(`{}`),
 			SourceAdapter: SourceAdapterOriginal, ContractVersion: MigrationContractVersion,

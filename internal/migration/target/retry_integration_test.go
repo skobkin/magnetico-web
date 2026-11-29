@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/migration/state"
+	"github.com/skobkin/magnetico-web/internal/migration/state/statetest"
 )
 
 const retryFixtureRunID = "44444444-4444-4444-8444-444444444444"
@@ -52,6 +53,7 @@ func completedRetryFixture(t *testing.T, dsn string) string {
 	pool := poolFor(t, dsn)
 	ctx := context.Background()
 
+	statetest.InitOperationalSchema(t, pool)
 	if _, err := state.InitRun(ctx, pool, state.InitInput{
 		RunID:          retryFixtureRunID,
 		FingerprintRaw: []byte(`{}`),

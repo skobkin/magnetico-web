@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	statemig "github.com/skobkin/magnetico-web/internal/migration/state/migrations"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 )
 
 // Progress is one row of `magnetico_migration.progress`: the authoritative,
@@ -58,55 +60,6 @@ type InitInput struct {
 	SourceFileRows  int64
 	DeferIndexes    bool
 	Options         Options
-}
-
-// migrationSchemaDDL creates the operational schema. Only ever executed on a
-// target whose Load classified as fresh, under the run lock. The v2 pieces
-// (operationalSchemaV2DDL + the version marker) follow, so fresh runs are
-// born v2 — definitionally identical to an upgraded v1 database.
-var migrationSchemaDDL = []string{
-	`CREATE SCHEMA IF NOT EXISTS magnetico_migration`,
-	`CREATE TABLE IF NOT EXISTS magnetico_migration.progress (
-        run_id UUID PRIMARY KEY,
-        phase TEXT NOT NULL,
-        source_fingerprint JSONB NOT NULL,
-        source_adapter TEXT NOT NULL,
-        contract_version INTEGER NOT NULL,
-        codec_profile TEXT NOT NULL,
-        expected_total BIGINT NOT NULL,
-        source_min_id BIGINT NOT NULL,
-        source_max_id BIGINT NOT NULL,
-        source_file_rows BIGINT NOT NULL,
-        last_processed_id BIGINT NOT NULL,
-        scanned_count BIGINT NOT NULL,
-        success_count BIGINT NOT NULL,
-        error_count BIGINT NOT NULL,
-        run_error_count BIGINT NOT NULL DEFAULT 0,
-        blob_count BIGINT NOT NULL DEFAULT 0,
-        defer_indexes BOOLEAN NOT NULL,
-        indexes_deferred BOOLEAN NOT NULL DEFAULT FALSE,
-        options JSONB NOT NULL,
-        started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        data_revision BIGINT NOT NULL DEFAULT 0
-    )`,
-	`CREATE TABLE IF NOT EXISTS magnetico_migration.errors (
-        id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        run_id UUID NOT NULL REFERENCES magnetico_migration.progress(run_id),
-        scope TEXT NOT NULL CHECK (scope IN ('record','run')),
-        source_id BIGINT,
-        source_info_hash BYTEA,
-        stage TEXT NOT NULL,
-        category TEXT NOT NULL,
-        code TEXT NOT NULL,
-        details JSONB,
-        attempts INTEGER NOT NULL DEFAULT 1,
-        resolved BOOLEAN NOT NULL DEFAULT FALSE,
-        resolved_at TIMESTAMPTZ,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    )`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS errors_run_record_unique
-        ON magnetico_migration.errors (run_id, source_id) WHERE scope = 'record'`,
 }
 
 // expectedRunTables is the exact relation inventory of the operational
@@ -242,9 +195,13 @@ func loadProgress(ctx context.Context, pool *pgxpool.Pool) (*Progress, error) {
 	return p, nil
 }
 
-// InitRun creates the operational schema and the first progress row in one
-// transaction on a fresh target. Caller must hold the run lock; the guarded
-// insert makes double-init impossible regardless.
+// InitRun writes the first progress row on a fresh target. It executes no
+// schema DDL: the schema migration runner is the only creator of
+// magnetico_migration (MigrateOperationalSchema with create), so InitRun
+// refuses a schema that is absent or not up to date with this binary's
+// migrations, and never recreates an object a migration removed. Caller must
+// hold the run lock; the guarded insert makes double-init impossible
+// regardless.
 func InitRun(ctx context.Context, pool *pgxpool.Pool, in InitInput) (*Progress, error) {
 	opts, err := json.Marshal(in.Options)
 	if err != nil {
@@ -252,21 +209,16 @@ func InitRun(ctx context.Context, pool *pgxpool.Pool, in InitInput) (*Progress, 
 	}
 	var runID string
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		for _, stmt := range migrationSchemaDDL {
-			if _, err := tx.Exec(ctx, stmt); err != nil {
-				return err
-			}
-		}
-		for _, stmt := range operationalSchemaV2DDL {
-			if _, err := tx.Exec(ctx, stmt); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, insertOperationalMarker,
-			OperationalSchemaComponent, OperationalSchemaVersion); err != nil {
+		rep, err := schemamig.Status(ctx, tx, statemig.Set())
+		if err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO magnetico_migration.progress (
+		if rep.State != schemamig.StateCurrent {
+			return &StateError{Err: ErrRunStateCorrupt, Details: []string{
+				"the operational schema is " + rep.State.String() +
+					"; it is created and migrated by the schema migration runner before a run is initialised"}}
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO magnetico_migration.progress (
                 run_id, phase, source_fingerprint, source_adapter, contract_version,
                 codec_profile, expected_total, source_min_id, source_max_id, source_file_rows,
                 last_processed_id, scanned_count, success_count, error_count,

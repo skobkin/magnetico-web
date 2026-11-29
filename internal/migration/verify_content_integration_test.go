@@ -22,6 +22,7 @@ import (
 
 	"github.com/skobkin/magnetico-web/codec"
 	"github.com/skobkin/magnetico-web/internal/migration/state"
+	"github.com/skobkin/magnetico-web/internal/migration/state/statetest"
 	"github.com/skobkin/magnetico-web/internal/migration/target"
 )
 
@@ -933,6 +934,7 @@ func TestVerifyContentRefusesIncompleteImport(t *testing.T) {
 		t.Parallel()
 		tgt := createTargetForRunner(t)
 		pool := poolForRunner(t, tgt)
+		statetest.InitOperationalSchema(t, pool)
 		if _, err := state.InitRun(context.Background(), pool, state.InitInput{
 			RunID: "66666666-6666-4666-8666-666666666666", FingerprintRaw: []byte(`{}`),
 			SourceAdapter: SourceAdapterOriginal, ContractVersion: MigrationContractVersion,

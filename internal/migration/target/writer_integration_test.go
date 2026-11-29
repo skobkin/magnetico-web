@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/skobkin/magnetico-web/internal/migration/state"
+	"github.com/skobkin/magnetico-web/internal/migration/state/statetest"
 )
 
 // initRunState initializes the operational schema and one progress row on a
@@ -19,6 +20,7 @@ func initRunState(t *testing.T, dsn string) string {
 	t.Helper()
 	pool := poolFor(t, dsn)
 	runID := storedRunIDForInit(t)
+	statetest.InitOperationalSchema(t, pool)
 	_, err := state.InitRun(context.Background(), pool, state.InitInput{
 		RunID:           runID,
 		FingerprintRaw:  []byte(`{"database":"src"}`),

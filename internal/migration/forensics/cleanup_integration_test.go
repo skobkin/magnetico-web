@@ -364,8 +364,10 @@ func TestCleanupGateRefusals(t *testing.T) {
 		t.Parallel()
 		pool, dsn, runID := seedCleanupTarget(t)
 		defer pool.Close()
+		// An RC2-shaped schema (no migration history, whose structure is
+		// classified exactly) with an extra relation.
 		if _, err := pool.Exec(context.Background(),
-			`CREATE TABLE magnetico_migration.junk (x INT)`); err != nil {
+			`DROP TABLE magnetico_migration.schema_migrations; CREATE TABLE magnetico_migration.junk (x INT)`); err != nil {
 			t.Fatal(err)
 		}
 		_ = runID
