@@ -2,55 +2,29 @@
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
 {{define "head"}}<link rel="stylesheet" href="{{asset "uPlot.min.css"}}"><link rel="stylesheet" href="{{asset "admin.css"}}">{{end}}
+{{define "multisession"}}{{if .MultiSession}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>Buckets of the last 24 hours have contributions from several sessions: restarts, or more than one process using this crawler's credential. Their rates and gauges are not shown; their counts are.</span></div>{{end}}{{end}}
 {{define "content"}}
-<div class="page-intro"><div class="page-title-wrap"><h1>{{if .Name}}Crawler {{.Name}}{{else}}Crawler{{end}}</h1><p>Registry, activity and telemetry · read-only · times in UTC</p></div></div>
+<div class="page-intro"><div class="page-title-wrap"><h1>{{if .Name}}Crawler {{.Name}}{{else}}Crawler{{end}}</h1>
+{{if .Summary}}<ul class="summary-line" aria-label="Summary">{{range .Summary}}<li>{{if .Class}}<span class="status {{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}</li>{{end}}</ul>{{end}}</div></div>
 {{template "admintabs" .}}
+{{if .ViewTabs}}{{template "subtabs" .}}{{end}}
 {{if .Stale}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>The database could not be read just now; this is the last known state from {{.FetchedAt}}.</span></div>{{end}}
 {{if .Problem}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>{{.Problem}}</span></div>{{else}}
 
-<section class="section-card"><div class="section-card-head"><div><h2>Registry and activity</h2></div></div><div class="section-card-body">
-<div class="kv"><span class="kv-label">Id</span><span><code>{{.ID}}</code></span></div>
-<div class="kv"><span class="kv-label">State</span><span><span class="status {{.StateClass}}">{{.State}}</span>{{if .Disabled}} since {{.Disabled}}{{end}}</span></div>
-<div class="kv"><span class="kv-label">Registered</span><span>{{.Created}}</span></div>
-{{if .Connected}}
-<div class="kv"><span class="kv-label">Last seen</span><span class="tip" title="{{.LastSeen.Title}}">{{.LastSeen.Text}}</span></div>
-<div class="kv"><span class="kv-label">Last address</span><span>{{.LastIP}}</span></div>
-<div class="kv"><span class="kv-label">Records received</span><span class="tip" title="{{.Received.Title}}">{{.Received.Text}}</span></div>
-<div class="kv"><span class="kv-label">Records enqueued</span><span class="tip" title="{{.Enqueued.Title}}">{{.Enqueued.Text}}</span></div>
-<div class="kv"><span class="kv-label">Request bytes</span><span class="tip" title="{{.Bytes.Title}}">{{.Bytes.Text}}</span></div>
-<div class="kv"><span class="kv-label">Rejected requests</span><span class="tip" title="{{.Rejected.Title}}">{{.Rejected.Text}}</span></div>
-{{else}}<p class="subtext">{{if .StatsAvailable}}No delivery activity recorded.{{else}}Statistics are unavailable, so the activity is unknown.{{end}}</p>{{end}}
+{{if eq .View "overview"}}
+{{template "multisession" .}}
+<section class="section-card" id="overview" aria-labelledby="overview-title"><div class="section-card-head"><div><h2 id="overview-title">Now</h2>
+{{if .HasLatest}}<p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}.{{else}}No minute without several sessions has rates yet.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured, never zero.</p>
+{{else}}<p class="subtext">Telemetry: {{.Telemetry}}.</p>{{end}}</div></div><div class="section-card-body">
+{{if .HasLatest}}<dl class="stat-tiles">{{range .Tiles}}<div class="stat-tile" data-tile="{{.Key}}"><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>
+{{else if .TelemetryProblem}}<p class="subtext">{{.TelemetryProblem}}</p>
+{{else}}<p class="subtext">This crawler has not reported telemetry yet.</p>{{end}}
 </div></section>
 
-<section class="section-card" id="telemetry" data-telemetry-section><div class="section-card-head"><div><h2>Telemetry</h2><p class="subtext">Reported by the crawler itself every interval. Times are the database clock.</p></div></div><div class="section-card-body">
-<div class="kv"><span class="kv-label">State</span><span><span class="status {{.TelemetryClass}}">{{.Telemetry}}</span>{{if .HasLatest}} · last report {{.LastReport}} ({{.ReportedAt}}){{end}}</span></div>
-{{if .TelemetryProblem}}<p class="subtext">{{.TelemetryProblem}}</p>{{end}}
-{{if .HasLatest}}
-<div class="kv"><span class="kv-label">Uptime</span><span>{{.Uptime}} (session started {{.SessionStart}})</span></div>
-{{if .ClockSkew}}<div class="kv"><span class="kv-label">Clock</span><span>{{.ClockSkew}}</span></div>{{end}}
-{{end}}
-{{if .MultiSession}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>Buckets of the last 24 hours have contributions from several sessions: restarts, or more than one process using this crawler's credential. Their rates and gauges are not shown; their counts are.</span></div>{{end}}
-{{if .Receipt}}<h3 class="subhead">Receipt diagnostics</h3>
-{{range .Receipt}}<div class="kv"><span class="kv-label">{{.Label}}</span><span>{{.Value}}</span></div>{{end}}{{end}}
-</div></section>
-
-{{if .HasLatest}}
-<section class="section-card"><div class="section-card-head"><div><h2>Version and configuration</h2><p class="subtext">As reported at {{.ReportedAt}}. Only the latest values are kept.</p></div></div><div class="section-card-body">
-{{range .Build}}<div class="kv"><span class="kv-label">{{.Label}}</span><span><code>{{.Value}}</code></span></div>{{end}}
-{{range .Config}}<div class="kv"><span class="kv-label">{{.Label}}</span><span>{{.Value}}</span></div>{{end}}
-</div></section>
-
-<section class="section-card"><div class="section-card-head"><div><h2>Current values</h2></div></div><div class="section-card-body">
-{{if .Rates}}<h3 class="subhead">Rates of the minute {{.RatesAt}}</h3><p class="subtext">Per second over the observed report intervals; counters without activity are omitted.</p>
-{{range .Rates}}<div class="kv"><span class="kv-label">{{.Label}}</span><span>{{.Value}}</span></div>{{end}}{{end}}
-<h3 class="subhead">Gauges of the last report ({{.ReportedAt}})</h3>
-{{range .Gauges}}<div class="kv"><span class="kv-label">{{.Label}}</span><span>{{.Value}}</span></div>{{end}}
-<p class="subtext">A dash means not measured in the last report, never zero.</p>
-</div></section>
-{{end}}
-
+{{else if eq .View "charts"}}
+{{template "multisession" .}}
 {{if .Charts}}
-<section class="section-card" id="charts"><div class="section-card-head"><div><h2>History</h2><p class="subtext">Rates are per second over the observed report intervals; gauges are means of the samples taken. Gaps are periods without a stored report, not zeros. The shaded newest bucket is still open.</p></div></div><div class="section-card-body">
+<section class="section-card" id="charts" aria-labelledby="charts-title"><div class="section-card-head"><div><h2 id="charts-title">History</h2><p class="subtext">Rates are per second over the observed report intervals; gauges are means of the samples taken. Gaps are periods without a stored report, not zeros. The shaded newest bucket is still open.</p></div></div><div class="section-card-body">
 <div class="chart-grid">
 {{range .Charts}}<article class="chart-card wide" data-chart="{{.Key}}" data-series-url="/admin/api/crawlers/{{$.ID}}/series" data-query="telemetry" aria-labelledby="chart-{{.Key}}-title">
 <header><h3 id="chart-{{.Key}}-title">{{.Title}}</h3><div class="chart-controls" role="group" aria-label="Range of {{.Title}}"></div></header>
@@ -58,10 +32,59 @@
 <div class="chart-plots"></div>
 <p class="chart-asof" hidden></p>
 <p class="chart-notes" hidden></p>
-<noscript><p class="subtext">Charts need JavaScript. The values above show the current state.</p></noscript>
+<noscript><p class="subtext">Charts need JavaScript. The Details view shows the current values.</p></noscript>
 <details class="chart-summary"><summary>Data as text</summary><pre class="chart-text" tabindex="0"></pre></details>
 </article>{{end}}
 </div></div></section>
+{{else}}<p class="subtext">There are no charts: telemetry is {{.Telemetry}}.{{if .TelemetryProblem}} {{.TelemetryProblem}}{{end}}</p>{{end}}
+
+{{else}}
+<div class="tile-grid">
+<section class="section-card" id="registry" aria-labelledby="registry-title"><div class="section-card-head"><div><h2 id="registry-title">Registry and activity</h2></div></div><div class="section-card-body">
+<dl class="kv-grid">
+<div><dt>Id</dt><dd><code>{{.ID}}</code></dd></div>
+<div><dt>State</dt><dd><span class="status {{.StateClass}}">{{.State}}</span>{{if .Disabled}} since {{.Disabled}}{{end}}</dd></div>
+<div><dt>Registered</dt><dd>{{.Created}}</dd></div>
+{{if .Connected}}
+<div><dt>Last seen</dt><dd><span class="tip" title="{{.LastSeen.Title}}">{{.LastSeen.Text}}</span></dd></div>
+<div><dt>Last address</dt><dd>{{.LastIP}}</dd></div>
+<div><dt>Records received</dt><dd><span class="tip" title="{{.Received.Title}}">{{.Received.Text}}</span></dd></div>
+<div><dt>Records enqueued</dt><dd><span class="tip" title="{{.Enqueued.Title}}">{{.Enqueued.Text}}</span></dd></div>
+<div><dt>Request bytes</dt><dd><span class="tip" title="{{.Bytes.Title}}">{{.Bytes.Text}}</span></dd></div>
+<div><dt>Rejected requests</dt><dd><span class="tip" title="{{.Rejected.Title}}">{{.Rejected.Text}}</span></dd></div>
+{{end}}
+</dl>
+{{if not .Connected}}<p class="subtext">{{if .StatsAvailable}}No delivery activity recorded.{{else}}Statistics are unavailable, so the activity is unknown.{{end}}</p>{{end}}
+</div></section>
+
+<section class="section-card" id="telemetry" data-telemetry-section aria-labelledby="telemetry-title"><div class="section-card-head"><div><h2 id="telemetry-title">Telemetry</h2><p class="subtext">Reported by the crawler itself every interval. Times are the database clock.</p></div></div><div class="section-card-body">
+<dl class="kv-grid">
+<div><dt>State</dt><dd><span class="status {{.TelemetryClass}}">{{.Telemetry}}</span>{{if .HasLatest}} · last report {{.LastReport}} ({{.ReportedAt}}){{end}}</dd></div>
+{{if .HasLatest}}
+<div><dt>Uptime</dt><dd>{{.Uptime}} (session started {{.SessionStart}})</dd></div>
+{{if .ClockSkew}}<div><dt>Clock</dt><dd>{{.ClockSkew}}</dd></div>{{end}}
+{{end}}
+</dl>
+{{if .TelemetryProblem}}<p class="subtext">{{.TelemetryProblem}}</p>{{end}}
+{{template "multisession" .}}
+{{if .Receipt}}<h3 class="subhead">Receipt diagnostics</h3>
+<dl class="kv-grid">{{range .Receipt}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>{{end}}
+</div></section>
+
+{{if .HasLatest}}
+<section class="section-card" id="configuration" aria-labelledby="configuration-title"><div class="section-card-head"><div><h2 id="configuration-title">Version and configuration</h2><p class="subtext">As reported at {{.ReportedAt}}. Only the latest values are kept.</p></div></div><div class="section-card-body">
+<dl class="kv-grid">
+{{range .Build}}<div><dt>{{.Label}}</dt><dd><code>{{.Value}}</code></dd></div>{{end}}
+{{range .Config}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+</dl>
+</div></section>
+
+<section class="section-card wide" id="current" aria-labelledby="current-title"><div class="section-card-head"><div><h2 id="current-title">Current values</h2><p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}; counters without activity are omitted.{{else}}There are no rates: no minute without several sessions has been stored yet.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured in the last report, never zero.</p></div></div><div class="section-card-body">
+<div class="group-grid">{{range .Current}}<div><h3 class="subhead">{{.Title}}</h3>
+<dl class="kv-grid">{{range .Items}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl></div>{{end}}</div>
+</div></section>
+{{end}}
+</div>
 {{end}}
 <p class="subtext">Read at {{.FetchedAt}} · <a href="/admin/crawlers">all crawlers</a></p>
 {{end}}
