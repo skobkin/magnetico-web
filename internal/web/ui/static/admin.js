@@ -68,15 +68,23 @@
 
   // summaryText is the plain-text rendering of a series (the no-JavaScript table):
   // tab-separated, one row per bucket, "–" for a gap, "(partial)" for a partial bucket.
+  // A telemetry line adds the bucket's count in parentheses (also where its rate is
+  // suppressed) or a gauge's range in brackets.
   function summaryText(series) {
     var rows = [["period"].concat((series.lines || []).map(function (l) { return l.label; })).join("\t")];
+    var open = series.resolution ? " (open)" : " (partial)";
     (series.buckets || []).forEach(function (b, i) {
-      var label = periodLabel(series.granularity, b) + (series.partial && series.partial[i] ? " (partial)" : "");
+      var label = bucketLabel(series, b) + (series.partial && series.partial[i] ? open : "");
       var ns = series.notes && series.notes[i];
       if (ns && ns.length) label += " [" + ns.join(", ") + "]";
       var cells = (series.lines || []).map(function (l) {
         var v = l.values ? l.values[i] : null;
-        return v === null || v === undefined ? "–" : fmtNumber(v);
+        var cell = v === null || v === undefined ? "–" : fmtNumber(v);
+        var c = l.counts ? l.counts[i] : null;
+        if (c !== null && c !== undefined && l.unit !== "count") cell += " (" + fmtNumber(c) + ")";
+        var lo = l.min ? l.min[i] : null, hi = l.max ? l.max[i] : null;
+        if (lo !== null && lo !== undefined && hi !== null && hi !== undefined) cell += " [" + fmtNumber(lo) + "–" + fmtNumber(hi) + "]";
+        return cell;
       });
       rows.push([label].concat(cells).join("\t"));
     });
@@ -87,6 +95,13 @@
     var s = String(iso).replace("T", " ").replace(/:00Z$/, "").replace("Z", "");
     if (gran === "day") return s.slice(0, 16);
     return s.slice(0, gran === "year" ? 7 : 10);
+  }
+
+  // bucketLabel names one bucket: to the minute for a telemetry series (its
+  // resolution is minutes or hours), by period otherwise.
+  function bucketLabel(series, iso) {
+    if (series.resolution) return String(iso).replace("T", " ").replace("Z", "").slice(0, 16);
+    return periodLabel(series.granularity, iso);
   }
 
   function fmtNumber(v) {
@@ -104,6 +119,10 @@
     if (unit === "bytes") return fmtBytes;
     if (unit === "ratio") return function (v) { return (v * 100).toFixed(0) + " %"; };
     if (unit === "ms") return function (v) { return fmtNumber(v) + " ms"; };
+    if (unit === "per_s") return function (v) { return fmtNumber(v) + "/s"; };
+    if (unit === "ms_per_s") return function (v) { return fmtNumber(v) + " ms/s"; };
+    if (unit === "s") return function (v) { return fmtNumber(v) + " s"; };
+    if (unit === "cores") return function (v) { return fmtNumber(v) + " cores"; };
     return fmtNumber;
   }
 
@@ -139,9 +158,11 @@
   }
 
   // bucketEnds: the end (unix seconds, exclusive) of every bucket, in UTC.
+  var RESOLUTION_SECONDS = { minute: 60, "5min": 300, hour: 3600 };
   function bucketEnds(series) {
     return (series.buckets || []).map(function (b) {
       var d = new Date(Date.parse(b));
+      if (series.resolution) return Math.floor(d.getTime() / 1000) + (RESOLUTION_SECONDS[series.resolution] || 60);
       if (series.granularity === "day") d.setUTCHours(d.getUTCHours() + 1);
       else if (series.granularity === "month") d.setUTCDate(d.getUTCDate() + 1);
       else d.setUTCMonth(d.getUTCMonth() + 1);
@@ -214,7 +235,13 @@
     approximate_counts: "queue or quarantine row counts are estimates in",
     incomplete_breakdown: "the storage breakdown is incomplete (a measure was unavailable), so no stack is drawn, in",
     reconciliation_mismatch: "the storage categories did not add up to the total in",
-    reconciliation_not_evaluated: "the storage categories could not be checked against the total (a measure was unavailable) in"
+    reconciliation_not_evaluated: "the storage categories could not be checked against the total (a measure was unavailable) in",
+    // crawler telemetry (crawler-telemetry-v1 §8.3)
+    open: "the newest bucket can still receive reports:",
+    spans_gap: "a stored report covered a gap (its counts are in its receipt bucket only) in",
+    multiple_sessions: "reports of several sessions (restarts, or several processes with one credential) arrived, so rates and gauges are not shown, in",
+    sparse_samples: "fewer gauge samples than expected were taken in",
+    saturated: "a sum reached its upper bound in"
   };
 
   // notesText: one sentence per kind of note, with the number of buckets it
@@ -242,6 +269,15 @@
     return { text: "Data read at " + t + ".", stale: false };
   }
 
+  // seriesURL builds the request of a chart card: the statistics dashboard
+  // (chart, g, period) or a crawler's telemetry (group, range, end).
+  function seriesURL(base, query, chart, gran, period) {
+    if (query === "telemetry") {
+      return base + "?group=" + encodeURIComponent(chart) + "&range=" + encodeURIComponent(gran) + (period ? "&end=" + encodeURIComponent(period) : "");
+    }
+    return "/admin/api/series?chart=" + encodeURIComponent(chart) + "&g=" + encodeURIComponent(gran) + (period ? "&period=" + encodeURIComponent(period) : "");
+  }
+
   // utcTzDate gives uPlot a clock that is UTC whatever the browser's time zone is.
   function utcTzDate(uplot) {
     return function (ts) { return uplot.tzDate(new Date(ts * 1e3), "Etc/UTC"); };
@@ -250,13 +286,15 @@
   var api = { hasData: hasData, bucketSeconds: bucketSeconds, groupsOf: groupsOf, plotData: plotData, legendValue: legendValue,
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
     barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText,
-    freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, problemMessage: problemMessage, fmtBytes: fmtBytes, NO_DATA: NO_DATA };
+    freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
+    seriesURL: seriesURL, NO_DATA: NO_DATA };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
   if (typeof document === "undefined" || !document.querySelectorAll) return;
 
   // ---- DOM ----------------------------------------------------------------------
 
   var doc = document, GRANS = [["day", "Day"], ["month", "Month"], ["year", "Year"]];
+  var RANGES = [["hour", "Hour"], ["day", "Day"], ["week", "Week"], ["month", "Month"], ["year", "Year"]];
 
   function el(tag, cls, text) {
     var e = doc.createElement(tag);
@@ -286,6 +324,8 @@
   function Card(node) {
     this.node = node;
     this.chart = node.getAttribute("data-chart");
+    this.query = node.getAttribute("data-query") || "";
+    this.base = node.getAttribute("data-series-url") || "";
     this.gran = "day";
     this.period = "";
     this.series = null;
@@ -303,7 +343,7 @@
     var self = this, bar = this.node.querySelector(".chart-controls");
     if (!bar) return;
     this.buttons = {};
-    GRANS.forEach(function (g) {
+    (this.query === "telemetry" ? RANGES : GRANS).forEach(function (g) {
       var b = el("button", "btn small ghost", g[1]);
       b.type = "button";
       b.addEventListener("click", function () { self.gran = g[0]; self.period = ""; self.load(); });
@@ -335,8 +375,7 @@
 
   Card.prototype.load = function () {
     var self = this, token = ++this.token;
-    var url = "/admin/api/series?chart=" + encodeURIComponent(this.chart) + "&g=" + encodeURIComponent(this.gran) +
-      (this.period ? "&period=" + encodeURIComponent(this.period) : "");
+    var url = seriesURL(this.base, this.query, this.chart, this.gran, this.period);
     this.setStatus("Loading…", false);
     fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } }).then(function (resp) {
       if (token !== self.token) return null;
@@ -429,7 +468,7 @@
     var stacked = group.lines.some(function (l) { return l.stack; });
     var bases = stackBases(group.lines, xs.length, shown);
     var groupedCount = kinds.filter(function (k) { return k === "grouped"; }).length, groupedIndex = 0;
-    var uSeries = [barred ? { value: function (u, v, si, i) { return i === null || i === undefined ? "–" : periodLabel(series.granularity, series.buckets[i]) + (partial[i] ? " (partial)" : ""); } } : {}];
+    var uSeries = [barred ? { value: function (u, v, si, i) { return i === null || i === undefined ? "–" : bucketLabel(series, series.buckets[i]) + (partial[i] ? " (partial)" : ""); } } : {}];
     var colorOf = function (i) { return colors[(offset + i) % colors.length]; };
     var areaFill = function (i) { return rgba(colorOf(i), 0.35); };
     var areas = kinds.some(function (k) { return k === "area"; });

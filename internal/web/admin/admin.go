@@ -40,6 +40,7 @@ func Install(srv *server.Server, svc *stats.Service, store *data.Store) *Handler
 	rt.Handle("GET /admin/api/overview", server.KindRequest, server.AdminJSON, http.HandlerFunc(h.overviewJSON))
 	rt.Handle("GET /admin/api/series", server.KindRequest, server.AdminJSON, http.HandlerFunc(h.seriesJSON))
 	h.installPages(rt)
+	h.installTelemetry(rt)
 	return h
 }
 

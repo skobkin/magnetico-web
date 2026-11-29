@@ -257,6 +257,48 @@ function runDom(responder) {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+// ---- crawler telemetry series (crawler-telemetry-v1 §8.3) ----
+const tel = {
+  chart: "retrieval", granularity: "hour", resolution: "minute", period: "latest",
+  buckets: ["2026-11-29T10:00:00Z", "2026-11-29T10:01:00Z", "2026-11-29T10:02:00Z"],
+  partial: [false, false, true],
+  notes: [["multiple_sessions"], null, ["open", "spans_gap"]],
+  lines: [
+    { key: "retrieval_succeeded", label: "succeeded", unit: "per_s", group: "hashes per second", values: [null, 2.5, 1], counts: [30, 150, 60] },
+    { key: "leech_active", label: "active leeches", unit: "count", group: "active leeches", values: [null, 12, null], min: [null, 3, null], max: [null, 30, null] },
+  ],
+};
+
+test("telemetrySeriesURL", () => {
+  assert.strictEqual(pure.seriesURL("/admin/api/crawlers/x/series", "telemetry", "dht", "week", "2026-11-29T10:00:00Z"),
+    "/admin/api/crawlers/x/series?group=dht&range=week&end=2026-11-29T10%3A00%3A00Z");
+  assert.strictEqual(pure.seriesURL("", "", "queue", "day", ""), "/admin/api/series?chart=queue&g=day");
+});
+
+test("telemetryBucketsEndAtTheirResolution", () => {
+  const start = Date.UTC(2026, 10, 29, 10) / 1000;
+  assert.deepStrictEqual(pure.bucketEnds(tel), [start + 60, start + 120, start + 180]);
+  assert.deepStrictEqual(pure.bucketEnds({ resolution: "5min", buckets: [tel.buckets[0]] }), [start + 300]);
+  assert.deepStrictEqual(pure.bucketEnds({ resolution: "hour", buckets: [tel.buckets[0]] }), [start + 3600]);
+  assert.strictEqual(pure.bucketLabel(tel, tel.buckets[1]), "2026-11-29 10:01");
+});
+
+test("telemetrySummaryKeepsSuppressedCounts", () => {
+  const rows = pure.summaryText(tel).trim().split("\n");
+  assert.strictEqual(rows[1], "2026-11-29 10:00 [multiple_sessions]\t– (30)\t–", "a suppressed rate keeps its count, a gap stays a gap");
+  assert.strictEqual(rows[2], "2026-11-29 10:01\t2.5 (150)\t12 [3–30]");
+  assert.strictEqual(rows[3], "2026-11-29 10:02 (open) [open, spans_gap]\t1 (60)\t–");
+  assert.strictEqual(pure.hasData(tel), true);
+});
+
+test("telemetryNotesAndUnits", () => {
+  const text = pure.notesText(tel);
+  for (const want of ["rates and gauges are not shown", "can still receive reports", "covered a gap"]) assert.ok(text.includes(want), text);
+  assert.ok(!pure.notesText({ notes: [["sparse_samples", "saturated"]] }).includes("undefined"));
+  assert.strictEqual(pure.formatterFor("per_s")(2.5), "2.5/s");
+  assert.strictEqual(pure.formatterFor("cores")(0.25), "0.25 cores");
+});
+
 async function domTests() {
   const hostile = { chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial,
     previous: "2026-11-23", lines: [{ key: "h", label: "<img src=x onerror=alert(1)>", unit: "records", group: "<script>alert(2)</script>", values: [1, null, 2, 3] }] };

@@ -128,6 +128,9 @@ type crawlerView struct {
 	LastSeen                             tipped
 	LastIP                               string
 	Received, Enqueued, Bytes, Rejected  tipped
+	// Telemetry is the freshness of the crawler's telemetry with its age;
+	// Version the reported version (crawler-telemetry-v1 §8.1).
+	Telemetry, TelemetryClass, Version string
 }
 
 type crawlersPage struct {
@@ -136,6 +139,8 @@ type crawlersPage struct {
 	Items          []crawlerView
 	NextHref       string
 	StatsAvailable bool
+	// TelemetryAvailable: the telemetry columns can be filled.
+	TelemetryAvailable bool
 	// Stale and FetchedAt say how current the page is: the data may come from
 	// the cache, and after a failed refresh it is the last known good.
 	Stale     bool
@@ -170,7 +175,7 @@ func (h *Handlers) crawlersPage(w http.ResponseWriter, r *http.Request) {
 // buildCrawlersPage turns one page of the registry into its view; relative
 // times are measured from now (the moment the page is served).
 func buildCrawlersPage(c chrome, page stats.CrawlerPage, f stats.Freshness, now time.Time) crawlersPage {
-	pg := crawlersPage{chrome: c, StatsAvailable: page.StatsAvailable, Stale: f.Stale, FetchedAt: readAt(f.FetchedAt)}
+	pg := crawlersPage{chrome: c, StatsAvailable: page.StatsAvailable, TelemetryAvailable: page.TelemetryAvailable, Stale: f.Stale, FetchedAt: readAt(f.FetchedAt)}
 	if page.Ingest.State != stats.IngestOK {
 		pg.Problem = ingestProblem("crawler registry", page.Ingest)
 		return pg
@@ -198,6 +203,14 @@ func buildCrawlersPage(c chrome, page stats.CrawlerPage, f stats.Freshness, now 
 			v.Connected = true
 			v.LastSeen, v.LastIP = relTime(a.LastSeen, now), orDash(a.LastIP)
 			v.Received, v.Enqueued, v.Bytes, v.Rejected = tipCount(a.Received), tipCount(a.Enqueued), tipBytes(a.BytesBody), tipCount(a.Rejected)
+		}
+		switch t := c.Telemetry; {
+		case !page.TelemetryAvailable:
+			v.Telemetry, v.TelemetryClass, v.Version = stats.TelemetryUnavailable.String(), telemetryClass(stats.TelemetryUnavailable), dash
+		case t == nil:
+			v.Telemetry, v.TelemetryClass, v.Version = stats.TelemetryNone.String(), telemetryClass(stats.TelemetryNone), dash
+		default:
+			v.Telemetry, v.TelemetryClass, v.Version = t.State.String()+" · "+fmtDuration(t.Age)+" ago", telemetryClass(t.State), t.Version
 		}
 		pg.Items = append(pg.Items, v)
 	}

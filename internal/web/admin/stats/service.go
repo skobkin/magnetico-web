@@ -20,6 +20,9 @@ type Service struct {
 	bounds   *cache[string, [2]time.Time] // earliest and latest bucket per granularity; zero time: none
 	probe    *cache[struct{}, IngestStatus]
 	crawlers *cache[Cursor, CrawlerPage]
+
+	crawler         *cache[string, CrawlerDetail]
+	telemetrySeries *cache[TelemetryQuery, TelemetrySeries]
 }
 
 // Option adjusts a Service (tests).
@@ -39,6 +42,8 @@ func NewService(db opstats.DB, opts ...Option) *Service {
 	s.bounds = newCache[string, [2]time.Time](SeriesTTL, 3, s.now)
 	s.probe = newCache[struct{}, IngestStatus](SeriesTTL, 1, s.now)
 	s.crawlers = newCache[Cursor, CrawlerPage](SnapshotTTL, SeriesCacheEntries, s.now)
+	s.crawler = newCache[string, CrawlerDetail](SnapshotTTL, SeriesCacheEntries, s.now)
+	s.telemetrySeries = newCache[TelemetryQuery, TelemetrySeries](SeriesTTL, SeriesCacheEntries, s.now)
 	return s
 }
 
@@ -218,6 +223,20 @@ func (s *Service) Crawlers(ctx context.Context, p access.Principal, after Cursor
 		}
 		pg, err := s.r.crawlers(ctx, after, state == StateUp)
 		pg.Ingest = ing
+		if err != nil {
+			return pg, err
+		}
+		ids := make([]string, len(pg.Items))
+		for i, c := range pg.Items {
+			ids[i] = c.ID
+		}
+		sums, ok, err := s.r.telemetrySummaries(ctx, ids)
+		pg.TelemetryAvailable = ok
+		for i := range pg.Items {
+			if t, found := sums[pg.Items[i].ID]; found {
+				pg.Items[i].Telemetry = &t
+			}
+		}
 		return pg, err
 	})
 	if err != nil {

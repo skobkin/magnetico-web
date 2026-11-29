@@ -10,10 +10,10 @@
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}
 <div class="table-wrap"><table class="data-table admin-table">
-<thead><tr><th>Crawler</th><th>State</th><th>Last seen</th><th>Last address</th><th class="num">Received</th><th class="num">Enqueued</th><th class="num">Request bytes</th><th class="num">Rejected requests</th></tr></thead>
-<tbody>{{range .Items}}<tr><td>{{.Name}}<code class="cell-sub tip" title="{{.ID}}">{{.ShortID}}</code></td><td><span class="status {{.StateClass}}">{{.State}}</span>{{with .Disabled}}<span class="cell-sub">since <span class="tip" title="{{.Title}}">{{.Text}}</span></span>{{end}}</td>
+<thead><tr><th>Crawler</th><th>State</th><th>Last seen</th><th>Last address</th><th class="num">Received</th><th class="num">Enqueued</th><th class="num">Request bytes</th><th class="num">Rejected requests</th><th>Telemetry</th><th>Version</th></tr></thead>
+<tbody>{{range .Items}}<tr><td><a href="/admin/crawlers/{{.ID}}">{{.Name}}</a><code class="cell-sub tip" title="{{.ID}}">{{.ShortID}}</code></td><td><span class="status {{.StateClass}}">{{.State}}</span>{{with .Disabled}}<span class="cell-sub">since <span class="tip" title="{{.Title}}">{{.Text}}</span></span>{{end}}</td>
 {{if .Connected}}<td><span class="tip" title="{{.LastSeen.Title}}">{{.LastSeen.Text}}</span></td><td>{{.LastIP}}</td>{{with .Received}}<td class="num"><span class="tip" title="{{.Title}}">{{.Text}}</span></td>{{end}}{{with .Enqueued}}<td class="num"><span class="tip" title="{{.Title}}">{{.Text}}</span></td>{{end}}{{with .Bytes}}<td class="num"><span class="tip" title="{{.Title}}">{{.Text}}</span></td>{{end}}{{with .Rejected}}<td class="num"><span class="tip" title="{{.Title}}">{{.Text}}</span></td>{{end}}
-{{else}}<td colspan="6" class="subtext">{{if not $.StatsAvailable}}activity unavailable{{else if eq .State "disabled"}}no activity recorded{{else if eq .State "activity unavailable"}}activity unavailable{{else}}never connected{{end}}</td>{{end}}</tr>{{end}}</tbody>
+{{else}}<td colspan="6" class="subtext">{{if not $.StatsAvailable}}activity unavailable{{else if eq .State "disabled"}}no activity recorded{{else if eq .State "activity unavailable"}}activity unavailable{{else}}never connected{{end}}</td>{{end}}<td><span class="status {{.TelemetryClass}}">{{.Telemetry}}</span></td><td>{{.Version}}</td></tr>{{end}}</tbody>
 </table></div>
 <p class="subtext">Totals since the crawler first connected. Hover a value for its exact figure, a time for the UTC date, an id for the full id.</p>
 {{if .NextHref}}<p><a class="btn small" href="{{.NextHref}}">Next page</a></p>{{end}}
@@ -27,6 +27,7 @@
 <dt><span class="status error">disabled</span></dt><dd>Its token is refused with 401.</dd>
 <dt><span class="status pending">activity unavailable</span></dt><dd>The statistics cannot be read, so its activity is unknown.</dd>
 </dl>
+<p class="subtext">Telemetry: <em>reporting</em> (a report within two intervals and 30 s), <em>stale</em> (within 15 minutes), <em>not reporting</em>, <em>stopped</em> (the crawler shut down gracefully), <em>no telemetry</em> (never reported, for example an older crawler) or <em>unavailable</em> (the telemetry tables cannot be read). Open a crawler for its telemetry.</p>
 </div></section>
 <p class="subtext">Read at {{.FetchedAt}} · credentials are managed with the <code>magnetico ingest crawler</code> commands; this page never shows a token or its digest.</p>
 {{end}}

@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // IngestState classifies the ingest schema as the web role sees it. The ingest
@@ -175,6 +177,12 @@ func (p CrawlerPage) aged(fetchedAt, now time.Time) CrawlerPage {
 			a.SeenAgo += elapsed
 			it.Activity = &a
 		}
+		if it.Telemetry != nil && it.Telemetry.State != TelemetryStopped {
+			tl := *it.Telemetry
+			tl.Age += elapsed
+			tl.State = classifyAged(tl)
+			it.Telemetry = &tl
+		}
 		out.Items[i] = it
 	}
 	return out
@@ -190,6 +198,9 @@ type CrawlerRow struct {
 	TokenRotatedAt *time.Time
 	DisabledAt     *time.Time
 	Activity       *Activity
+	// Telemetry is the crawler's telemetry summary (nil: none, or unreadable;
+	// see CrawlerPage.TelemetryAvailable).
+	Telemetry *TelemetrySummary
 }
 
 // CrawlerPage is one page of the registry.
@@ -200,6 +211,8 @@ type CrawlerPage struct {
 	// StatsAvailable is false when the statistics schema cannot be read: the
 	// registry is still listed, without activity.
 	StatsAvailable bool
+	// TelemetryAvailable is false when the telemetry tables cannot be read.
+	TelemetryAvailable bool
 }
 
 // crawlersSQL is the keyset page query: an index scan on the unique lower(name)
@@ -222,6 +235,19 @@ func (r *Reader) crawlers(ctx context.Context, after Cursor, statsUp bool) (Craw
 		return page, err
 	}
 	defer rows.Close()
+	if page.Items, err = scanCrawlerRows(rows, statsUp); err != nil {
+		return page, err
+	}
+	if len(page.Items) > CrawlerPageSize {
+		page.Items = page.Items[:CrawlerPageSize]
+		page.Next = &Cursor{Name: strings.ToLower(page.Items[CrawlerPageSize-1].Name)}
+	}
+	return page, nil
+}
+
+// scanCrawlerRows reads registry rows (with their activity when statsUp).
+func scanCrawlerRows(rows pgx.Rows, statsUp bool) ([]CrawlerRow, error) {
+	var out []CrawlerRow
 	for rows.Next() {
 		var c CrawlerRow
 		dest := []any{&c.ID, &c.Name, &c.Enabled, &c.CreatedAt, &c.TokenRotatedAt, &c.DisabledAt}
@@ -236,7 +262,7 @@ func (r *Reader) crawlers(ctx context.Context, after Cursor, statsUp bool) (Craw
 			}
 		}
 		if err := rows.Scan(dest...); err != nil {
-			return page, err
+			return nil, err
 		}
 		if statsUp && first != nil && last != nil {
 			a := &Activity{FirstSeen: first.UTC(), LastSeen: last.UTC(), LastSubmit: submit}
@@ -258,14 +284,7 @@ func (r *Reader) crawlers(ctx context.Context, after Cursor, statsUp bool) (Craw
 				get(0), get(1), get(2), get(3), get(4), get(5), get(6)
 			c.Activity = a
 		}
-		page.Items = append(page.Items, c)
+		out = append(out, c)
 	}
-	if err := rows.Err(); err != nil {
-		return page, err
-	}
-	if len(page.Items) > CrawlerPageSize {
-		page.Items = page.Items[:CrawlerPageSize]
-		page.Next = &Cursor{Name: strings.ToLower(page.Items[CrawlerPageSize-1].Name)}
-	}
-	return page, nil
+	return out, rows.Err()
 }
