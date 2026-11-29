@@ -77,6 +77,13 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For is believed
 	// when resolving a crawler's last address (none: the TCP peer is used).
 	TrustedProxies []netip.Prefix
+	// Telemetry stores crawler telemetry reports (nil: telemetry is disabled
+	// with the statistics, and reports get 503 telemetry_unavailable).
+	Telemetry TelemetryStore
+	// TelemetryLimiter is the in-process per-crawler rate limit (nil: none).
+	TelemetryLimiter TelemetryLimiter
+	// TelemetrySlots bounds concurrent telemetry handlers (default 2).
+	TelemetrySlots int
 	// OnAdmitted is called after a successful admission (wakes the consumer).
 	OnAdmitted func()
 	// Logger receives controlled messages only (default log.Default()).
@@ -100,10 +107,11 @@ type Counters struct {
 
 // Server is the HTTP handler set.
 type Server struct {
-	cfg    Config
-	submit chan struct{}
-	exists chan struct{}
-	log    *log.Logger
+	cfg       Config
+	submit    chan struct{}
+	exists    chan struct{}
+	telemetry chan struct{}
+	log       *log.Logger
 
 	submitReq, submitAcc, submitRej, queueFull, storageErr, busy, authFail, authUnavail,
 	existsReq, existsUnk, internalErr atomic.Uint64
@@ -126,15 +134,19 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ExistsSlots <= 0 {
 		cfg.ExistsSlots = DefaultExistsSlots
 	}
+	if cfg.TelemetrySlots <= 0 {
+		cfg.TelemetrySlots = DefaultTelemetrySlots
+	}
 	l := cfg.Logger
 	if l == nil {
 		l = log.Default()
 	}
 	return &Server{
-		cfg:    cfg,
-		submit: make(chan struct{}, cfg.SubmitSlots),
-		exists: make(chan struct{}, cfg.ExistsSlots),
-		log:    l,
+		cfg:       cfg,
+		submit:    make(chan struct{}, cfg.SubmitSlots),
+		exists:    make(chan struct{}, cfg.ExistsSlots),
+		telemetry: make(chan struct{}, cfg.TelemetrySlots),
+		log:       l,
 	}, nil
 }
 
@@ -153,6 +165,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(APIPrefix+"/torrents/exists", s.handleExists)
 	mux.HandleFunc(APIPrefix+"/torrents", s.handleSubmit)
+	mux.HandleFunc(APIPrefix+"/telemetry", s.handleTelemetry)
 	return s.recoverer(mux)
 }
 
@@ -164,7 +177,9 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 					panic(rec)
 				}
 				s.internalErr.Add(1)
-				s.cfg.Stats.RequestRejected(opstats.RejectInternal, "")
+				if r.URL.Path != APIPrefix+"/telemetry" { // telemetry never reaches the ingest statistics (U12)
+					s.cfg.Stats.RequestRejected(opstats.RejectInternal, "")
+				}
 				s.log.Printf("ingest: handler panic recovered (details withheld)")
 				writeError(w, http.StatusInternalServerError, "internal_error", false)
 			}

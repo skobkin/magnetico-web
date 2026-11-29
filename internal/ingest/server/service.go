@@ -22,6 +22,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	queuemig "github.com/skobkin/magnetico-web/internal/ingest/pgqueue/migrations"
 	"github.com/skobkin/magnetico-web/internal/ingest/stats"
+	ingesttelemetry "github.com/skobkin/magnetico-web/internal/ingest/telemetry"
 	statsmig "github.com/skobkin/magnetico-web/internal/opstats/migrations"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -126,6 +127,9 @@ type Options struct {
 	// beforeSchemaMigration, set by tests only, runs between the unlocked
 	// incomplete-import check and the schema migration.
 	beforeSchemaMigration func()
+
+	// telemetryHousekeeping, set by tests only, overrides the housekeeping period.
+	telemetryHousekeeping time.Duration
 }
 
 // migrateSchemas is the schema step of the startup (plan §10), before
@@ -295,12 +299,40 @@ func Run(ctx context.Context, o Options) error {
 	}
 	consumer := pgqueue.NewConsumer(q, consumerStore, consumerOpt)
 
-	srv, err := New(Config{
+	// Crawler telemetry: its own pools (2 + 1 connections) and housekeeping,
+	// disabled with the statistics by the kill switch (crawler-telemetry-v1
+	// §6.8). Its readiness never depends on the statistics writer's.
+	cfg := Config{
 		Auth: auth, Queue: q, Exist: exist, OnAdmitted: consumer.Wake, Logger: lg,
-		Stats: rec, TrustedProxies: o.TrustedProxies,
-	})
+		Stats: rec, TrustedProxies: o.TrustedProxies, TelemetryLimiter: ingesttelemetry.NewLimiter(nil),
+	}
+	var tstore *ingesttelemetry.Store
+	if !o.StatsDisabled {
+		tstore, err = ingesttelemetry.New(ingesttelemetry.Options{DSN: queueDSN, Logger: lg, HousekeepingEvery: o.telemetryHousekeeping})
+		if err != nil {
+			return err
+		}
+		cfg.Telemetry = tstore
+	}
+	srv, err := New(cfg)
 	if err != nil {
+		if tstore != nil {
+			tstore.Close()
+		}
 		return err
+	}
+	housekeepingDone := make(chan struct{})
+	housekeepingCtx, stopHousekeeping := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopHousekeeping()
+	if tstore != nil {
+		go func() { defer close(housekeepingDone); tstore.RunHousekeeping(housekeepingCtx) }()
+		defer func() {
+			if !abandoned.Load() {
+				tstore.Close()
+			}
+		}()
+	} else {
+		close(housekeepingDone)
 	}
 
 	ln, err := net.Listen("tcp", o.Listen)
@@ -433,6 +465,14 @@ func Run(ctx context.Context, o Options) error {
 		stuck = append(stuck, fmt.Sprintf("%d HTTP request handler(s)", n))
 	}
 	<-summaryDone
+
+	// Telemetry housekeeping stops on its context (its statements are cancelled).
+	stopHousekeeping()
+	select {
+	case <-housekeepingDone:
+	case <-time.After(d.handlerGrace):
+		stuck = append(stuck, "telemetry housekeeping")
+	}
 
 	// Every handler has returned, so everything is recorded: stop the statistics
 	// goroutines and make one last bounded flush before the pools close.

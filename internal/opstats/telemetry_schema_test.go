@@ -293,8 +293,11 @@ func TestPrivilegeGroupsAreIndependent(t *testing.T) {
 	if m, err := MissingPrivileges(bg, statsOnly, RoleIngest, GroupTelemetry); err != nil || !strings.Contains(strings.Join(m, ","), "crawler_telemetry_minute: INSERT") {
 		t.Fatalf("telemetry group: %v %v", m, err)
 	}
+	if m, err := MissingPrivileges(bg, statsOnly, RoleWeb, GroupTelemetry); err != nil || len(m) == 0 {
+		t.Fatalf("web telemetry group without grants: %v %v", m, err)
+	}
 	telOnly := roleDB(t, dsn, pool, `GRANT USAGE ON SCHEMA magnetico_stats TO $ROLE`,
-		`GRANT SELECT ON magnetico_stats.schema_migrations TO $ROLE`,
+		`GRANT SELECT ON magnetico_stats.schema_migrations, magnetico_stats.stats_version TO $ROLE`,
 		`GRANT SELECT ON `+strings.Join(telTables, ", ")+` TO $ROLE`)
 	if m, err := MissingPrivileges(bg, telOnly, RoleWeb, GroupTelemetry); err != nil || len(m) != 0 {
 		t.Fatalf("web telemetry group: %v %v", m, err)

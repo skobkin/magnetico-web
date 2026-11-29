@@ -41,11 +41,15 @@ COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'USAGE'), 
 		return []string{SchemaName + ": USAGE"}, nil
 	}
 	var missing []string
-	// The migration history is read by every status check (SELECT for both).
+	// The migration history and the version marker are read by every status
+	// check: SELECT on both, whatever the group.
 	names := append(GroupTableNames(group), "schema_migrations")
+	if group == GroupTelemetry {
+		names = append(names, "stats_version")
+	}
 	for _, name := range names {
 		privs := role.privileges()
-		if name == "schema_migrations" {
+		if name == "schema_migrations" || group == GroupTelemetry && name == "stats_version" {
 			privs = []string{"SELECT"}
 		}
 		qualified := SchemaName + "." + name
