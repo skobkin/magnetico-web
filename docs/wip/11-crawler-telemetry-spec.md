@@ -1,27 +1,67 @@
 # Crawler telemetry v1: technical specification (draft)
 
-**Status:** DRAFT revision 1 for owner review. Issue: #72 (target 0.8.0). Nothing here may be implemented until the
+**Status:** DRAFT revision 2 for owner review. Issue: #72 (target 0.8.0). Nothing here may be implemented until the
 owner approves it. The implementation plan is [`11-crawler-telemetry-plan.md`](11-crawler-telemetry-plan.md). After
 approval, this document becomes the normative contract `docs/specs/crawler-telemetry-v1.md`, and the amendments of
 §13 are applied to the existing contracts in the same change.
 
+**Revision 2** applies the owner's review of revision 1 (PR #77). U1–U8 and U10–U14 are approved as recommended,
+including the retention policy, the storage estimate, the protocol, the configuration and the synchronous write
+path on a dedicated pool. U9 is approved with the corrections below. §14 records every decision and the trade-offs
+that remain. Changes from revision 1:
+
+1. **Latest snapshot.**
+   - Only an *advancing* report updates the snapshot (configuration, build, gauges, uptime, final state, freshness).
+   - Duplicate, stale, ended and refused reports update receipt diagnostics only.
+   - Ordering is deterministic: every report of a crawler is processed under one per-crawler row lock, and its
+     receipt time is the PostgreSQL clock, made strictly increasing per crawler (§5.1, §5.4).
+2. **Resource bounds.**
+   - The live-session limit is checked under the per-crawler lock, so it holds across ingest instances.
+   - Retained session state is capped at 64 rows per crawler.
+   - Reports are rate-limited per crawler on the server: in process, and in the database across instances.
+   - The telemetry slot is taken *before* authentication, which bounds telemetry's share of the shared
+     authenticator. The slot count drops from 4 to 2 for this reason (§3.3).
+3. **Deduplication horizon.**
+   - The guarantee is stated together with its horizon: 48 h of session retention, a cap that refuses instead of
+     evicting, and a clock-window check on initial reports (§5.3).
+   - Replay protection is not claimed beyond what the retained state supports.
+   - The gap limit applies to initial reports too.
+4. **Time-series semantics.**
+   - Counter duration (`counter_ms`) and temporal bucket coverage (`observed_ms`) are separate quantities (§6.3).
+   - Rates are rates over the observed report intervals.
+   - Buckets with overlapping sessions show counts but suppress rates, coverage and gauges, with a warning.
+   - Gauge sampling has its own coverage.
+5. **Safe arithmetic.**
+   - Additions use an overflow-free saturating form.
+   - Every value, sum, sample count and timestamp has an explicit bound in validation and in SQL (§3.1, §5.7).
+6. **Isolation.**
+   - Telemetry housekeeping runs separately from the statistics flush, with bounded work and `SKIP LOCKED` (§6.7).
+   - Pending-migration behaviour follows #73's whole-schema status unchanged.
+   - Telemetry readiness and failures never disable the ingest statistics (§6.8).
+7. **Metric and protocol consistency.**
+   - `seq` counts transmitted reports only.
+   - The precheck counters are redefined so that conservation holds, including fail-open batches that sent no
+     request.
+   - The age of the oldest queued record is reported only while it is still valid.
+   - The precedence between stopped and other freshness states is defined, and so is what happens to a report from
+     an ended session.
+   - The privacy tests cover telemetry data only.
+   - The reporter model is consistent and bounded (§4, §7, §8).
+
 **Inputs.** This draft is based on:
 
-- issue #72 and the decisions the owner approved for this specification (listed as **A1–A13** below);
+- issue #72 and the owner's decisions A1–A13 and U1–U14;
 - `AGENTS.md`;
 - [`statistics-v1.md`](../specs/statistics-v1.md) and [`crawler-ingest-delivery-v1.md`](../specs/crawler-ingest-delivery-v1.md);
 - the #73 schema migration mechanism ([plan](10-automatic-schema-migrations-plan.md), `internal/schemamig`,
   `internal/opstats/migrations`);
-- the crawler code on `master` at `63b2585c`. This means `internal/crawler` (`Counters`, the #70 summary line),
-  `metadata.RetrievalStats`, `crawlqueue.Stats`, `netpolicy.Policy.Counts`, `dht/mainline` and `stats/` (the
-  upstream Prometheus counters, which are not exposed).
+- the crawler code on `master` at `63b2585c`. This means `internal/crawler` (`Counters`, `Prechecker`, the #70
+  summary line), `metadata.RetrievalStats`, `crawlqueue.Stats`, `netpolicy.Policy.Counts`, `dht/mainline` and
+  `stats/` (the upstream Prometheus counters, which are not exposed).
 
-Where this draft needs a choice that A1–A13 do not settle, it gives a recommendation. Each such choice is listed with
-its trade-offs in §14 (**U1–U14**). The recommendation is never presented as decided.
+## 0. Decisions
 
-## 0. Approved decisions (owner, for this specification)
-
-| # | Decision |
+| # | Decision (owner) |
 |---|---|
 | A1 | `POST /api/ingest/v1/telemetry`, JSON body, existing per-crawler Bearer authentication |
 | A2 | Configurable reporting interval, default 60 s |
@@ -36,6 +76,8 @@ its trade-offs in §14 (**U1–U14**). The recommendation is never presented as 
 | A11 | Disabled or unavailable statistics never interfere with crawling or ingestion |
 | A12 | No torrent content, info hashes, peer addresses or secrets in telemetry |
 | A13 | The schema change uses the versioned schema migrations of #73 |
+| U1–U8, U10–U14 | Approved as recommended in revision 1 (summarised in §14) |
+| U9 | Approved with corrections: atomic live-session limit, bounded retained state, suppression of ambiguous derived values (§5.5, §8.3) |
 
 The issue's own constraints also apply. Telemetry is independent of the local summary logging (#70). It handles
 counter resets, repeated reports, unavailable ingest instances and missing observations. Historical statistics survive
@@ -62,129 +104,160 @@ Out of scope:
 ## 2. Architecture
 
 ```
-crawl process                                                    ingest process
- counters (atomics, existing + new)  ─┐
- 1 Hz gauge sampler (leech, precheck) ├─► collector ─► reporter ─HTTPS─► POST /api/ingest/v1/telemetry
- runtime/metrics, getrusage, /proc   ─┘   (every interval,  (one in flight,      │ auth (same authenticator)
-                                           monotonic timer)   no queue, drop      │ strict decode + validate
-                                                              on failure)         ▼
-                                                                         telemetry store (own 2-conn pool)
-                                                                          one transaction per report:
-                                                                          session row FOR UPDATE → dedupe →
-                                                                          delta → upsert minute, 5 min, hour
-                                                                          → upsert latest row → COMMIT → 202
-                                                                                   │
-                                                          housekeeping (≤ every 10 min): prune expired rows
-web  ─► /admin/crawlers/{id} ─► cached read model (60 s) ─► SELECT from the telemetry tables
+crawl process                                                ingest process
+ counters (atomics)        ─┐                                 telemetry slot (2, taken BEFORE auth; else 503 busy)
+ sampler goroutine, 1 Hz   ─┼─► reporter goroutine ─HTTPS─►    → authenticator (shared; ≤ 2 telemetry requests inside)
+ runtime/metrics, /proc    ─┘   (tick, build, send,           → per-crawler in-process rate limit (else 429)
+                                 ≤ 10 s, no retry/queue)      → content type, 16 KiB body, strict decode + validate
+                                                              → telemetry pool (3 conns), one transaction:
+                                                                 crawler row FOR UPDATE (serialises the crawler)
+                                                                 → receipt time (DB clock, strictly increasing)
+                                                                 → database rate window → session decision
+                                                                 → minute / 5 min / hour rows, coverage, snapshot
+                                                                 → COMMIT → 202
+                                                              telemetry housekeeping (own goroutine and connection,
+                                                                 advisory try-lock, SKIP LOCKED batches)
+web ─► /admin/crawlers/{id} ─► cached read model (60 s) ─► SELECT from the telemetry tables
 ```
 
-The telemetry path shares no goroutine, channel, lock, connection or concurrency slot with the crawler's metadata
-delivery or with ingest's admission and existence paths. It shares only the authenticator and the HTTP listener on
-the ingest side, and only the HTTP transport (connection reuse) on the crawler side (§7, §9).
+The telemetry path shares no goroutine, channel, lock, connection or concurrency slot with:
+
+- the crawler's metadata delivery;
+- ingest's admission and existence paths;
+- the ingest statistics recorder, writer and flush.
+
+It shares only these, each bounded in §3.3:
+
+- the HTTP listener and the authenticator on the ingest side;
+- the HTTP transport (connection reuse) on the crawler side.
 
 ## 3. Protocol: `POST /api/ingest/v1/telemetry`
 
 ### 3.1 Request
 
 - **Method and path:** `POST /api/ingest/v1/telemetry`. Other methods get `405`.
-- **Authentication:** `Authorization: Bearer <crawler token>`, the same authenticator, cache, bounds and reserved
-  lane as the delivery endpoints (crawler-ingest-delivery-v1 §5). Identity comes only from the credential. The check
-  order is the same as for delivery: method, then authentication, then content type. The body is not read before
-  authentication succeeds.
-- **Content type:** `application/json`. Anything else gets `415`.
+- **Order of checks:**
+  1. method;
+  2. telemetry slot (§3.3);
+  3. authentication with the same authenticator, cache and lanes as delivery (crawler-ingest-delivery-v1 §5);
+  4. per-crawler rate limit (§3.3);
+  5. content type `application/json`;
+  6. body.
+
+  The body is not read before authentication succeeds. Identity comes only from the credential.
 - **Body limit:** 16 KiB (`http.MaxBytesReader`). A v1 report is about 4 KiB.
-- **Decoding:** strict, as for records. Unknown fields, trailing data, duplicate keys, a missing required field and a
-  value of the wrong JSON type are all errors.
+- **Decoding:** strict. Unknown fields, trailing data, duplicate keys, a missing required field, a wrong JSON type and
+  a non-integer number are all errors.
 
 ```json
 {
   "v": 1,
   "session_id": "4f0c…-…",            // UUIDv4, random per crawler process (A4)
-  "seq": 17,                          // 1, 2, 3 … per session; never reused within a session
+  "seq": 17,                          // 1, 2, 3 … per session, one per transmitted report (§7.3)
   "uptime_ms": 1020345,               // monotonic time since process start
-  "interval_ms": 60000,               // monotonic time covered by this report (since the previous report was built)
-  "sent_at": 1764400000123,           // crawler wall clock, Unix ms; diagnostic only (clock skew), never a bucket key
+  "interval_ms": 60000,               // monotonic time since the previous transmitted report (since start for seq 1)
+  "sent_at": 1764400000123,           // crawler wall clock, Unix ms; diagnostics and the initial-report check only
   "final": false,                     // true only on the last report of a graceful shutdown
   "build":   { "version": "0.8.0", "commit": "63b2585c…", "go": "go1.27.4", "os": "linux", "arch": "amd64" },
-  "config":  { "leech_max_active": 32, "leech_deadline_s": 600, … },             // §4.9, numbers and booleans only
+  "config":  { "telemetry_interval_s": 60, "leech_max_active": 32, … },          // §4.9, numbers and booleans only
   "counters":{ "dht_results": 123456, "retrieval_succeeded": 5012, … },          // §4, cumulative since process start
   "gauges":  { "leech_active": {"last": 30, "min": 12, "max": 32, "sum": 1710, "n": 60}, … }   // §4
 }
 ```
 
-The comments are explanatory and are not part of the format. Every counter and gauge of §4 is a required key, except
-the gauges marked *optional*. An optional gauge is sent as `null` when the platform cannot measure it, for example RSS
-outside Linux. There is no label, map with free keys, free text or nested array anywhere in the format.
+The comments are explanatory and are not part of the format.
 
-**Validation (all-or-nothing; a failure stores nothing):**
+- Every counter and gauge of §4 is a required key, except the gauges marked *optional*.
+- An optional gauge is sent as `null` when it cannot be measured.
+- There is no label, map with free keys, free text or array anywhere in the format.
 
-- `v = 1`. Another value gets `400 unsupported_version`.
-- `session_id` is a canonical lowercase UUIDv4.
-- `1 ≤ seq ≤ 2^62`.
-- `0 ≤ uptime_ms`, `0 < interval_ms ≤ uptime_ms`, and `interval_ms ≤ 26 h`.
-- Every counter is an integer with `0 ≤ c ≤ 2^62`.
-- Every gauge has integers with `n ≥ 1`, `min ≤ last ≤ max`, and `min·n ≤ sum ≤ max·n`.
-- `config` values are within the crawler's own accepted ranges (`opflags`), and `log_level` is an enum (§4.9).
-- `build` strings match fixed grammars (§4.9).
+**Validation bounds.** Validation is all-or-nothing: a failure stores nothing. A wrong `v` gets
+`400 unsupported_version`; every other failure gets `400 invalid_report`, without saying which field failed.
 
-Any other failure gets `400 invalid_report`. The response never says which field failed. This is the same rule as
-for records, and it avoids reflecting crawler content in errors.
+| Field | Bound |
+|---|---|
+| `v` | `1` |
+| `session_id` | canonical lowercase UUIDv4 |
+| `seq` | 1 ≤ `seq` ≤ 2^62 |
+| `uptime_ms` | 1 ≤ `uptime_ms` ≤ 315,576,000,000 (10 years) |
+| `interval_ms` | 1 ≤ `interval_ms` ≤ `uptime_ms`; for `seq = 1`, `interval_ms = uptime_ms` |
+| `sent_at` | 1,577,836,800,000 (2020-01-01) ≤ `sent_at` < 4,102,444,800,000 (2100-01-01) |
+| counter | integer, 0 ≤ c ≤ 2^62 |
+| gauge `last`, `min`, `max` | integers, 0 ≤ `min` ≤ `last` ≤ `max` ≤ 2^44 (every gauge of §4 is non-negative; 2^44 B = 16 TiB) |
+| gauge `n` | 1 Hz gauges: 1 ≤ `n` ≤ min(⌊`interval_ms` ÷ 1000⌋ + 2, 7,200); report-time gauges: `n = 1` |
+| gauge `sum` | `min`·`n` ≤ `sum` ≤ `max`·`n`, checked in 128-bit arithmetic; therefore `sum` ≤ 2^44 · 7,200 < 2^57 |
+| `config` | within the crawler's own accepted ranges (`opflags`); `queue_max_bytes` ≤ 2^62; `log_level` enum |
+| `build` | the grammars of §4.9 |
+
+The crawler guarantees `n ≤ 7,200`: its accumulators stop adding samples at 7,200 per report and keep the min and max
+of the samples taken (§7.2).
 
 ### 3.2 Responses
 
 | Status | Body / code | Meaning; crawler action |
 |---|---|---|
-| `202` | `{"result":"stored"\|"duplicate"\|"stale"\|"rebaselined"}`, informational | Accepted (§5). The crawler does not need to parse the body; it may log the result at debug level |
-| `400` | `invalid_report`, `unsupported_version`, `invalid_request` | Not retried. The crawler logs once per hour (throttled) and pauses telemetry for 1 h (§7.3) |
-| `401` | `unauthorized`, with `WWW-Authenticate: Bearer` | Logged throttled, like delivery's `401`. The report is dropped |
-| `404`, `405` | (an older ingest without the endpoint) | One warning ("ingest does not support telemetry; retrying in 1 h"), then a 1 h pause |
-| `413` | `payload_too_large` | Like `400` |
-| `415` | | Like `400` |
-| `503` | `busy`, `storage_unavailable`, `telemetry_unavailable`, with `Retry-After` | The report is dropped. The next report waits for `Retry-After`, bounded to [interval, 15 min] |
-| `500`, timeout, reset, other | | The report is dropped; the next tick sends a new report |
+| `202` | `{"result":"stored"\|"duplicate"\|"stale"\|"rebaselined"\|"ended"\|"refused"}`, informational | Processed (§5). The crawler does not need to parse the body; it may log the result at debug level |
+| `400` | `invalid_report`, `unsupported_version`, `invalid_request` | Not retried; 1 h pause (§7.3) |
+| `401` | `unauthorized`, with `WWW-Authenticate: Bearer` | Logged throttled, like delivery's `401`; the report is dropped |
+| `404`, `405` | (an older ingest without the endpoint) | One warning, then a 1 h pause |
+| `413`, `415` | | Like `400` |
+| `429` | `rate_limited`, with `Retry-After` | Pause for `Retry-After`, bounded to [interval, 15 min] |
+| `503` | `busy`, `storage_unavailable`, `telemetry_unavailable`, with `Retry-After` | Pause for `Retry-After`, bounded to [interval, 15 min] |
+| `500`, timeout, reset, other | | The report is dropped; the next tick sends a new one |
 
 The error body is the delivery contract's `{"error":{"code":"…","retryable":…}}`. It never contains report values,
 tokens or driver text.
 
-`telemetry_unavailable` means ingest is up but cannot store telemetry. That happens when:
+`telemetry_unavailable` covers four causes:
 
-- the statistics kill switch `MAGNETICO_INGEST_STATS_DISABLED=true` is set;
-- `magnetico_stats` is absent or not up to date (pending or unavailable migrations, statistics-v1 §6);
-- the telemetry tables lack privileges;
-- the telemetry store has failed and is in its backoff.
+- the kill switch `MAGNETICO_INGEST_STATS_DISABLED=true` (U14);
+- `magnetico_stats` absent, or not up to date by #73's whole-schema status (§6.8);
+- missing telemetry privileges;
+- the telemetry store in its failure backoff.
 
-The response carries `Retry-After: 600` when the state is configured (disabled, absent) and `60` when it is
-transient. It is never a `401`, and it never affects delivery (A11).
+It carries `Retry-After: 600` when the cause is configured and `60` when it is transient.
 
-### 3.3 Server limits
+### 3.3 Server-side bounds
 
-- At most **4** concurrent telemetry handlers (`DefaultTelemetrySlots`). The slots are separate from the 8 submit
-  and 64 exists slots. A fifth concurrent request gets `503 busy` at once.
-- One transaction per report, with a **5 s** deadline, on a dedicated pool of at most **2** connections (§6.6).
-- Per crawler, at most **4 live sessions** (§5.4). A report from a fifth concurrent session gets `202`
-  `"rebaselined"` and is not stored: it is counted in `reports_refused_sessions`.
-
-A crawler with a correct interval sends one request per interval. The load is bounded by the registry (number of
-crawlers) and by the minimum interval of 15 s (§7.1). It is never bounded by DHT traffic.
+- **Telemetry slots: 2** (`DefaultTelemetrySlots`), separate from the 8 submit and 64 exists slots. A slot is taken,
+  without waiting, *before* authentication. A request that finds both slots taken gets `503 busy` without touching
+  the authenticator.
+- **Shared authenticator.** Because the slot comes first, telemetry holds at most 2 of the authenticator's 8 query
+  slots, 2 of its 64 pending digests and 2 of its 1,024 waiting entries. Forged digests stay additionally confined to
+  the existing unknown-digest lane. A legitimate crawler's digest is normally already in the 60 s positive cache,
+  because its delivery traffic uses the same credential. Its telemetry lookups coalesce with delivery lookups, and
+  telemetry adds no cache entries.
+- **Per-crawler rate limit, in process.** This check runs after authentication and before the body is read. Each
+  ingest instance keeps a token bucket per crawler: burst 8, refill 16 per minute. The buckets live in a map of at
+  most 4,096 entries, the bound of the positive authentication cache, with the least recently used entry evicted.
+  An eviction can only grant a fresh bucket, so the database limit below still holds. An empty bucket gives
+  `429 rate_limited` with `Retry-After` set to the time until the next token (at least 1 s). The database is not
+  touched.
+- **Per-crawler rate limit, across instances.** This check runs in the database, under the crawler lock (§5.2). At
+  most 16 reports per crawler are accepted per minute of the receipt clock. A further report gets `429` and changes
+  only `reports_rate_limited`. Sixteen per minute is the legitimate worst case: 4 live sessions at the minimum
+  15 s interval.
+- **Transactions.** One transaction per report, with a 5 s deadline and `lock_timeout` 2 s, on the dedicated
+  telemetry pool. The pool has at most 3 connections: 2 for handlers and 1 reserved for housekeeping (§6.7).
+- **Sessions.** At most **4 live** sessions per crawler, where a session is live if it is not ended and its last
+  advancing report is within the gap limit. At most **64 retained** session rows per crawler (§5.3).
 
 ## 4. Metric inventory and semantics
 
-**Counters** are monotone `uint64` totals since the start of the crawler process (the session). They are never
-reset within a session, and the crawler saturates them at 2^62. Ingest stores **deltas** between consecutive reports
-of a session (§5).
+**Counters** are monotone `uint64` totals since the start of the crawler process (the session), saturated by the
+crawler at 2^62. Ingest stores **deltas** between consecutive reports of a session (§5).
 
 **Gauges** are instantaneous values. For each gauge, a report carries `last`, `min`, `max`, `sum` and `n` over the
-report's interval:
+samples the crawler took during the report's interval:
 
-- A gauge marked **(1 Hz)** is sampled by the crawler every second on the monotonic clock, so `n` is about the
-  interval in seconds.
-- Every other gauge is sampled once when the report is built (`n = 1`, all five values equal).
+- A gauge marked **(1 Hz)** is sampled every second by the sampler goroutine on the monotonic clock.
+- Every other gauge is sampled once when the report is built (`n = 1`).
 
-The mean of a gauge over any period is `Σsum ÷ Σn`; nothing averages averages. A gauge is never summed across time.
+The mean is `Σsum ÷ Σn`. A gauge is never summed across time.
 
-"New" marks instrumentation that does not exist on `master` and is added by this work (plan step 2). Every other
-metric already exists in the code named in the Source column, and telemetry reads it without changing its meaning.
-The local summary line (#70) keeps its format and schedule. Telemetry reads the same atomics independently.
+"New" marks instrumentation that does not exist on `master` and is added by this work. Every other metric already
+exists in the code named in the Source column, and telemetry reads it without changing its meaning. The #70 summary
+line keeps its format, counters and schedule.
 
 ### 4.1 DHT activity
 
@@ -193,30 +266,38 @@ The local summary line (#70) keeps its format and schedule. Telemetry reads the 
 | `dht_results` | counter | **new**, `Pipeline.Offer` | info-hash results handed by the DHT event loop to the pipeline (accepted or dropped) |
 | `dht_messages_received` | counter | **new**, `mainline.Transport` | KRPC messages decoded from the UDP socket |
 | `dht_messages_sent` | counter | **new**, `mainline.Transport` | KRPC messages written to the UDP socket |
-| `dht_udp_read_errors` | counter | **new** atomic next to `stats.IncUDPError(false)` | socket read errors |
-| `dht_udp_write_errors` | counter | **new** atomic next to `stats.IncUDPError(true)` | socket write errors |
-| `dht_bootstraps` | counter | **new** atomic next to `stats.IncBootstrap` | bootstrap rounds |
-| `dht_rt_clearings` | counter | **new** atomic next to `stats.IncRtClearing` | routing-table clearings |
+| `dht_udp_read_errors` | counter | **new** atomic at `stats.IncUDPError(false)` | socket read errors |
+| `dht_udp_write_errors` | counter | **new** atomic at `stats.IncUDPError(true)` | socket write errors |
+| `dht_bootstraps` | counter | **new** atomic at `stats.IncBootstrap` | bootstrap rounds |
+| `dht_rt_clearings` | counter | **new** atomic at `stats.IncRtClearing` | routing-table clearings |
 | `dht_routing_table_nodes` | gauge | **new** accessor (under the table's lock) | nodes in the routing tables of all indexers, summed |
-
-The upstream Prometheus counters stay. The new atomics are incremented at the same call sites, so the two cannot
-disagree about the event. The `go stats.GetInstance()…` goroutines are not touched.
 
 ### 4.2 Existence prechecks
 
+On `master`, `PrecheckUnknown` mixes two things: hashes the server returned as unknown, and hashes admitted during
+the lookup pause without any request. The hashes of a failed request are counted nowhere. Telemetry therefore uses
+**new**, disjoint counters. The existing ones keep their meaning for the summary line.
+
 | Key | Kind | Source | Definition |
 |---|---|---|---|
-| `precheck_requests` | counter | `PrecheckRequests` | `/exists` requests sent |
-| `precheck_hashes` | counter | **new** | hashes sent in those requests |
-| `precheck_existing` | counter | `PrecheckExisting` | hashes classified as stored (skipped) |
-| `precheck_missing` | counter | **new** | hashes classified as missing (admitted for retrieval) |
-| `precheck_unknown` | counter | `PrecheckUnknown` | hashes not classified, admitted fail-open; includes every hash of a failed request |
-| `precheck_errors` | counter | `PrecheckErrors` | requests that failed (transport, non-200, decode) |
-| `precheck_dropped` | counter | `PrecheckDropped` | DHT results dropped because the precheck buffer was full |
+| `precheck_batches` | counter | **new** | batches processed (distinct hashes grouped per batch) |
+| `precheck_requests` | counter | `PrecheckRequests` | `/exists` requests started |
+| `precheck_hashes_sent` | counter | **new** | distinct hashes in started requests |
+| `precheck_existing` | counter | `PrecheckExisting` | sent hashes classified as stored (skipped) |
+| `precheck_missing` | counter | **new** | sent hashes classified as missing (admitted) |
+| `precheck_unknown_response` | counter | **new** | sent hashes the server returned as unknown (admitted fail-open) |
+| `precheck_failed_hashes` | counter | **new** | hashes of a request that failed (admitted fail-open) |
+| `precheck_cancelled_hashes` | counter | **new** | hashes of a request cancelled by shutdown (not admitted) |
+| `precheck_unsent_hashes` | counter | **new** | hashes of a batch processed during the lookup pause, with no request sent (admitted fail-open) |
+| `precheck_errors` | counter | `PrecheckErrors` | requests that failed |
+| `precheck_dropped` | counter | `PrecheckDropped` | DHT results dropped because the precheck buffer was full (never reached a batch) |
 | `precheck_buffer` | gauge (1 Hz) | **new** accessor | results waiting in the precheck batcher |
 
-Conservation: `precheck_hashes = existing + missing + unknown` for every completed request. Statistics-v1 has the
-same rule for `exists_hashes`.
+The conservation identities hold exactly per batch and are tested:
+
+- `precheck_hashes_sent = existing + missing + unknown_response + failed_hashes + cancelled_hashes`;
+- the distinct hashes of all batches equal `precheck_hashes_sent + precheck_unsent_hashes`;
+- the hashes admitted fail-open equal `unknown_response + failed_hashes + unsent_hashes`.
 
 ### 4.3 Metadata retrieval: activity, saturation, outcomes and failure categories
 
@@ -255,14 +336,12 @@ hashes. The charts never stack attempts and hashes together.
 | `queue_checkpoint_incomplete` | counter | `.CheckpointIncomplete` | PASSIVE checkpoints that could not finish |
 | `queue_checkpoint_failures` | counter | `.CheckpointFailures` | failed checkpoints |
 | `queue_append_commits` | counter | `.AppendCommits` | group-commit transactions |
-| `queue_append_commit_ms` | counter | `.AppendCommitNanos` ÷ 10^6 | wall time in those commits (mean commit time = ms ÷ commits) |
+| `queue_append_commit_ms` | counter | `.AppendCommitNanos` ÷ 10^6 | wall time in those commits |
 | `queue_records` | gauge | `.QueueRecords` | records waiting for delivery |
 | `queue_bytes` | gauge | `.QueueBytes` | their payload bytes |
 | `quarantine_records` | gauge | `.QuarantineRecords` | records in local quarantine |
 | `quarantine_bytes` | gauge | `.QuarantineBytes` | their payload bytes |
 | `queue_wal_bytes` | gauge | `.WALBytes` | size of the `-wal` file |
-
-The fill ratio is `(queue_bytes + quarantine_bytes) ÷ config.queue_max_bytes`, computed from the same report.
 
 ### 4.5 Delivery activity and failures
 
@@ -271,14 +350,21 @@ The fill ratio is `(queue_bytes + quarantine_bytes) ÷ config.queue_max_bytes`, 
 | `send_batches` | counter | `SendBatches` | submit requests sent |
 | `send_acked` | counter | `SendAcked` | records acknowledged by `202` |
 | `send_quarantined` | counter | `SendQuarantined` | records quarantined on a recognised record-specific error |
-| `send_retryable` | counter | `SendRetryable` | retryable failures (5xx, 429, timeout, reset) |
+| `send_retryable` | counter | `SendRetryable` | retryable failures |
 | `send_ambiguous` | counter | `SendAmbiguous` | not-acknowledged responses |
 | `send_unauthorized` | counter | `SendUnauthorized` | `401`/`403` |
 | `send_unrecognised` | counter | `SendUnrecognised` | `crawl_send_unrecognised_rejections` |
 | `send_guard_trips` | counter | `SendGuardTrips` | systemic-failure guard activations |
 | `send_bisections` | counter | `SendBisections` | bisection splits |
-| `delivery_oldest_age_s` | gauge, *optional* | **new**: the head row's `EnqueuedAt` remembered by the sender's last `Peek` | age of the oldest queued record; `null` when the queue is empty or nothing was peeked yet. No extra SQLite read |
-| `delivery_failing` | gauge (1 Hz) | **new** accessor on the delivery `health` tracker | 1 while a delivery outage is in progress, else 0. `sum ÷ n` is the share of the interval spent failing |
+| `delivery_oldest_age_s` | gauge, *optional* | **new** (below) | age of the oldest queued record when the report is built |
+| `delivery_failing` | gauge (1 Hz) | **new** accessor on the delivery `health` tracker | 1 while a delivery outage is in progress; `sum ÷ n` is the share of samples taken while failing |
+
+**`delivery_oldest_age_s` is never stale.** The sender remembers the queue id and `EnqueuedAt` of the head row
+returned by its last `Peek`. Every `Ack` or `Quarantine` that removes that id clears the memory. The gauge is reported
+only while the remembered head is still in the queue, and it is computed at build time as
+`max(0, now − EnqueuedAt)`. The queue is FIFO by id, so a remembered head that is still present is still the oldest
+row, however long ago it was peeked. When the memory is cleared, or the queue is empty, the gauge is `null`
+("unknown"), never an old value. No extra SQLite read is made.
 
 ### 4.6 Egress filtering
 
@@ -288,36 +374,36 @@ The fill ratio is `(queue_bytes + quarantine_bytes) ÷ config.queue_max_bytes`, 
 | `egress_refused_udp` | counter | `Policy.Counts` | UDP sends refused |
 | `egress_refused_tcp` | counter | `Policy.Counts` | TCP dials refused |
 
-Only counts. A refused address is never reported (A12).
-
 ### 4.7 Runtime resource usage and uptime
 
 | Key | Kind | Source | Definition |
 |---|---|---|---|
-| `cpu_ms` | counter | `syscall.Getrusage(RUSAGE_SELF)`, user + system | process CPU time. Cores used = Δ`cpu_ms` ÷ Δcovered ms |
+| `cpu_ms` | counter | `syscall.Getrusage(RUSAGE_SELF)`, user + system | process CPU time |
 | `gc_cycles` | counter | `runtime/metrics` `/gc/cycles/total:gc-cycles` | completed GC cycles |
 | `go_memory_bytes` | gauge | `/memory/classes/total:bytes` | memory mapped by the Go runtime |
 | `heap_live_bytes` | gauge | `/gc/heap/live:bytes` | live heap after the last GC |
 | `goroutines` | gauge | `/sched/goroutines:goroutines` | goroutines |
-| `rss_bytes` | gauge, *optional* | Linux `/proc/self/statm` | resident set size; `null` elsewhere or on read failure |
+| `rss_bytes` | gauge, *optional* | Linux `/proc/self/statm` | resident set size; `null` elsewhere or on failure |
 | `open_fds` | gauge, *optional* | Linux, count of `/proc/self/fd` entries | open file descriptors; `null` elsewhere or on failure |
 
-`uptime_ms` is a top-level field. It is shown as "up for …", and sessions started per bucket are drawn as restart
-markers (§6.3). The collector uses `runtime/metrics`, not `runtime.ReadMemStats`, so a report never stops the world.
+`uptime_ms` is top-level. Restarts are drawn from `sessions_started` (§6.2). The collector never calls
+`runtime.ReadMemStats`.
 
 ### 4.8 Telemetry self-observation
 
 | Key | Kind | Source | Definition |
 |---|---|---|---|
-| `telemetry_failed` | counter | **new** | reports that were not acknowledged (any non-`202`) |
-| `telemetry_skipped` | counter | **new** | ticks skipped because the previous report was still in flight, or during a pause |
+| `telemetry_failed` | counter | **new** | transmitted reports that were not acknowledged with `202` (failure, timeout or ambiguous) |
+| `telemetry_paused_ticks` | counter | **new** | ticks without a report because the reporter was paused (§7.3) |
 
-Ingest counts what it received in the latest row (§6.4): stored, duplicate, stale, rebaselined, missing by sequence
-gap, and refused sessions.
+**`seq` counts transmitted reports only.** A sequence number is assigned when a report is built, and a report is
+built only to be transmitted at once. A paused tick builds nothing and consumes no number. A sequence gap seen by
+ingest (`reports_missing`) is therefore the number of reports that were transmitted but not stored: lost in transit,
+refused by a `5xx`, or timed out. It never counts paused ticks. Ingest's receipt diagnostics are listed in §6.2.
 
 ### 4.9 Version and effective non-secret configuration (A10)
 
-`build`, all required. The grammar is checked by ingest and pinned in SQL `CHECK`s:
+`build`, all required. The grammar is checked by ingest and pinned in SQL `CHECK`s (U1):
 
 | Key | Grammar | Source |
 |---|---|---|
@@ -326,8 +412,8 @@ gap, and refused sessions.
 | `go` | `^go[0-9][0-9a-z.+-]{0,31}$` | `runtime.Version()` |
 | `os`, `arch` | `^[a-z0-9]{1,16}$` | `runtime.GOOS`, `runtime.GOARCH` |
 
-`config` holds numbers and booleans only. These are the effective values after defaults, environment, file and flags
-are applied:
+`config` holds numbers and booleans only (U4). These are the effective values after defaults, environment, file and
+flags are applied:
 
 | Key | Type | Option |
 |---|---|---|
@@ -337,543 +423,777 @@ are applied:
 | `leech_max_n` | int | `--leech-max-n` |
 | `max_rps` | int | `--max-rps` |
 | `indexer_max_neighbors` | int | `--indexer-max-neighbors` |
-| `indexer_count` | int | number of `--indexer-addr` values (**count only**) |
-| `bootstrap_node_count` | int | number of `--bootstrap-node` values (count only) |
-| `filter_allowlist` | bool | `--filter-nodes-cidrs` non-empty (allowlist mode) |
-| `filter_cidr_count` | int | number of allowlist CIDRs (count only) |
-| `deny_cidr_count` | int | number of `--deny-cidrs` (count only) |
+| `indexer_count` | int | number of `--indexer-addr` values |
+| `bootstrap_node_count` | int | number of `--bootstrap-node` values |
+| `filter_allowlist` | bool | `--filter-nodes-cidrs` non-empty |
+| `filter_cidr_count` | int | number of allowlist CIDRs |
+| `deny_cidr_count` | int | number of `--deny-cidrs` |
 | `allow_non_global` | bool | `--allow-non-global-addrs` |
 | `queue_max_bytes` | int | `--queue-max-bytes` |
 | `log_level` | enum `debug\|info\|warn\|error` | `--log-level` |
 | `summary_interval_s` | int | `--summary-interval` |
-| `pyroscope_enabled` | bool | `--pyroscope` non-empty (the URL is **not** sent) |
+| `pyroscope_enabled` | bool | `--pyroscope` non-empty (the URL is not sent) |
 
 The following are never sent:
 
 - the ingest URL and token;
-- the queue directory path;
-- the indexer listen addresses, bootstrap host names and CIDR lists themselves;
+- the queue directory;
+- indexer addresses, bootstrap host names and CIDR lists;
 - the Pyroscope URL;
-- anything from the environment that is not in this table.
+- anything not in this table.
 
-Counts only is recommendation **U4**.
+**Totals:** 59 counters and 15 gauges.
 
-## 5. Ingest semantics: deduplication, deltas, restarts and missing samples
+## 5. Ingest semantics
 
-### 5.1 Buckets and the clock
+### 5.1 Clock, buckets and ordering
 
-A report is attributed to the UTC minute in which **ingest received it**, using ingest's clock. The 5-minute and
-hourly buckets are derived from that minute. The crawler's `sent_at` is never a bucket key, because crawler clocks are
-untrusted. Ingest only records the skew (`sent_at` − receipt time) in the latest row for display. The *length* of
-time a report covers comes from the crawler's monotonic clock (`interval_ms`, or the uptime difference, §5.2).
-Network delay therefore never distorts rates.
+- **Receipt time.** Each report gets one receipt time, `received_at`, taken from the **PostgreSQL clock** inside its
+  transaction, after the per-crawler lock (§5.2) is held:
+  `received_at = GREATEST(clock_timestamp(), last_received_at + 1 µs)`, where `last_received_at` is the crawler's
+  previous receipt time (any result). There is one clock for every ingest instance. Under the lock, `received_at` is
+  strictly increasing per crawler even if the database clock steps back. A backward step merely puts reports into the
+  latest minute.
+- **Buckets.** A report is attributed to the UTC minute of `received_at`. The 5-minute and hourly buckets derive from
+  that minute.
+- **The crawler clock.** `sent_at` is never a bucket key. It is used for two things only:
+  - the clock skew shown on the page;
+  - the initial-report window check (§5.3).
+- **Report intervals.** The *length* of time a report covers comes from the crawler's monotonic clock:
+  `covered = uptime_ms − last_uptime_ms` of the session, or `uptime_ms` for an accepted initial report. The interval
+  of a stored report is `[received_at − covered, received_at]`.
+- **Latest-snapshot ordering.** The latest snapshot (§5.4) is the advancing report with the greatest `received_at`.
+  Reports of one crawler commit one after another under the crawler lock, and `received_at` increases strictly, so
+  this ordering is total and deterministic. It does not depend on which session or ingest instance a report came
+  through.
 
-### 5.2 Per-session state and the decision table
+### 5.2 The per-crawler lock
 
-Ingest keeps one row per `(crawler_id, session_id)` (`crawler_telemetry_session`). The row holds `last_seq`,
-`last_uptime_ms`, `last_received_at`, `ended` and the last cumulative value of every counter. The handler's
-transaction locks that row (`SELECT … FOR UPDATE`, or `INSERT … ON CONFLICT DO NOTHING` followed by the lock). The
-transaction is therefore serialised per session across concurrent requests and across ingest instances.
+Every report transaction first runs:
+
+```sql
+INSERT INTO magnetico_stats.crawler_telemetry_state (crawler_id) VALUES ($1) ON CONFLICT DO NOTHING;
+SELECT … FROM magnetico_stats.crawler_telemetry_state WHERE crawler_id = $1 FOR UPDATE;
+```
+
+This serialises all reports of one crawler across sessions and ingest instances, and makes three things atomic per
+crawler:
+
+- the live-session limit;
+- the retained-session cap;
+- the database rate window.
+
+Different crawlers never wait on each other. The `lock_timeout` is 2 s; a lock wait that exceeds it gets
+`503 storage_unavailable`, and the next report covers the period.
+
+### 5.3 Session decision table and the deduplication guarantee
+
+Ingest keeps one row per `(crawler_id, session_id)` (`crawler_telemetry_session`). The row holds:
+
+- `last_seq`, `last_uptime_ms` and `last_received_at`;
+- `ended`;
+- the last cumulative value of every counter.
+
+**Gap limit:** `G = max(5 × telemetry_interval_s, 15 min)`, using the interval from the report's own `config`.
 
 | Situation | Result | Effect |
 |---|---|---|
-| unknown session, `seq = 1` | `stored` | delta = the cumulative counters (the process started from zero); covered = `uptime_ms`; `sessions_started += 1` |
-| unknown session, `seq > 1` | `rebaselined` | **no delta is stored.** Only the session row is created. This happens when ingest missed the session's first reports, or after the session row was pruned. Ingest cannot tell which, so it never risks counting a period twice and never attributes an unknown period. Counted in `reports_rebaselined` |
-| known session, `seq = last_seq` | `duplicate` | nothing changes (a retried or replayed report) |
-| known session, `seq < last_seq` | `stale` | nothing changes. Its counts are already contained in the newer cumulative values |
-| known session, `seq > last_seq`, every counter ≥ its last value, `uptime_ms > last_uptime_ms` | `stored` | delta = current − last; covered = `uptime_ms − last_uptime_ms`; `reports_missing += seq − last_seq − 1` |
-| known session, `seq > last_seq`, but a counter decreased or uptime did not grow | `rebaselined` | a reset inside one session, which only a defect can cause. Nothing is stored; the state is replaced; `counter_resets += 1` |
-| covered time longer than the gap limit (**U3**: max(5 × interval, 15 min)) | `rebaselined` | the delta spans a long gap. It is not stored, so it is not attributed to one bucket; the state advances. The gap stays visible as missing minutes |
-| `final = true` | as above | the session row is marked `ended`, and the page shows "stopped" instead of "not reporting" (§8.4) |
+| database rate window full (§3.3) | `429` | `reports_rate_limited += 1` only |
+| unknown session, `seq = 1`, `uptime_ms ≤ G`, \|`sent_at` − `received_at`\| ≤ 24 h, admission allowed (below) | `stored` | delta = the cumulative counters; covered = `uptime_ms`; session row created; `sessions_started += 1` |
+| unknown session, `seq = 1`, but `uptime_ms > G` or the clock window fails | `rebaselined` | session row created; no delta stored. The **gap limit applies to initial reports**: a first report that covers a long time, for example after a pause from process start, is not attributed to one bucket |
+| unknown session, `seq > 1`, admission allowed | `rebaselined` | session row created; no delta stored. Ingest never attributes a period it cannot bound by a previous report it stored |
+| unknown session, admission refused: 4 live sessions, or 64 retained rows | `refused` | no session row; `reports_refused_sessions += 1` |
+| known session, `ended` | `duplicate` if `seq = last_seq`, else `ended` | no change except `reports_duplicate` or `reports_after_end` |
+| known session, `seq = last_seq` | `duplicate` | `reports_duplicate += 1` only |
+| known session, `seq < last_seq` | `stale` | `reports_stale += 1` only (its counts are contained in the newer cumulative values) |
+| known session, `seq > last_seq`, counters non-decreasing, `uptime_ms > last_uptime_ms`, covered ≤ `G` | `stored` | delta = current − last; `reports_missing += seq − last_seq − 1` |
+| known session, `seq > last_seq`, covered > `G` | `rebaselined` | the state advances; no delta stored; the gap stays visible |
+| known session, `seq > last_seq`, a counter decreased or uptime did not grow | `rebaselined` | the state is replaced; `counter_resets += 1` (only a defect can cause it) |
+
+A `final = true` report that is `stored` or `rebaselined` sets the session's `ended`.
+
+**Session admission.** This runs under the crawler lock, so it holds across ingest instances.
+
+- A new session is admitted only while the crawler has fewer than **4 live** sessions. A session is live if it is not
+  ended and its `last_received_at ≥ received_at − G`.
+- A new session also needs fewer than **64 retained** session rows for the crawler.
+- At the cap, the new session is **refused, never evicting** a retained row, because eviction would shorten another
+  session's replay protection.
+- Session rows are deleted only by housekeeping, 48 h after their `last_received_at` (§6.7).
+- Retained session state is therefore at most 64 rows per crawler. With about 70 bigints a row is about 0.6 KiB, so
+  that is about 40 KiB per crawler, for the crawlers in the registry.
+
+**Deduplication guarantee (stated with its horizon).**
+
+1. While a session's row is retained, each report of that session changes the time series at most once.
+   - Only a report with `seq > last_seq` stores anything, and it is decided under the crawler lock.
+   - Equal or lower sequence numbers are no-ops.
+   - Reports after `final` are no-ops.
+2. A session's row is retained for **H = 48 h** after its last advancing report (`last_received_at`). The cap refuses new sessions
+   instead of evicting rows, so no row is removed earlier.
+3. After the row is gone, a replayed report of that session:
+   - with `seq > 1` is `rebaselined` and stores nothing;
+   - with `seq = 1` stores a delta only if |`sent_at` − `received_at`| ≤ 24 h.
+
+   Suppose the original `seq = 1` report was received at T₀ with a crawler clock error e. It was accepted only if
+   |e| ≤ 24 h, and its row lives until at least T₀ + 48 h. A replay at T′ > T₀ + 48 h would need
+   |T₀ + e − T′| ≤ 24 h, which is impossible. A replay of an accepted initial report can therefore never be counted
+   again.
+4. **Not claimed.** There is no protection against a second, *different* process that reuses a session UUID: a
+   random UUIDv4 makes that practically impossible, and the protocol does not defend against it.
+5. **Cost of the window check.** A crawler whose clock is wrong by more than 24 h loses the counts of its first report
+   interval (rebaselined), not of later reports. The page shows the skew.
 
 **Why this satisfies A5.**
 
-- *Missing samples.* When a report is lost (crawler drop, ingest unavailable), the minutes it would have filled have
-  no row: a gap. The next report's delta covers the whole time since the last stored report. It is stored **once**, in
-  the receipt minute, with its true `covered_ms`. It is never divided among the missing minutes. Rates are
-  Σdelta ÷ Σcovered, so they stay correct over any period. Counts per bucket can show the accumulated amount in the
-  receipt bucket, and the chart marks that bucket as *spans a gap* (§8.3).
-- *Fabrication.* No row is ever written for a minute in which no report was received. No row is ever written from
-  data that ingest cannot attribute to a known previous report.
-- *Restarts.* A crawler restart is a new session that starts from zero. An ingest restart loses nothing, because the
-  state is in PostgreSQL. An ingest outage only produces gaps and longer deltas.
-- *Repeated reports.* `duplicate` and `stale` are no-ops, decided under the row lock, so a report replayed to two
-  ingest instances counts once.
+- *Missing samples.* A lost or refused report leaves the minutes it would have filled without a row: a gap. The next
+  stored report's delta covers the time since the last stored report. It is stored **once**, in the receipt minute,
+  with its true counter duration, and never divided among the missing minutes. Beyond `G` it is not stored at all.
+- *Fabrication.* No counter row is written for a minute without a stored report, and no delta is stored that is not
+  bounded by a previously stored report or by the process start.
 
-### 5.3 What a stored report writes
+### 5.4 Advancing reports and the latest snapshot
 
-One transaction, in a fixed order to avoid deadlocks:
+An **advancing** report is one that is `stored` or `rebaselined`. These are the only reports that move a session's
+state forward.
 
-1. Lock the session row.
-2. Decide (§5.2).
-3. Upsert the minute row of `(crawler_id, minute)`.
-4. Upsert the 5-minute row.
-5. Upsert the hourly row.
-6. Upsert the latest row (`crawler_telemetry_latest`) for configuration, version, gauges' `last` and receipt counters.
-7. Update the session row.
-8. `COMMIT`, then respond `202`.
+| Data | Updated by |
+|---|---|
+| time-series rows (minute, 5 min, hour) | `stored` only |
+| session row | advancing reports |
+| **latest snapshot** (`crawler_telemetry_latest`): configuration, build, gauges' `last`, uptime, session id, `ended`, `last_report_at` (freshness) | advancing reports only, by the ordering of §5.1 |
+| receipt diagnostics (`crawler_telemetry_state`): counts per result, `last_received_at`, rate window | every report that reached the transaction |
 
-The merge rules are the same for all three resolutions (A8):
+A duplicate, stale, ended, refused or rate-limited report never changes the snapshot. In particular it never moves
+the freshness clock, never revives a stopped crawler and never overwrites a configuration that a newer report set.
 
-- counters add;
-- `covered_ms` and `reports` add;
-- for each gauge: `min` = `LEAST`, `max` = `GREATEST`, `sum` and `n` add;
-- `sessions_started`, `gap_reports` (stored reports whose covered time is more than 1.5 × `interval_ms`) and
-  `concurrent` (more than one live session reported into the bucket) add.
+### 5.5 Overlapping sessions
 
-The 5-minute and hourly rows are written in the same transaction instead of by a later roll-up job. Every
-resolution is therefore consistent at every commit and needs no catch-up after restarts or outages. The cost is
-three small upserts per report, against one per report plus a periodic job. This follows the hour/day/month
-precedent of statistics-v1 §7.
+Two sessions *overlap* when one process starts before the other stops. A correct deployment never has this. When it
+happens, two processes are running with the same credential.
 
-A `duplicate`, `stale` or `rebaselined` report updates only the latest row's receipt counters, `last_report_at` and
-the configuration snapshot, plus the session row for `rebaselined`. A refused report (§3.1) writes nothing.
+- **Detection.** A stored report is **concurrent** when another session of the crawler has
+  `last_received_at > received_at − covered`, meaning the other session reported inside this report's interval. The
+  check runs under the crawler lock over at most 64 rows.
+- **Restarts are not concurrent.** A crash restart is not flagged, because the old process cannot report after the
+  new one started.
+- **Approximation.** The first overlapping report of the *earlier* session can stay unflagged, until the later
+  session has reported once. Its bucket then holds only the earlier session's own counts and duration, so its rate
+  stays unambiguous.
+- **Storage.** Counters of overlapping sessions are added, which is correct for the credential's total. Each bucket
+  counts its concurrent reports in `concurrent`.
+- **Display.** In a bucket with `concurrent > 0` the derived values would be ambiguous: Σdelta ÷ Σcounter_ms is a
+  per-session average rather than a total, and gauges mix processes. The page therefore **suppresses** rates,
+  coverage and every gauge statistic for that bucket and shows the note `concurrent_sessions` (§8.3). Counts stay
+  visible. This is the owner's U9 correction: suppression instead of per-session series.
 
-### 5.4 Several sessions under one credential
+### 5.6 What a stored report writes
 
-One credential is meant to run one crawler process. If an operator runs two processes with the same token (a
-misconfiguration), each process has its own session, and §5.2 applies to each separately:
+One transaction, in a fixed order:
 
-- counters of both are added into the same buckets, which is correct for "this credential";
-- gauges merge by min/avg/max, which mixes the two processes;
-- every bucket where two live sessions reported carries `concurrent > 0`, and the page warns: "more than one process
-  is reporting with this crawler's credential".
+1. crawler lock (§5.2);
+2. receipt time;
+3. rate window;
+4. session row lock and decision;
+5. for `stored`:
+   - upsert the minute, 5-minute and hourly rows of the receipt buckets: counters, `counter_ms`, `reports`,
+     `sessions_started`, `gap_reports`, `concurrent`, gauges;
+   - add the report's temporal coverage to the receipt buckets and to existing earlier buckets (§6.3);
+6. latest snapshot (advancing reports);
+7. session row;
+8. receipt diagnostics;
+9. `COMMIT`, then `202`.
 
-At most 4 sessions per crawler may be live, meaning they reported within the gap limit. A report from a fifth is
-refused (§3.3). Recommendation **U9**.
+Merge rules for every resolution (A8):
 
-### 5.5 Counter limits and arithmetic
+- counters, `counter_ms`, `reports`, `sessions_started`, `gap_reports`, `concurrent` and gauge `sum` and `n` add,
+  saturating (§5.7);
+- gauge `min` is `LEAST`, gauge `max` is `GREATEST`;
+- `observed_ms` adds, capped at the bucket length.
 
-Deltas and sums saturate at 2^62 in SQL (`LEAST(a + b, 4611686018427387904)`), as in statistics-v1. Gauge `sum`
-values use `bigint`. A 15 min report of a 2^40-byte gauge sampled at 1 Hz is far below the limit.
+A `gap_report` is a stored report with covered > 1.5 × `telemetry_interval_s`.
+
+### 5.7 Safe arithmetic
+
+All stored integers are `bigint` and non-negative, with **cap C = 2^62**. `LEAST(a + b, C)` is not used, because
+`a + b` can overflow before `LEAST` applies. An addition of two values a, b ∈ [0, C] is written as:
+
+```sql
+CASE WHEN b > 4611686018427387904 - a THEN 4611686018427387904 ELSE a + b END
+```
+
+Because a ≤ C, `C − a ≥ 0` never overflows, and the result is at most C. The handler's SQL is generated from the
+inventory, so every addition uses this form. Each bucket counts saturated additions in `saturated`, and the page
+marks such a bucket. Rows are protected as follows:
+
+- **Deltas** are computed in Go as `uint64` differences of validated values ≤ C, so they are ≤ C.
+- **Gauge values** are ≤ 2^44 and report sums are < 2^57 (§3.1). Bucket sums and `n` saturate at C, so they cannot
+  overflow.
+- **`counter_ms` and `observed_ms`** are sums of covered times ≤ 10 years in ms, about 3.2·10^11 each. `counter_ms`
+  saturates at C. `observed_ms` is capped at the bucket length.
+- **Timestamps.** `received_at − uptime_ms` (session start) stays within ±10 years of the receipt time.
+  `clock_skew_ms = sent_at − received_at` is bounded by the `sent_at` range, about ±2.6·10^12 ms.
+- **`CHECK` constraints** enforce 0 ≤ every stored integer ≤ C, `<g>_min ≤ <g>_max` when `<g>_n > 0`, and the bucket
+  alignment. A row that would violate them is refused, so an arithmetic defect cannot write a wrapped value.
+
+Tests cover each bound at C − 1, C and C + 1 (validation refuses above C), saturation in every resolution, and the
+`CHECK` refusals (§12).
 
 ## 6. Database schema (`magnetico_stats`, one #73 migration)
 
 ### 6.1 The migration
 
-- File: `internal/opstats/migrations/<UTC timestamp at implementation>__add_crawler_telemetry.go`. Its identifier
-  sorts after the baseline `2026_11_28_161112__rc2_baseline_magnetico_stats` and is globally unique (D14). Its
-  SHA-256 is added to `checksums.txt`.
-- `Up`: `schemamig.SQL(...)` with the literal `CREATE TABLE` and `CREATE INDEX` statements of §6.2. There is no
-  procedural code and no data backfill, because there is nothing to backfill.
-- `Down`: `schemamig.SQL` with `DROP TABLE` for the five tables. `DataLoss: "drops every crawler telemetry sample,
-  aggregate, session and latest snapshot"`. It is reversible with `migrate schema down <id>`, after which an older
-  ingest runs again.
-- The file refers only to itself and to the allowed helpers (`internal/repocheck`). The generation marker
-  `stats_version` stays 1.
-- The authoring rule (§11 of the #73 plan) is satisfied: the migration is additive and touches no existing table, so
-  an RC2-era writer of `agg_*` is unaffected.
-- Applied by ingest at startup (statistics-v1 §6 amendment). A failure disables statistics and telemetry, and
-  ingestion continues. It can also be applied with `migrate schema up --schema magnetico_stats`.
+- **File:** `internal/opstats/migrations/<UTC timestamp at implementation>__add_crawler_telemetry.go`. Its identifier
+  sorts after `2026_11_28_161112__rc2_baseline_magnetico_stats` and is globally unique (D14). Its checksum is added
+  to `checksums.txt`.
+- **Up:** `schemamig.SQL(...)` with the literal DDL of §6.2: six tables and no secondary index (§6.7). There is no
+  procedural code, no function and no backfill.
+- **Down:** `schemamig.SQL` with `DROP TABLE` for the six tables. Its `DataLoss` text is "drops every crawler telemetry
+  sample, aggregate, session, state and latest snapshot".
+- **Rules.** The file refers only to itself and the allowed helpers. `stats_version` stays 1. The migration is
+  additive (authoring rule, #73 plan §11).
+- **Application:** by ingest at startup, or with `migrate schema up --schema magnetico_stats`. #73's whole-schema
+  status applies unchanged (§6.8).
 
 ### 6.2 Tables
 
-All tables obey statistics-v1 §6:
-
-- fixed-width numerics and timestamps;
-- no `bytea`, no JSON, no label, no foreign key;
-- `CHECK` constraints for alignment, non-negativity and `min ≤ max`.
-
-The single exception is the five short version strings of `crawler_telemetry_latest`, which need owner approval
-(**U1**). Columns are listed by group; the exact DDL is generated by the plan from the inventory of §4. One Go table
-holds the inventory, and both the migration test and the documentation test compare against it.
+Fixed-width numerics, timestamps and booleans only, with no `bytea`, JSON, label or foreign key. The single exception
+is the five `build_*` `text` columns, each with a grammar `CHECK` (U1, approved). The exact DDL is generated once from
+the inventory of §4 and frozen as literals in the migration file. A test compares the DDL with the inventory.
 
 ```sql
--- Samples and aggregates: three tables with identical columns.
-CREATE TABLE magnetico_stats.crawler_telemetry_minute (
-  crawler_id     uuid        NOT NULL,
-  bucket_start   timestamptz NOT NULL,      -- UTC minute (5-minute / hour in the other two tables)
-  covered_ms     bigint      NOT NULL,      -- Σ covered time of the stored reports
-  reports        integer     NOT NULL,      -- stored reports merged into the bucket
-  sessions_started integer   NOT NULL,      -- restarts beginning in the bucket
-  gap_reports    integer     NOT NULL,      -- stored reports whose covered time > 1.5 × interval
-  concurrent     integer     NOT NULL,      -- merges while another live session existed
-  -- one bigint per counter of §4 (delta), named as the report key: dht_results, …, telemetry_skipped
-  -- four columns per gauge of §4: <g>_min, <g>_max, <g>_sum bigint NULL, <g>_n integer NOT NULL DEFAULT 0
-  --   (an optional gauge reported as null contributes nothing; <g>_n = 0 means "not measured in the bucket")
-  PRIMARY KEY (crawler_id, bucket_start),
-  CHECK (bucket_start = date_trunc('minute', bucket_start AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),
-  CHECK (covered_ms >= 0 AND reports >= 1 AND …all counters >= 0…),
-  CHECK (…for each gauge: <g>_n = 0 OR <g>_min <= <g>_max…)
-);
-CREATE TABLE magnetico_stats.crawler_telemetry_5min (… same, CHECK alignment on 5 minutes …);
-CREATE TABLE magnetico_stats.crawler_telemetry_hour (… same, CHECK alignment on the hour …);
-
--- Deduplication state: one row per live or recently seen process session.
-CREATE TABLE magnetico_stats.crawler_telemetry_session (
+-- Samples and aggregates: three tables with identical columns; alignment CHECK per resolution.
+CREATE TABLE magnetico_stats.crawler_telemetry_minute (            -- also _5min, _hour
   crawler_id       uuid        NOT NULL,
-  session_id       uuid        NOT NULL,
+  bucket_start     timestamptz NOT NULL,
+  counter_ms       bigint      NOT NULL,   -- Σ counter duration of the stored reports received in the bucket
+  observed_ms      bigint      NOT NULL,   -- temporal coverage of the bucket's own wall-clock window (§6.3)
+  reports          bigint      NOT NULL,   -- stored reports received in the bucket (≥ 1)
+  sessions_started bigint      NOT NULL,
+  gap_reports      bigint      NOT NULL,
+  concurrent       bigint      NOT NULL,
+  saturated        bigint      NOT NULL,
+  -- one bigint per counter of §4 (delta), named as the report key
+  -- per gauge of §4: <g>_min bigint, <g>_max bigint, <g>_sum bigint, <g>_n bigint NOT NULL DEFAULT 0
+  PRIMARY KEY (crawler_id, bucket_start),
+  CHECK (alignment), CHECK (0 <= every bigint <= 4611686018427387904), CHECK (reports >= 1),
+  CHECK (observed_ms <= bucket length in ms), CHECK (<g>_n = 0 OR <g>_min <= <g>_max …)
+);
+
+-- Per-crawler lock row, rate window and receipt diagnostics (§5.2, §5.4).
+CREATE TABLE magnetico_stats.crawler_telemetry_state (
+  crawler_id            uuid PRIMARY KEY,
+  last_received_at      timestamptz,             -- any processed report (strict ordering, §5.1)
+  rate_window_start     timestamptz,             -- minute of the receipt clock
+  rate_window_reports   bigint NOT NULL DEFAULT 0,
+  reports_stored, reports_duplicate, reports_stale, reports_rebaselined, reports_after_end,
+  reports_missing, reports_refused_sessions, reports_rate_limited, counter_resets
+                        bigint NOT NULL DEFAULT 0  -- all CHECK 0..C
+);
+
+-- Deduplication state (§5.3): ≤ 64 rows per crawler, deleted 48 h after last_received_at.
+CREATE TABLE magnetico_stats.crawler_telemetry_session (
+  crawler_id        uuid        NOT NULL,
+  session_id        uuid        NOT NULL,
   first_received_at timestamptz NOT NULL,
-  last_received_at timestamptz NOT NULL,
-  last_seq         bigint      NOT NULL CHECK (last_seq >= 1),
-  last_uptime_ms   bigint      NOT NULL CHECK (last_uptime_ms >= 0),
-  ended            boolean     NOT NULL DEFAULT false,
-  -- one bigint per counter of §4: the last cumulative value (c_<key>)
+  last_received_at  timestamptz NOT NULL,
+  last_seq          bigint      NOT NULL,      -- CHECK 1..C
+  last_uptime_ms    bigint      NOT NULL,      -- CHECK 1..315576000000
+  ended             boolean     NOT NULL DEFAULT false,
+  -- one bigint per counter of §4: the last cumulative value (c_<key>), CHECK 0..C
   PRIMARY KEY (crawler_id, session_id)
 );
 
--- Latest snapshot per crawler (A10): configuration, version, current gauges, receipt counters.
+-- Latest snapshot per crawler (A10), written by advancing reports only (§5.4).
 CREATE TABLE magnetico_stats.crawler_telemetry_latest (
-  crawler_id        uuid        PRIMARY KEY,
-  last_report_at    timestamptz NOT NULL,   -- ingest clock
-  last_session_id   uuid        NOT NULL,
-  session_started_at timestamptz NOT NULL,  -- receipt time minus uptime, derived
-  uptime_ms         bigint      NOT NULL,
-  clock_skew_ms     bigint      NOT NULL,   -- sent_at − receipt time, display only
-  ended             boolean     NOT NULL,
-  build_version     text        NOT NULL CHECK (build_version ~ '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'),
-  build_commit      text        NOT NULL CHECK (build_commit ~ '^([0-9a-f]{7,40}|unknown)$'),
-  build_go          text        NOT NULL CHECK (build_go ~ '^go[0-9][0-9a-z.+-]{0,31}$'),
-  build_os          text        NOT NULL CHECK (build_os ~ '^[a-z0-9]{1,16}$'),
-  build_arch        text        NOT NULL CHECK (build_arch ~ '^[a-z0-9]{1,16}$'),
-  -- one column per config key of §4.9 (integer / bigint / boolean; log_level smallint 0..3)
-  -- one column per gauge of §4: <g>_last (NULL when not measured)
-  reports_stored, reports_duplicate, reports_stale, reports_rebaselined, reports_missing,
-  reports_refused_sessions, counter_resets  bigint NOT NULL DEFAULT 0
+  crawler_id         uuid        PRIMARY KEY,
+  last_report_at     timestamptz NOT NULL,   -- received_at of the newest advancing report (freshness)
+  session_id         uuid        NOT NULL,
+  seq                bigint      NOT NULL,
+  session_started_at timestamptz NOT NULL,   -- received_at − uptime_ms
+  uptime_ms          bigint      NOT NULL,
+  clock_skew_ms      bigint      NOT NULL,   -- sent_at − received_at; CHECK within ±2,600,000,000,000
+  ended              boolean     NOT NULL,
+  build_version text NOT NULL CHECK (build_version ~ '^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$'),
+  build_commit  text NOT NULL CHECK (build_commit  ~ '^([0-9a-f]{7,40}|unknown)$'),
+  build_go      text NOT NULL CHECK (build_go      ~ '^go[0-9][0-9a-z.+-]{0,31}$'),
+  build_os      text NOT NULL CHECK (build_os      ~ '^[a-z0-9]{1,16}$'),
+  build_arch    text NOT NULL CHECK (build_arch    ~ '^[a-z0-9]{1,16}$'),
+  -- one column per config key of §4.9 (bigint / boolean; log_level smallint 0..3)
+  -- per gauge of §4: <g>_last bigint NULL (NULL = not measured), CHECK 0..2^44
 );
 ```
 
-Indexes: the primary keys serve every read (one crawler, one time range) and the per-crawler retention scan. No
-secondary index is planned. The retention `DELETE` by `bucket_start` alone (§6.5) scans the table, and that scan is
-measured (plan step 9). If it is too slow, a `bucket_start` index is added in the same migration before it is
-published.
+That is six tables:
 
-### 6.3 Derived values (never stored)
+- three time-series tables (minute, 5 min, hour);
+- `crawler_telemetry_state`;
+- `crawler_telemetry_session`;
+- `crawler_telemetry_latest`.
 
-- **Rate** of a counter over a bucket or period: Σdelta ÷ (Σ`covered_ms` ÷ 1000) per second. It is unavailable
-  when `covered_ms = 0`.
-- **Coverage** of a bucket: `min(covered_ms, bucket length) ÷ bucket length`. Below 1 the bucket is drawn as
-  partial.
-- **Gauge mean**: Σsum ÷ Σn.
-- **Saturation**: `leech_active` mean and max ÷ `leech_max_active`.
-- **Queue fill**: `(queue_bytes + quarantine_bytes) ÷ queue_max_bytes`.
-- **CPU cores**: Δ`cpu_ms` ÷ `covered_ms`.
+### 6.3 Counter duration, temporal coverage and gauge coverage
 
-These use the configuration from the latest row. That row may be newer than the bucket (A10 keeps no history). The
-page says so where it matters: saturation and fill are labelled "against the current limit".
+These are three different quantities, and the page never mixes them.
 
-### 6.4 Privacy
+- **Counter duration (`counter_ms`).** The bucket holds the counter deltas of the stored reports **received** in it.
+  Their intervals end inside the bucket but may begin before it. `counter_ms` is the sum of their lengths, which can
+  exceed the bucket length.
+- **Rate.** The rate of a counter over one or more buckets is Σdelta ÷ (Σ`counter_ms` ÷ 1000). It is the average rate
+  over the **observed report intervals** attributed to those buckets. It is not necessarily the throughput within the
+  buckets' wall-clock windows, although over a range much longer than one interval the two converge. It is
+  unavailable when Σ`counter_ms` = 0 and suppressed when `concurrent > 0` (§5.5).
+- **Temporal coverage (`observed_ms`)** says how much of the bucket's **own wall-clock window** some stored report
+  observed. Each stored report adds `|[received_at − covered, received_at] ∩ [bucket_start, bucket_end)|` in two
+  places:
+  - to its receipt bucket;
+  - **to earlier buckets whose rows already exist** (`UPDATE`, never `INSERT`).
 
-No column holds a payload, info hash, name, path, address, credential or digest. The crawler is identified by its
-UUID only. The latest row never stores the client address: `crawler_activity.last_ip` stays the only address and is
-updated by delivery only (**U10**). A schema test pins the column types:
+  A report's interval reaches back at most `G`, so this touches at most 76 minute rows, 16 five-minute rows and 3
+  hourly rows, in one range `UPDATE` per table, and usually one row each. The sum is capped at the bucket length.
 
-- only `uuid`, `timestamptz`, `bigint`, `integer`, `smallint` and `boolean`;
-- plus exactly the five `build_*` `text` columns, each with its `CHECK`.
+  Consequences:
+  - In steady state, a minute's window is observed partly by the report received in it and partly by the next one,
+    so it reaches full coverage once the next report is stored.
+  - A minute without a stored report has **no row**, so it stays a gap. Coverage is never written into a missing
+    bucket, and no zero is ever implied.
+  - A gap-spanning report adds to its receipt bucket only that bucket's own part of the window. It does not make the
+    bucket look completely observed: the bucket is complete only when its whole window is covered.
+  - Coverage is time. No counter is ever moved between buckets (A5).
+- **Gauge coverage** is independent of both. A bucket's gauge statistics describe the `<g>_n` samples the crawler
+  took during the attributed report intervals. For a 1 Hz gauge the page states the sample count and flags a bucket
+  where `n ÷ (counter_ms ÷ 1000) < 0.9` (the sampler was starved or capped). For report-time gauges it says
+  "n samples taken at report time". `<g>_n = 0` means the gauge was not measured, and nothing is drawn.
 
-### 6.5 Retention (A7)
+### 6.4 Derived values (never stored)
 
-Ingest housekeeping prunes at most every 10 minutes, after a successful statistics flush, on any instance (the
-statement is idempotent):
-
-```sql
-DELETE FROM magnetico_stats.crawler_telemetry_minute
- WHERE ctid = ANY (ARRAY(SELECT ctid FROM magnetico_stats.crawler_telemetry_minute
-                          WHERE bucket_start < now() - interval '30 days' LIMIT 5000));
--- the same for crawler_telemetry_5min with interval '365 days'
--- crawler_telemetry_session: rows with last_received_at < now() - interval '48 hours'
-```
-
-- Each pass runs at most 20 batches per table, under a 10 s deadline.
-- An unfinished backlog continues at the next pass.
-- Hourly rows and latest rows are never pruned.
-- A crawler that is disabled in the registry keeps its history, and so does a crawler whose registry row is gone
-  (there is no removal command; **U5**).
-
-Pruning a session row after 48 h of silence is safe: a later report of that session is `rebaselined` (§5.2), never
-double-counted.
-
-### 6.6 Growth estimate (to be measured, plan step 9)
-
-§4 defines 55 counters and 15 gauges. With 4 columns per gauge and 5 bookkeeping columns, a row has about 122
-columns × 8 B ≈ 1.0 KiB including the header.
-
-| Table | Rows per crawler | Size per crawler |
+| Value | Formula | Suppressed when |
 |---|---|---|
-| minute | 43,200 (30 d) | ~44 MiB |
-| 5 min | 105,120 (365 d) | ~105 MiB |
-| hour | 8,760 per year | ~9 MiB per year, unbounded (A7) |
+| rate | Σdelta ÷ Σcounter_ms | Σcounter_ms = 0; `concurrent > 0` |
+| temporal coverage | observed_ms ÷ bucket length | `concurrent > 0` (overlapping intervals are counted twice) |
+| gauge mean / min / max | Σsum ÷ Σn; LEAST; GREATEST | n = 0; `concurrent > 0` |
+| saturation | `leech_active` mean and max ÷ current `leech_max_active` | as gauges |
+| queue fill | (`queue_bytes` + `quarantine_bytes`) ÷ current `queue_max_bytes` | as gauges |
+| CPU cores | Δ`cpu_ms` ÷ `counter_ms` | as rates |
 
-That is about **150 MiB steady state per crawler**, plus about 9 MiB per year. Indexes add about 10 %. TOAST is not
-involved. The estimate is not a promise; the plan measures it (U13).
+Saturation and fill use the *current* limit from the latest snapshot (A10 keeps no history), and the page labels them
+"against the current limit".
+
+### 6.5 Privacy (scope: telemetry data)
+
+The privacy rules and their tests cover the **telemetry data**: the report format, the six telemetry tables, the
+telemetry JSON route and the telemetry sections of the crawler page.
+
+- No telemetry column, report field or series value holds a payload, info hash, name, path, address, URL, credential
+  or digest. The column-type pin allows only `uuid`, `timestamptz`, `bigint`, `smallint` and `boolean`, plus the five
+  `build_*` `text` columns.
+- The report has no string field outside `build`.
+- The crawler page keeps showing the **existing authorised registry and activity information** of web-v1 §6.1.2 and
+  statistics-v1 §10: the name, the registry dates, and `crawler_activity` with its last address. Telemetry never adds
+  an address. `crawler_activity` stays updated by delivery only (U10). The tests therefore assert "no address *from
+  telemetry*", not "no address on the page".
+
+### 6.6 Growth (approved estimate; measured in the plan)
+
+A row has 59 counters, 15 gauges × 4 columns and 9 bookkeeping columns, about 130 bigint columns or about 1.1 KiB.
+
+| Table | Size per crawler |
+|---|---|
+| minute (30 d) | ~46 MiB |
+| 5 min (365 d) | ~110 MiB |
+| hour | ~9 MiB per year, kept indefinitely |
+| session, state, latest | ≤ 45 KiB together |
+
+That is about 155 MiB steady state per crawler, plus about 9 MiB per year. Revision 1 estimated about 150 MiB, which
+the owner approved (U13).
+
+### 6.7 Retention and housekeeping (separate from the statistics flush)
+
+Telemetry housekeeping is a goroutine of the telemetry subsystem in ingest:
+
+- **Own resources.** It has its own timer (every 10 min ± 1 min of jitter) and the telemetry pool's reserved
+  connection. It never runs inside, waits for, or depends on the statistics flush, and the flush never depends on
+  it.
+- **One instance at a time.** Each pass starts with `pg_try_advisory_xact_lock(advisory.TelemetryHousekeeping)`, a
+  new key in `internal/advisory`. If another instance holds it, the pass is skipped.
+- **Bounded, non-blocking batches.** Each batch is its own short transaction:
+
+  ```sql
+  SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '5s';
+  DELETE FROM magnetico_stats.crawler_telemetry_minute
+   WHERE ctid = ANY (ARRAY(SELECT ctid FROM magnetico_stats.crawler_telemetry_minute
+                            WHERE bucket_start < now() - interval '30 days'
+                            LIMIT 1000 FOR UPDATE SKIP LOCKED));
+  ```
+
+  The same applies to `_5min` (365 days) and `_session` (`last_received_at < now() − 48 h`). At most 20 batches per
+  table per pass, under a 10 s pass deadline. A backlog continues at the next pass. `SKIP LOCKED` means a row locked
+  by a report transaction is never waited for.
+- **Never pruned.** Hourly, state and latest rows are never pruned (A7, U5).
+- **Independent of statistics.** A housekeeping failure is logged once per state and does not change the readiness of
+  telemetry or of the statistics.
+- **No secondary index.** The retention predicate scans the table. The plan measures that scan (C7), and a
+  `bucket_start` index is added before the migration is published if a pass misses its deadline.
+
+### 6.8 Readiness, pending migrations and privileges
+
+- **#73 unchanged.** `magnetico_stats` is *up* only when its history equals the binary's migration list. While the
+  telemetry migration is pending (`…_SCHEMA_AUTO_MIGRATE=false`), or failed, or the history is from a newer release,
+  the **whole schema** is not up. Ingest then disables the ingest statistics (D7, as today), and telemetry answers
+  `503 telemetry_unavailable`. Web shows the whole statistics section as *pending* or *unavailable*, as #73 specifies.
+  Telemetry adds no partial-schema state and does not weaken that contract.
+- **Separate readiness inside an up schema.** With the schema up, ingest evaluates two independent states:
+  - *statistics ready*: the kill switch is off and `MissingPrivileges(RoleIngest, GroupStatistics)` is empty;
+  - *telemetry ready*: the kill switch is off and `MissingPrivileges(RoleIngest, GroupTelemetry)` is empty, and the
+    telemetry store is not in its failure backoff.
+
+  A missing telemetry privilege or a failing telemetry write disables **only telemetry**. The ingest statistics
+  writer keeps running, and the reverse also holds. Web does the same for reading: the telemetry status is separate
+  from the dashboard's statistics status (U6).
 
 ## 7. Crawler behaviour
 
-### 7.1 Configuration
+### 7.1 Configuration (U11, approved)
 
 | Option | Env / YAML / flag | Default | Validation |
 |---|---|---|---|
-| reporting interval | `MAGNETICO_CRAWL_TELEMETRY_INTERVAL`, `telemetryInterval`, `--telemetry-interval` | `60s` (A2) | `15s` ≤ value ≤ `15m` |
+| reporting interval | `MAGNETICO_CRAWL_TELEMETRY_INTERVAL`, `telemetryInterval`, `--telemetry-interval` | `60s` | `15s` ≤ value ≤ `15m` |
 | disable telemetry | `MAGNETICO_CRAWL_TELEMETRY_DISABLED`, `telemetryDisabled`, `--telemetry-disabled` | `false` | boolean |
 
-Telemetry uses the existing ingest URL and token, so it has no second credential and no second URL. **U11**
-covers the bounds and the separate switch.
+Telemetry uses the existing ingest URL and token.
 
 ### 7.2 Collection
 
-- Every metric source is an atomic counter or an existing accessor. No lock is added to a hot path (DHT loop, leech,
-  enqueue, sender).
-- The 1 Hz sampler reads three cheap values (`Sink.Active()`, the precheck buffer length and the delivery health
-  flag) into a fixed array of accumulators.
-- `crawlqueue.Stats()` (which `stat`s the WAL file), `runtime/metrics`, `getrusage` and `/proc` are read **once per
-  report**.
-- Memory is fixed: one report struct, about 4 KiB encoded. Nothing grows with traffic, and no per-hash or per-peer
-  state exists.
+- Sources are atomics or existing accessors. No lock is added to a hot path.
+- **Sampler goroutine.** Every second on the monotonic clock it reads `Sink.Active()`, the precheck buffer length and
+  the delivery-health flag. It adds them to fixed accumulators under a small mutex that is held for nanoseconds.
+  An accumulator stops adding after 7,200 samples per report, which happens only during long pauses, and keeps the
+  min and max of the samples it took.
+- **At build time** the reporter swaps the accumulators and reads `crawlqueue.Stats()`, `runtime/metrics`,
+  `getrusage` and `/proc` once.
+- **Fixed memory.** There is one report struct of about 4 KiB encoded, and no per-hash or per-peer state.
 
-### 7.3 Reporting
+### 7.3 Reporter model
 
-- One goroutine owns the reporter. It uses a ticker on the monotonic clock, with a first report one interval after
-  start.
-- **At most one request is in flight.** A tick that finds the previous request still running is skipped
-  (`telemetry_skipped`); the next report's delta covers it.
-- **There is no retry and no queue (A3).** A failed report is dropped. Because counters are cumulative, the next
-  stored report carries the totals, so a dropped report costs resolution, not totals.
-- The request timeout is 10 s. It uses the delivery client's transport for connection reuse and HTTP/2 multiplexing
-  over TLS. On plain loopback HTTP/1.1 it may open its own connection. It uses separate request contexts, and it
-  never takes a delivery slot or waits for the delivery goroutine.
-- `seq` increases for every report built and sent. A sequence gap seen by ingest equals the number of reports lost
-  or skipped.
-- **Pauses:** after `404`, `405`, `400`, `413` or `415` the reporter pauses for 1 h; after `503` it pauses for
-  `Retry-After`, bounded to [interval, 15 min]. One warning is logged per pause cause and hour.
-- **Graceful shutdown:** after `Pipeline.Stop` returns, one last report with `final: true` is sent within a 2 s
-  deadline, unless telemetry is disabled or paused. The crawler's worst-case shutdown grows by 2 s
-  (crawler-ingest-delivery-v1 §8 is amended).
-- Log lines carry status, code and counts only. They never include the body, token or URL path parameters.
+There are exactly two goroutines, both owned by `telemetry.Run` and both stopped by its context:
+
+1. the **sampler** (§7.2);
+2. the **reporter**, which works as follows:
+   - A ticker fires every interval on the monotonic clock. The first tick comes one interval after start.
+   - **States:** *running* or *paused until t*.
+   - **On a tick while paused:** `telemetry_paused_ticks += 1`, and nothing is built.
+   - **On a tick while running:** the reporter builds a report, increments `seq`, and **sends it synchronously**
+     with a 10 s timeout. 10 s is less than the minimum 15 s interval, so a send always finishes before the next
+     tick and requests never overlap. `time.Ticker` drops ticks that fall during a send; none are due at these
+     bounds.
+   - **On a non-`202` result:** `telemetry_failed += 1`, and the report is dropped. There is no retry and no queue
+     (A3). Statuses that call for a pause set *paused until* (§3.2), and one warning is logged per cause and hour.
+   - **Interval:** `interval_ms` is the monotonic time since the previous transmitted report, or since start.
+     Pauses therefore lengthen the next report's interval, and ingest's gap limit decides whether its delta is stored
+     (§5.3).
+
+**Shutdown.** The crawl command calls `telemetry.Shutdown(final)` after `Pipeline.Stop` returns. Telemetry keeps
+reporting periodically while the pipeline stops.
+
+1. The context is cancelled, which also cancels an in-flight request.
+2. `Shutdown` waits for both goroutines. They return promptly, because every blocking call takes the context.
+3. Unless telemetry is disabled or paused, it builds and sends one report with `final: true` and a 2 s deadline.
+
+The bound is 2 s plus the goroutine return. A test pins ≤ 2.5 s with an endpoint that hangs. The crawler's documented
+worst-case shutdown grows by 2.5 s (crawler-ingest-delivery-v1 §8 amendment). A final report that fails is dropped,
+and the page shows "not reporting" after the stale window instead of "stopped".
+
+Log lines carry status, code and counts only.
 
 ### 7.4 Interference guarantees (A11)
 
-Telemetry can delay crawling or delivery only through CPU and one request per interval on the shared transport. The
-following tests pin this (plan step 9):
+Telemetry can affect crawling or delivery only through CPU and one request per interval on the shared transport.
+These tests pin it:
 
-- ingest answering `503`, hanging until the timeout, or the telemetry endpoint missing: the DHT result rate and
-  delivery throughput stay within noise of telemetry disabled;
-- the telemetry goroutine blocked indefinitely: the pipeline still shuts down within its documented bound plus 2 s.
+- ingest telemetry failing, hanging or missing does not change the DHT result rate or delivery throughput;
+- a hanging endpoint does not delay shutdown beyond the documented bound plus 2.5 s (plan C1).
 
 ## 8. Administrative UI
 
-### 8.1 Routes (read-only, `Admin` / `AdminJSON` access classes, `GET` only)
+### 8.1 Routes (read-only, `Admin` / `AdminJSON`, `GET` only)
 
 | Route | Content |
 |---|---|
-| `GET /admin/crawlers` | the existing list, plus the columns **Telemetry** (reporting / stale / stopped / not reporting / unavailable, with age) and **Version** |
-| `GET /admin/crawlers/{id}` | the new crawler page (§8.2). `{id}` is a canonical UUID; anything else is `400`, and an unknown id is `404` |
-| `GET /admin/api/crawlers/{id}/series?group=&range=&end=` | JSON for one chart group (§8.3). Parameters are parsed strictly, as in web-v1 §6.1.2 |
+| `GET /admin/crawlers` | the existing list, plus the columns **Telemetry** (state of §8.4, with age) and **Version** |
+| `GET /admin/crawlers/{id}` | the crawler page (§8.2). `{id}` is a canonical UUID; anything else is `400`, and an unknown id is `404` |
+| `GET /admin/api/crawlers/{id}/series?group=&range=&end=` | JSON for one chart group (§8.3). Parameters are parsed strictly |
 
 ### 8.2 Crawler page
 
-1. **Header.** Name, short UUID, enabled or disabled, registry dates, and the existing delivery activity
-   (`crawler_activity`: last seen, last submission, last address).
+1. **Header.** The existing registry and activity information (§6.5).
 2. **Telemetry state.**
-   - The freshness state, with the age of the last report.
-   - Uptime, the session start (derived), and the clock skew when it exceeds 5 s.
-   - Receipt counters: stored, duplicate, stale, rebaselined, missing and refused sessions.
-   - A warning when `concurrent > 0` in the last 24 h.
-3. **Version and configuration.** The latest snapshot, as a two-column table, labelled "as reported at …". It shows
-   no history (A10).
-4. **Current values.** Rates over the newest minute sample, and the gauges' `last` values. These are labelled with
-   their sample time and are never shown as live.
-5. **Charts.** One uPlot chart per group, with a range selector (hour / day / week / month / year) and older/newer
-   navigation.
+   - The freshness state (§8.4), with the age of the last advancing report.
+   - Uptime, the session start, and the clock skew when it exceeds 5 s.
+   - Receipt diagnostics: stored, duplicate, stale, rebaselined, after end, missing, refused sessions, rate-limited,
+     counter resets.
+   - A warning when `concurrent > 0` in the last 24 h ("more than one process is reporting with this crawler's
+     credential").
+3. **Version and configuration.** The latest snapshot, labelled "as reported at …".
+4. **Current values.** Rates of the newest minute bucket that is neither suppressed nor empty, and the snapshot's
+   gauge `last` values, each labelled with its time.
+5. **Charts.** One uPlot chart per group, with a range selector and older/newer navigation.
 
-### 8.3 Chart groups, ranges and resolution (A9)
+### 8.3 Chart groups, ranges and resolution (A9, U8)
 
-| Range | Source table | Points | Navigation |
+| Range | Source table | Points | `end` moves by, back to |
 |---|---|---|---|
-| hour | minute | 60 | `end` moves by one hour, back to 30 days (retention) |
-| day | minute | 1,440 | by one day, back to 30 days |
-| week | 5 min | 2,016 | by one week, back to 365 days |
-| month | hour | ~720 | by one month, unbounded |
-| year | hour | ~8,760 | by one year, unbounded |
+| hour | minute | 60 | 1 hour, 30 days |
+| day | minute | 1,440 | 1 day, 30 days |
+| week | 5 min | 2,016 | 1 week, 365 days |
+| month | hour | ~720 | 1 month, unbounded |
+| year | hour | ~8,760 | 1 year, unbounded |
 
-Ranges are **rolling windows ending at `end`**, which defaults to now. `end` is aligned to the source resolution.
-**U8** discusses calendar periods instead.
+Ranges are rolling windows ending at `end` (default now), aligned to the source resolution. The chart groups are
+unchanged from revision 1:
 
-| Group | Lines |
-|---|---|
-| DHT | results/s; messages received/sent per s; routing-table nodes (mean, min–max band); UDP errors, bootstraps and clearings as per-bucket counts |
-| Prechecks | hashes/s stacked existing / missing / unknown; requests/s; errors and dropped per bucket; precheck buffer (mean, max) |
-| Retrieval | started / joined / busy / gate per s; outcomes succeeded / exhausted / cancelled per s; attempt failures per s stacked by category (connection, handshake, timeout, protocol; timeout-before-connect as an overlay line); saturation (mean and max active ÷ current limit) |
-| Local queue | queue bytes and quarantine bytes (mean, max); records; WAL bytes; fill against the current limit; enqueue outcomes per s; drops per bucket |
-| Delivery | acknowledged records/s; batches/s; failures per bucket by class; oldest queued age (mean, max); share of time failing |
-| Egress | refused learned / UDP / TCP per s |
-| Runtime | CPU cores; Go memory, live heap, RSS (mean, max); goroutines; open FDs; GC cycles per minute; restart markers from `sessions_started` |
-| Telemetry | reports per bucket; gap reports; concurrent-session warnings |
+- DHT;
+- prechecks, now drawn with the disjoint counters of §4.2: sent hashes stacked existing / missing / unknown-response /
+  failed / cancelled, and unsent fail-open as its own line;
+- retrieval;
+- local queue;
+- delivery;
+- egress;
+- runtime;
+- telemetry.
 
-**Display rules.** These follow statistics-v1 §5 and AGENTS.md (09A):
+**Display rules:**
 
-- A bucket without a row is a gap, never zero.
-- A gauge with `n = 0` is missing.
-- A bucket whose `gap_reports > 0` carries the note `spans_gap` ("includes counts accumulated during a gap of N min").
-- A bucket with coverage below 1 carries the note `partial`.
-- `concurrent > 0` carries the note `concurrent_sessions`.
-- Rates use Σdelta ÷ Σcovered and never average averages.
-- Cached or stale data says so with its fetch time on every chart.
+- A bucket without a row is a gap, never zero. A gauge with `n = 0` is missing.
+- Rates are Σdelta ÷ Σcounter_ms (§6.3). The axis and tooltip say "per second, over observed intervals".
+- **Notes per bucket:**
+  - `spans_gap`: `gap_reports > 0`;
+  - `partial`: temporal coverage < 1, and the newest bucket is always partial until the next report;
+  - `concurrent_sessions`: rates, coverage and gauges suppressed;
+  - `sparse_samples`: 1 Hz sample density < 0.9;
+  - `saturated`: `saturated > 0`.
+- Cached or stale data says so, with its fetch time, on every chart.
 
-### 8.4 Freshness of a crawler's telemetry
+### 8.4 Freshness of a crawler's telemetry (precedence)
 
-The thresholds use `last_report_at` (ingest clock) and the interval from the latest configuration:
+The state is taken from the latest snapshot, which only advancing reports write (§5.4). It is evaluated in this
+order, and the first match wins:
 
-| State | Condition |
-|---|---|
-| reporting | age ≤ 2 × interval + 30 s |
-| stale | age ≤ 15 min |
-| stopped | the last report had `final = true` |
-| not reporting | otherwise, or no row at all ("no telemetry received", for example from a crawler older than this feature) |
-| unavailable | the telemetry tables cannot be read (§8.5) |
+| # | State | Condition |
+|---|---|---|
+| 1 | unavailable | the telemetry tables cannot be read, or the statistics schema is pending or unavailable (§6.8) |
+| 2 | no telemetry | no latest row (never reported; for example a crawler older than this feature) |
+| 3 | stopped | the snapshot's `ended` is true: the newest advancing report was a final report. A later report of the ended session is `ended` and changes nothing. A newer *session's* advancing report replaces the snapshot, so the state leaves "stopped" |
+| 4 | reporting | age ≤ 2 × `telemetry_interval_s` + 30 s |
+| 5 | stale | age ≤ 15 min |
+| 6 | not reporting | otherwise |
+
+Ages use `last_report_at`, the database clock, against the web's database `now()`, so the web host clock plays no
+part.
 
 ### 8.5 Read model, cache and degradation
 
-- The read model lives in `internal/web/admin/stats`, next to the existing one.
-- Computations are cached for 60 s per `(crawler, group, range, end)` under the existing immutable cache rules
-  (bounded distinct loads, last-known-good kept, aged when served).
-- Each query selects only the group's columns for one crawler and one range, through the primary key.
-- **The telemetry status is separate from the ingest statistics status.** A missing grant on the new tables, or a
-  `magnetico_stats` history without the telemetry migration, makes only the telemetry parts say *pending* or
-  *unavailable*, with the missing privilege named. The existing dashboard and crawler list keep working. This needs
-  `MissingPrivileges` to check the telemetry tables as their own group (plan step 5; **U6**).
-- The web role needs `SELECT` on the five new tables. The existing documented `GRANT SELECT ON ALL TABLES IN SCHEMA
-  magnetico_stats` covers them only if it is run after the migration.
+- The read model lives in `internal/web/admin/stats`. Its cache holds 60 s entries per `(crawler, group, range, end)`
+  under the existing immutable-cache rules.
+- Queries select only the needed columns, through the primary key.
+- Telemetry status is separate from the dashboard's statistics status, inside an up schema (§6.8). When the schema is
+  not up, the whole statistics section follows #73.
+- The web role needs `SELECT` on the six tables. The documented `GRANT SELECT ON ALL TABLES IN SCHEMA
+  magnetico_stats` covers them when it is run after the migration, or `ALTER DEFAULT PRIVILEGES` covers them in
+  advance (U6).
 
 ## 9. Failure handling
 
 | Event | Behaviour |
 |---|---|
-| ingest unreachable, `5xx`, timeout | the report is dropped and the next tick sends a new one; ingest sees a gap and then one long delta (§5.2) |
-| ingest without the endpoint (older release) | `404`; one warning; 1 h pause; delivery is unaffected |
-| statistics disabled, schema absent or pending, tables without privilege | `503 telemetry_unavailable` with `Retry-After`; nothing stored; delivery and the ingest statistics are unaffected |
-| telemetry transaction fails or times out (5 s) | `503 storage_unavailable`; the transaction is rolled back, and the state is unchanged, so the next report covers the period |
-| commit outcome ambiguous (connection lost around `COMMIT`) | the crawler sees a failure and has already moved on. Its next report has a higher `seq`: if the lost commit applied, the delta is relative to it; if it did not, the delta is relative to the previous state. Neither case double-counts or loses totals |
-| PostgreSQL unavailable | as above. Telemetry holds no connection from the submit or existence pools, and its 2-connection pool fails fast. Authentication of cached credentials keeps working, as for delivery |
-| crawler restart | a new session (§5.2); `sessions_started` marks it |
-| ingest restart, several ingest instances | state in PostgreSQL; row locks serialise a session; any instance may receive any report |
-| crawler clock wrong | does not affect buckets (§5.1); shown as clock skew |
-| ingest clock step | a backward step puts reports into an already existing minute (merged, never double-counted); a forward step leaves a gap. Telemetry does not reuse the statistics recorder's hour clamp, because each report is independent |
-| two processes with one credential | counted per session; flagged (§5.4) |
-| report of a fifth concurrent session | refused and counted |
-| invalid report | `400`; nothing stored; 1 h pause on the crawler |
+| ingest unreachable, `5xx`, timeout | the report is dropped (`telemetry_failed`); ingest sees a sequence gap, then the next report's delta (or a rebaseline beyond `G`) |
+| older ingest (`404`/`405`) | one warning; 1 h pause; delivery unaffected |
+| schema absent, pending or unavailable; kill switch | `503 telemetry_unavailable`; the ingest statistics follow #73 and D7 unchanged |
+| telemetry privileges missing, telemetry store failing | `503 telemetry_unavailable`; the ingest statistics are unaffected (§6.8) |
+| telemetry transaction fails, lock timeout, 5 s deadline | `503 storage_unavailable`; rollback; state unchanged |
+| ambiguous commit | the crawler counts a failure and moves on. If the commit applied, the next report's delta is relative to it; if not, relative to the previous state. No double count, no lost total |
+| rate limit (either level) | `429`; the crawler pauses for `Retry-After` |
+| telemetry slots full | `503 busy` before authentication |
+| PostgreSQL unavailable | as above. Telemetry holds no connection from the submit or existence pools. Authentication behaves as for delivery |
+| crawler restart | a new session; `sessions_started` marks it; never concurrent with the dead process |
+| ingest restart, several instances | state in PostgreSQL; the crawler lock serialises; one clock (the database's) |
+| crawler clock wrong | buckets are unaffected. If the clock is more than 24 h off, the first interval is rebaselined. The skew is shown |
+| database clock steps back | receipt times stay strictly increasing per crawler (§5.1) |
+| two processes, one credential | counts are kept; buckets are flagged; derived values are suppressed; at most 4 live sessions |
+| replay after the session row is pruned | `rebaselined` (`seq > 1`), or refused by the clock window (`seq = 1`, §5.3) |
+| crash loop beyond 64 retained sessions in 48 h | new sessions are `refused` (counted, shown) until rows expire; delivery unaffected |
+| housekeeping fails or is skipped | logged once per state; retried at the next pass; no effect on reports or statistics |
 
-Every repeated failure is logged once per state, keyed by SQLSTATE class, without driver text (statistics-v1 §8).
-
-## 10. Bounded resource usage (summary)
+## 10. Bounded resource usage
 
 | Resource | Bound |
 |---|---|
-| crawler memory | one report and 3 × 1 Hz accumulators, constant |
-| crawler CPU | one `runtime/metrics` read, one `getrusage`, two small `/proc` reads and one JSON encode per interval; three atomic loads per second |
-| crawler network | one request of about 4 KiB per interval (minimum interval 15 s); at most one in flight |
-| ingest concurrency | 4 handler slots; excess gets `503 busy` |
-| ingest connections | dedicated pool of 2; 5 s transaction deadline |
+| crawler memory | one report and three 1 Hz accumulators, constant |
+| crawler goroutines | 2 (sampler, reporter) |
+| crawler network | one request of about 4 KiB per interval (≥ 15 s), sent synchronously, ≤ 10 s, never overlapping |
+| ingest handler concurrency | 2 slots, taken before authentication |
+| shared authenticator | ≤ 2 of 8 query slots, ≤ 2 of 64 pending digests, ≤ 2 of 1,024 waiters |
+| per-crawler request rate | in process: burst 8, 16 per minute per instance (map ≤ 4,096 entries); database: 16 accepted per minute per crawler across instances |
+| ingest connections | dedicated pool of 3 (2 handlers, 1 housekeeping); 5 s transaction deadline; 2 s lock timeout |
 | ingest memory per request | ≤ 16 KiB body plus a fixed struct |
-| database rows | per crawler: 43,200 minute, 105,120 5-minute, 8,760 hourly rows per year, ≤ 4 live and recently seen session rows, 1 latest row; bounded by the registry, never by traffic |
-| housekeeping | ≤ 20 × 5,000-row batches per table per pass, 10 s deadline, at most every 10 min |
+| database rows per crawler | 43,200 minute, 105,120 5-minute, 8,760 hourly rows per year, ≤ 64 session rows, 1 state and 1 latest row; bounded by the registry, never by traffic |
+| housekeeping | one instance at a time; ≤ 20 × 1,000-row batches per table per pass; 10 s deadline; `SKIP LOCKED` |
 
 ## 11. Compatibility and upgrade
 
 | Combination | Behaviour |
 |---|---|
 | new crawler → old ingest | `404`, one warning per hour, delivery unchanged |
-| old crawler → new ingest | no telemetry; the page says "no telemetry received" |
+| old crawler → new ingest | no telemetry; the page says "no telemetry" |
 | new ingest, `magnetico_stats` absent | `503 telemetry_unavailable`; the page says statistics are not initialised (as today) |
-| new ingest, migration pending (`…_SCHEMA_AUTO_MIGRATE=false`) | `503 telemetry_unavailable` until `migrate schema up` |
-| old web, new `magnetico_stats` history | the existing #73 behaviour: statistics *unavailable* until web is updated |
-| new web, old `magnetico_stats` history | telemetry *pending*; everything else unchanged |
+| new ingest, telemetry migration pending (`…_SCHEMA_AUTO_MIGRATE=false`) | the whole statistics schema is not up (#73): ingest statistics disabled (D7), telemetry `503` until `migrate schema up` |
+| new web, `magnetico_stats` history without the telemetry migration | the whole statistics section is *pending* (#73), until ingest applies it |
+| old web, new `magnetico_stats` history | statistics *unavailable* until web is updated (#73) |
 | rollback | `migrate schema down <id>` drops the telemetry tables (data loss stated); an older ingest then runs |
-| report format v2 later | ingest accepts every version it knows; a newer crawler against an older ingest gets `400 unsupported_version` and pauses for 1 h. Documented order: **ingest first, then web and crawlers** (U7) |
+| report format v2 later | ingest accepts every version it knows; documented order: ingest first, then web and crawlers (U7) |
 
-The crawler's delivery protocol, the record format, the ingest queue, `magneticod` and `magnetico_ingest` are
-unchanged.
+The crawler's delivery protocol, the record format, the ingest queue, `magneticod`, `magnetico_ingest` and the
+existing statistics tables are unchanged.
 
 ## 12. Tests (acceptance)
 
 These are listed per plan step in the implementation plan. They must cover:
 
 - **Protocol:**
-  - strict decoding: unknown field, duplicate key, trailing data, wrong types;
-  - every validation bound and the grammars;
-  - status codes and error bodies (no reflection of values);
-  - method → auth → content-type order, with the body unread before auth;
-  - the body limit, the 4-slot limit (`503 busy`) and `telemetry_unavailable` for each cause.
-- **Semantics:** every row of the §5.2 decision table, including:
-  - a duplicate and a stale report after an ambiguous commit;
-  - a sequence gap;
-  - an unknown session with `seq > 1`;
-  - a counter decrease;
-  - a long gap;
-  - `final`;
-  - five concurrent sessions;
-  - the same report sent to two ingest instances concurrently, counted once.
-- **Aggregation:**
-  - minute, 5-minute and hourly rows are equal to an oracle that merges the stored reports;
-  - gauge merge (min/avg/max with `sum`/`n`);
-  - saturation at 2^62;
-  - bucket alignment `CHECK`s refuse misaligned rows.
-- **No fabrication:** a property test with random loss and duplication shows that Σ stored deltas plus rebaselined
-  amounts equal the final cumulative values, and that no minute without a received report has a row.
-- **Retention:**
-  - expired rows are pruned in bounded batches;
-  - hourly and latest rows are kept;
-  - session prune followed by a late report gives `rebaselined`.
+  - strict decoding;
+  - every bound of §3.1 at, below and above its limit (`seq`, `uptime_ms`, `interval_ms`, `sent_at`, counters at
+    C − 1, C, C + 1; gauges at 2^44 ± 1; `n` at its limits; `sum` against `min·n` and `max·n`, including the
+    128-bit check);
+  - grammars, status codes, error bodies;
+  - the order of checks, with the slot before authentication and the body unread before authentication;
+  - the body limit;
+  - `503 busy` with both slots taken, showing that the authenticator was not called;
+  - `429` from the in-process limiter, with no database contact;
+  - `telemetry_unavailable` for each cause.
+- **Session semantics:**
+  - every row of the decision table;
+  - `final` followed by a later report of the same session (`ended`, snapshot unchanged).
+- **Concurrent session admission:**
+  - five sessions of one crawler started concurrently through two ingest instances: exactly 4 admitted, 1
+    `refused`;
+  - the retained cap at 64 refuses instead of evicting;
+  - two instances receiving the same report concurrently count it once.
+- **Stale snapshot overwrites:** a duplicate, a stale report, a report after end, a refused report and a rate-limited
+  report, each carrying different configuration, build and gauges, leave the latest snapshot and the freshness byte
+  for byte unchanged. Advancing reports from two sessions update it in strictly increasing `received_at` order,
+  including after a simulated database clock step back.
+- **Replay after pruning:**
+  - after the session row is pruned, a replay with `seq > 1` gives `rebaselined`;
+  - a replay with `seq = 1` and an old `sent_at` gives `rebaselined`;
+  - a replay with `seq = 1` within its window is caught by the retained row (`duplicate`);
+  - an initial report with `uptime_ms > G` gives `rebaselined`.
+- **Conservation property:** ≥ 10,000 random sequences of loss, duplication, reordering, restarts, pauses and
+  pruning. Σ stored deltas never exceeds the true counts of the periods they cover, and equals them when nothing
+  was rebaselined. No minute without a stored report has a row.
+- **Time series:**
+  - steady state reaches full temporal coverage after the next report;
+  - a gap-spanning report adds only its receipt bucket's own window and creates no row for missing minutes;
+  - `counter_ms` versus `observed_ms`;
+  - **multi-session rates**: overlapping sessions flag `concurrent`, the reader suppresses rates, coverage and
+    gauges, counts stay correct, and a crash restart is not flagged;
+  - gauge coverage notes.
+- **Overflow boundaries:** saturating additions at C in every resolution (counters, `counter_ms`, gauge `sum` and
+  `n`); `saturated` set; `CHECK` refusals of out-of-range rows; delta computation at C.
+- **Housekeeping isolation:**
+  - a pass with the statistics flush blocked (statistics tables locked) still completes, and a flush with
+    housekeeping blocked still completes;
+  - `SKIP LOCKED` skips rows a report transaction holds;
+  - two instances: one pass at a time (advisory try-lock);
+  - bounded batches and deadline;
+  - backlog continuation;
+  - hourly, state and latest rows kept.
+- **Readiness isolation:**
+  - a missing telemetry privilege, or telemetry writes failing, leaves the ingest statistics writing;
+  - a missing statistics privilege leaves telemetry working;
+  - a pending telemetry migration disables both and makes web show *pending* (the #73 contract).
 - **Migration:**
-  - up, down, up on PostgreSQL 17 (CI) and 16 (local);
-  - checksum pinned;
-  - repocheck rules;
-  - status `pending` → `up` seen by web without a restart.
-- **Privacy:**
-  - column-type pin (§6.4);
-  - the report struct has no string field other than `build`;
-  - no address, URL or path in any report;
-  - log lines carry no body or token.
+  - up, down, up on PostgreSQL 17 (CI);
+  - focused local validation on PostgreSQL 16 (up, down, up, and the RC2 adoption followed by this migration);
+  - checksum and repocheck rules.
+- **Privacy (telemetry data):**
+  - the column-type pin;
+  - the report struct has no string field outside `build`;
+  - the telemetry JSON and telemetry page sections contain no address, URL or path;
+  - log lines carry no body or token;
+  - the existing registry and activity fields stay visible.
 - **Crawler:**
-  - the collector reads every counter of §4, checked against the inventory table;
-  - 1 Hz accumulators;
-  - one request in flight and skip counting;
-  - pauses per status, `Retry-After` bounds;
-  - final report within 2 s;
-  - telemetry disabled sends nothing.
-- **Interference (A11):**
-  - ingest telemetry hanging, failing or missing does not change delivery or crawling;
-  - the telemetry tables locked does not change admission (as the Task 09A sabotage);
-  - statistics disabled leaves crawler and ingest functional.
+  - collector against the inventory;
+  - precheck conservation identities, including fail-open batches during the pause and failed and cancelled
+    requests;
+  - `delivery_oldest_age_s` cleared on acknowledgement or quarantine of the head, `null` when the queue is empty,
+    correct after a long backoff;
+  - `seq` unchanged by paused ticks and incremented by failed transmissions;
+  - pauses and `Retry-After` bounds;
+  - no overlapping sends;
+  - accumulator cap;
+  - shutdown ≤ 2.5 s with a hanging endpoint;
+  - disabled sends nothing.
+- **Interference (A11):** plan C1 and C2.
 - **Web:**
-  - the routes are admin-only and `GET`-only;
-  - strict parameter parsing, `400`, `404`;
+  - access classes, `400`, `404`;
   - gaps are not zero;
-  - notes;
-  - telemetry degradation separate from the dashboard;
-  - real-browser render of the charts (headless Chrome, as in Task 09B).
-- **Documentation tests:** the metric names in the normative spec, the inventory table, the DDL and the report
-  struct agree. This extends the statistics-v1 name test.
+  - notes and suppression;
+  - freshness precedence for each row of §8.4;
+  - degradation;
+  - real-browser render (Task 09B method).
+- **Documentation:** the metric names in the spec, the inventory, the DDL and the report struct agree.
 
-## 13. Amendments to existing documents (applied with the implementation, after approval)
+## 13. Amendments to existing documents (applied with the implementation)
 
 | Document | Change |
 |---|---|
 | `docs/specs/crawler-telemetry-v1.md` | new: this specification, normative |
-| `docs/specs/statistics-v1.md` | §1: crawler-side statistics and per-crawler time series move from non-goals to the telemetry contract. §6: the five new tables. §10.1: the `build_*` exception (U1). §8: telemetry rows in the failure table |
-| `docs/specs/crawler-ingest-delivery-v1.md` | §5: the third endpoint and its codes. §8: crawler shutdown + 2 s. §10: the two crawl options. §14: telemetry is no longer post-release; `/metrics` stays post-release |
+| `docs/specs/statistics-v1.md` | §1: crawler telemetry is covered by its own contract. §6: the six tables. §8: telemetry readiness is separate from statistics readiness inside an up schema. §10.1: the `build_*` exception (U1). §3: the authentication counters include telemetry requests (U12) |
+| `docs/specs/crawler-ingest-delivery-v1.md` | §5: the third endpoint, its codes including `429`, its slot taken before authentication. §8: crawler shutdown + 2.5 s. §10: the two crawl options. §14: `/metrics` stays post-release |
 | `docs/specs/web-v1.md` | §6.1 route table: the crawler page and its JSON route. §2.7: `SELECT` on the telemetry tables |
-| `AGENTS.md` | the statistics privacy rule names the `build_*` exception, and telemetry is listed as a statistics source that must never affect crawling or ingestion |
-| `docs/operator-statistics.md`, `docs/crawler.md`, `docs/web-deployment.md` | reading the crawler page; the crawl options; re-running the grant after the migration |
-| `docs/projects_differences.md` | centralised authenticated crawler telemetry, compared with the upstream Prometheus endpoint (diagram and table) |
-| `docs/wip/README.md` | index row for task 11 |
+| `AGENTS.md` | the statistics privacy rule names the `build_*` exception; telemetry must never affect crawling, ingestion or the ingest statistics; the new advisory key |
+| `internal/advisory` | `TelemetryHousekeeping` key |
+| `docs/operator-statistics.md`, `docs/crawler.md`, `docs/web-deployment.md` | reading the crawler page; the crawl options; the grant note |
+| `docs/projects_differences.md` | centralised authenticated crawler telemetry (table, rationale, diagram, date) |
+| `docs/wip/README.md` | the index row |
 
-## 14. Unresolved decisions (owner)
+## 14. Decision record and remaining trade-offs
 
-Each item names the recommendation, the alternatives and what each costs.
+### 14.1 Approved in revision 1 (owner)
 
-| # | Question | Recommendation | Alternatives and trade-offs |
-|---|---|---|---|
-| **U1** | Version strings in `magnetico_stats`, which forbids `text` (statistics-v1 §10.1, AGENTS.md) | Five `text` columns in `crawler_telemetry_latest` only, each with a strict grammar `CHECK` and a schema test, as a second pinned exception next to `schema_migrations` | (a) Encode the version numerically (major, minor, patch, pre-release kind and number) and the commit as two `bigint`s: no exception, but `dev` and non-SemVer builds cannot be shown faithfully, and the code is clumsy. (b) Do not store the version: violates the issue's goal |
-| **U2** | Ingest write path | Synchronous: one transaction per report in the handler, on a dedicated 2-connection pool. The `202` then means "stored", deduplication is exact, and nothing is lost on an ingest crash | Buffer in memory and write with the statistics flush (60 s): fewer transactions, but reports are lost on an ingest crash, and dedupe across instances needs the same session-row logic anyway. Both stay outside the admission path. The synchronous path is a write per telemetry request, bounded by the registry, which the statistics rule "no write per request" does not cover (that rule concerns ingestion requests) |
-| **U3** | Gap limit for attributing a delta | Rebaseline (do not store) a delta whose covered time exceeds max(5 × interval, 15 min). Short losses keep exact totals; long outages leave honest gaps and no misleading spike | (a) Always store, flagged `spans_gap`: exact totals over long ranges, but one bucket can hold hours of counts, and its `covered_ms` exceeds the bucket length. (b) Smaller limit (2 × interval): loses totals more often |
-| **U4** | Configuration detail | Numbers, booleans and *counts* of lists. No addresses, host names or CIDRs | Send the CIDR lists and bootstrap host names: more useful for diagnosis, but they are network topology the owner may not want centralised, and they need `text` or arrays (U1 again) |
-| **U5** | Telemetry of a crawler disabled or absent from the registry | Keep it (hourly rows forever, as A7 says), show it on the crawler page while the registry row exists, and never show orphans | Delete a crawler's telemetry when it is disabled: loses history and needs a write path from the CLI into `magnetico_stats` |
-| **U6** | Web grants for tables added by a later migration | Separate telemetry status in the reader, so a missing grant degrades only telemetry. Document re-running the grant after upgrades, and optionally `ALTER DEFAULT PRIVILEGES FOR ROLE <owner> IN SCHEMA magnetico_stats GRANT SELECT ON TABLES TO magnetico_web_rt` | Have the migration grant to a fixed role name: the migration cannot know the role, and #73 migrations are role-agnostic |
-| **U7** | Version negotiation | Strict decoding with `v`; ingest supports every version it knows; documented order ingest first; the crawler pauses for 1 h on `unsupported_version` | Lenient decoding that ignores unknown fields: easier mixed versions, but silently drops data and contradicts the strict style of the ingest protocol |
-| **U8** | Range navigation | Rolling windows ending at `end` (default now) | Calendar periods (day = UTC day …) as on the existing dashboard: consistent with `/admin`, but "the last hour" is the most common question for a crawler, and a calendar hour starting now is mostly empty |
-| **U9** | Several processes under one credential | Count per session, sum counters, flag `concurrent`, at most 4 live sessions | Refuse every session but the newest: hides a misconfiguration's traffic and loses counts. Last writer wins: double-counts |
-| **U10** | Does telemetry update `crawler_activity.last_seen_at` / `last_ip`? | No: activity stays a delivery fact; telemetry has its own `last_report_at` | Yes: one "last seen" for both, but the address would then also come from telemetry, and the activity semantics of statistics-v1 change |
-| **U11** | Interval bounds and switch | `15s`–`15m`, plus a separate `telemetryDisabled` | `0` meaning disabled (one option fewer, but a magic value); a smaller minimum (more rows than A7's minute resolution can use); a server-side kill switch only (the crawler would still send) |
-| **U12** | Accounting of telemetry requests in the ingest statistics | Authentication counters (`auth_cache_*`, `auth_db_lookups`, `rejected_auth`, `rejected_unavailable_auth`) include telemetry requests, because they share the authenticator. Submit, exists and the `rejected_*` request classes do not. Documented in statistics-v1 §3 | Add telemetry request counters to `agg_*`: a change to the existing statistics tables and their ingest writer, for little value, since the per-crawler receipt counters already exist |
-| **U13** | Storage (~150 MiB per crawler, about 70 % of it in 5-minute rows) | Accept A7 and measure in plan step 9 | Fewer columns at 5-minute resolution (only the charted ones), or a shorter 5-minute retention: smaller, but a change to A7/A9 |
-| **U14** | Statistics kill switch | The existing `MAGNETICO_INGEST_STATS_DISABLED` also disables telemetry (`503 telemetry_unavailable`) | A separate `MAGNETICO_INGEST_TELEMETRY_DISABLED`: finer control, one more option |
+| # | Decision |
+|---|---|
+| U1 | Five grammar-checked `build_*` `text` columns in `crawler_telemetry_latest`, as a second pinned exception |
+| U2 | Synchronous write, one transaction per report, on a dedicated pool (revision 2: 3 connections, one reserved for housekeeping) |
+| U3 | Gap limit `G = max(5 × interval, 15 min)`, beyond which a delta is not stored (revision 2: applied to initial reports too) |
+| U4 | Configuration as numbers, booleans and list counts |
+| U5 | Telemetry of a disabled crawler is kept; orphans are not shown |
+| U6 | Separate telemetry status; documented grant and `ALTER DEFAULT PRIVILEGES` |
+| U7 | Strict `v`; ingest first; 1 h pause on `unsupported_version` |
+| U8 | Rolling ranges ending at `end` |
+| U10 | Telemetry does not update `crawler_activity` |
+| U11 | Interval 15 s–15 min and a separate disable switch |
+| U12 | The authentication counters include telemetry; other statistics counters do not |
+| U13 | Retention per A7 and the ~150 MiB per crawler estimate |
+| U14 | The statistics kill switch also disables telemetry |
+| U9 | Approved with corrections, applied in revision 2: §5.2, §5.3, §5.5, §8.3 |
+
+### 14.2 Revision-2 choices made to satisfy the review, with what they cost
+
+| # | Choice | Cost and alternatives |
+|---|---|---|
+| R1 | 2 telemetry slots, taken before authentication (revision 1: 4 after) | Bounds telemetry's share of the shared authenticator without changing `crawlerauth`. Throughput is about 2 reports per transaction time, hundreds per second, far above the registry's need. The alternative is a telemetry lane inside the authenticator: more code in a security component |
+| R2 | One per-crawler lock row for every report | Serialises one crawler's reports, which are at most 16 per minute. This makes the session limit, cap, rate window and snapshot order atomic across instances. The alternative is advisory locks keyed by crawler, which need a key-derivation scheme outside the advisory registry's fixed keys |
+| R3 | PostgreSQL clock for receipt times, strictly increasing per crawler | One clock across instances and a total snapshot order. A backward database clock step bunches reports into the latest minute instead of creating gaps |
+| R4 | Retained-session cap 64, refusing new sessions instead of evicting | Makes the 48 h deduplication guarantee unconditional. A crawler that restarts more than 64 times in 48 h, sending at least one report each time, loses telemetry of later sessions until rows expire. That is shown, and delivery is unaffected. The alternative, evicting the oldest non-live row, keeps telemetry flowing but shortens replay protection for the evicted session |
+| R5 | 24 h clock window for initial reports | Closes replay of an accepted initial report after its row is pruned. A crawler clock more than 24 h wrong loses its first interval's counts. The alternatives are no window (replay possible after 48 h) or longer session retention (more rows, same finite horizon) |
+| R6 | Per-crawler rate limit of 16 per minute in the database plus a burst-8 bucket in process | The database limit holds across instances, and the in-process bucket keeps abusive requests off the database. A legitimate setup never reaches it, since one session at 15 s sends 4 per minute. The cost is one map of ≤ 4,096 entries per instance |
+| R7 | Temporal coverage added to existing earlier rows by range `UPDATE` | Correct coverage without writing rows for missing minutes. The cost is up to three extra range `UPDATE`s per report, usually one row each. The alternative is coverage only within the receipt bucket: simpler, but steady state would always look partial |
+| R8 | Suppression for overlapping sessions | Simple and honest. Overlapping buckets show counts but no rates, coverage or gauges. Per-session series would keep everything, but would need a session dimension in every table |
+| R9 | New disjoint precheck counters for telemetry; existing counters unchanged | Exact conservation without changing the #70 summary line. The cost is seven new counters. Changing `PrecheckUnknown` itself would also change the summary's meaning |
+| R10 | Synchronous send per tick (10 s timeout < 15 s minimum interval) | No overlap and no skip logic. A send can delay the next tick by up to 10 s; the interval measures the true time |
+
+### 14.3 Remaining open points
+
+None block approval of revision 2. Each will be measured or confirmed in the plan:
+
+- the retention scan without a time index (C7);
+- the actual row width against the estimate (C6).
