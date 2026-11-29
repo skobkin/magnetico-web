@@ -334,3 +334,58 @@ func TestOwnFailureTextsAreShown(t *testing.T) {
 		l.has(t, want)
 	})
 }
+
+func withMarker(query string) synthOpt { return func(s *Spec) { s.Marker.Query = query } }
+
+// A failure to read the generation marker (a lost connection, an expired
+// context) is an error, not a refused schema; a marker that is genuinely
+// absent or malformed is still refused as a wrong generation.
+func TestGenerationMarkerReadFailureIsAnError(t *testing.T) {
+	statusIn := func(t *testing.T, ctx context.Context, dsn string, set *Set, wrap func(pgx.Tx) pgx.Tx) (*Report, error) {
+		t.Helper()
+		conn := connect(t, dsn)
+		tx, err := conn.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		return Status(ctx, wrap(tx), set)
+	}
+	same := func(tx pgx.Tx) pgx.Tx { return tx }
+
+	t.Run("connection lost by the marker query", func(t *testing.T) {
+		dsn := atVersion(t, synthBaseline())
+		set := synthSet(t, []Def{synthBaseline()}, nil)
+		rep, err := statusIn(t, context.Background(), dsn, set, func(tx pgx.Tx) pgx.Tx {
+			return pgtest.FailingTx{Tx: tx, Marker: "synth.version", Err: pgtest.ConnResetError()}
+		})
+		if err == nil || rep != nil {
+			t.Fatalf("status %+v, %v: want the read failure as an error", rep, err)
+		}
+	})
+	t.Run("context expired while the marker rows are read", func(t *testing.T) {
+		dsn := atVersion(t, synthBaseline())
+		set := synthSet(t, []Def{synthBaseline()}, nil,
+			withMarker(`SELECT v FROM synth.version CROSS JOIN LATERAL (SELECT pg_sleep(5)) s`))
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		rep, err := statusIn(t, ctx, dsn, set, same)
+		if err == nil || rep != nil {
+			t.Fatalf("status %+v, %v: want the read failure as an error", rep, err)
+		}
+	})
+	for name, change := range map[string]string{
+		"marker table dropped":   `DROP TABLE synth.version`,
+		"marker column renamed":  `ALTER TABLE synth.version RENAME COLUMN v TO w`,
+		"marker of another type": `ALTER TABLE synth.version ALTER COLUMN v TYPE interval USING make_interval(secs => v)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dsn := atVersion(t, synthBaseline())
+			exec(t, connect(t, dsn), change)
+			rep, err := statusIn(t, context.Background(), dsn, synthSet(t, []Def{synthBaseline()}, nil), same)
+			if err != nil || rep.State != StateRefused || !errors.Is(rep.Err(), ErrGeneration) {
+				t.Fatalf("status %+v, %v: want a refused generation", rep, err)
+			}
+		})
+	}
+}

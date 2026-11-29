@@ -176,20 +176,22 @@ FROM `+schema+`.schema_migrations ORDER BY id COLLATE "C"`)
 
 	if m := set.spec.Marker; m.Query != "" {
 		rows, err := q.Query(ctx, m.Query)
-		if err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) && pe.Code == "42501" {
-				return nil, privilegeHint(schema, err)
-			}
+		var vals []int64
+		if err == nil {
+			vals, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		}
+		var pe *pgconn.PgError
+		switch {
+		case err != nil && errors.As(err, &pe) && pe.Code == "42501":
+			return nil, privilegeHint(schema, err)
+		case err != nil && !markerFinding(err):
+			// A failure to read the marker (a lost connection, an expired
+			// context, the server's state) says nothing about the schema.
+			return nil, err
+		case err != nil:
 			rep.Generation = "the generation marker cannot be read"
-		} else {
-			vals, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-			switch {
-			case err != nil:
-				rep.Generation = "the generation marker cannot be read"
-			case len(vals) != 1 || vals[0] != m.Want:
-				rep.Generation = fmt.Sprintf("marker rows %v, want [%d]", vals, m.Want)
-			}
+		case len(vals) != 1 || vals[0] != m.Want:
+			rep.Generation = fmt.Sprintf("marker rows %v, want [%d]", vals, m.Want)
 		}
 	}
 
@@ -232,6 +234,19 @@ FROM `+schema+`.schema_migrations ORDER BY id COLLATE "C"`)
 		rep.State = StateCurrent
 	}
 	return rep, nil
+}
+
+// markerFinding reports whether err, from reading the generation marker, is a
+// finding about the marker: its table or column is absent or of another type
+// (an SQLSTATE of class 42 or 22, or a value that does not scan as an
+// integer). Any other error (a connection failure, a cancelled or expired
+// context, another server error) is a failure to read it.
+func markerFinding(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Severity == "ERROR" && (strings.HasPrefix(pe.Code, "42") || strings.HasPrefix(pe.Code, "22"))
+	}
+	return IsFinding(err)
 }
 
 // ReadOnlyBeginner is what StatusReadOnly needs (*pgxpool.Pool, *pgx.Conn).

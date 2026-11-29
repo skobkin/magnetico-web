@@ -230,3 +230,20 @@ fix: the production change was reverted for the run, and the test was watched fa
 `internal/migration/...`, `internal/pgtest`, `internal/repocheck`, `internal/app`, `internal/schemaset`) pass with
 `-p 3 -count=1`; the ten schema migration end-to-end tests pass, and so does the whole end-to-end set (`./internal/e2e/...`, the legacy migrate commands included, exit 0); `golangci-lint fmt --diff` and
 `golangci-lint run` report 0 issues; `go vet` is clean for the default, `loadtest,diag` and `schemamig_synthetic` tag sets.
+
+### 5.2 Fourth review: generation-marker read failures
+
+The owner accepted §5.1 and named one remaining classification gap: `Status` turned any error of the generation-marker
+query or of reading its rows into a refusal ("the generation marker cannot be read", `ErrGeneration`), a lost connection
+and an expired context included. It now returns a failure to read the marker as an error, like the other reads of
+`Status`. A marker that is genuinely absent or malformed is still refused: an SQLSTATE of class 42 (its table or column
+is missing) or 22, or a value that does not scan as an integer. A missing privilege (42501) still names the privilege.
+
+| Test (failed first) | Covers |
+|---|---|
+| `TestGenerationMarkerReadFailureIsAnError` | an error, not a refusal: a connection reset by the marker query (`pgtest.FailingTx`); a context that expires while the marker's rows are read (a probe confirmed the failure is in the row read). Still refused as `ErrGeneration`: the marker table dropped, its column renamed, its column of another type |
+
+**Validation** (disposable `postgres:17-alpine` 17.12, local; the full suite is left to CI): `internal/schemamig/...`, the
+five migrations packages, `persistence`, `internal/opstats`, `internal/ingest/pgqueue`, `internal/web/webschema`,
+`internal/migration/state` and `internal/repocheck` pass; the ten schema migration end-to-end tests pass;
+`golangci-lint fmt --diff` and `golangci-lint run` report 0 issues; `go vet` is clean (default and `schemamig_synthetic`).
