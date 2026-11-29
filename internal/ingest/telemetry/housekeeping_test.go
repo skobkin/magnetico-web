@@ -68,7 +68,7 @@ func TestPruneRetentionAndKeptTables(t *testing.T) {
 	if e.count("crawler_telemetry_minute") != 3+3 || e.count("crawler_telemetry_5min") != 2+3 || e.count("crawler_telemetry_session") != 2 {
 		t.Fatal("recent rows were pruned")
 	}
-	if e.int(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'`) != 0 {
+	if e.int(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`) != 0 {
 		t.Fatal("an advisory lock outlived its batch")
 	}
 }

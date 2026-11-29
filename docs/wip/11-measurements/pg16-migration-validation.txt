@@ -1,0 +1,21 @@
+# PostgreSQL 16 focused validation of the telemetry migration (PostgreSQL 16.16 on x86_64-pc-linux-musl), head b11bc673, 2026-11-29T05:10:21Z
+--- PASS: TestInitSchemaIsIdempotentAndNonDestructive (0.32s)
+--- PASS: TestNoColumnCanHoldPayloadHashTokenOrCode (0.25s)
+--- PASS: TestLivingDefinitionsMatchTheMigrations (0.47s)
+--- PASS: TestRC2StatisticsAreAdoptedWithTheirRows (0.49s)
+--- PASS: TestTelemetryTablesFollowTheInventory (0.00s)
+--- PASS: TestTelemetryColumnTypePin (0.22s)
+--- PASS: TestTelemetryChecksRefuseOutOfRangeRows (0.24s)
+--- PASS: TestTelemetryMigrationUpDownUp (0.36s)
+--- PASS: TestPrivilegeGroupsAreIndependent (0.27s)
+ok  	github.com/skobkin/magnetico-web/internal/opstats	2.621s
+--- PASS: TestSetIsValidAndPinned (0.00s)
+--- PASS: TestBaselineDDLDigestIsPinned (0.00s)
+--- PASS: TestBaselineEqualsTheRC2Catalog (0.18s)
+--- PASS: TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges (0.15s)
+--- PASS: TestFrozenVerifierIsStrict (0.35s)
+ok  	github.com/skobkin/magnetico-web/internal/opstats/migrations	0.684s
+--- PASS: TestRC2DatabaseUpgradesWithEveryRowKept (2.34s)
+--- PASS: TestRollbackLetsThePreviousVersionStart (2.17s)
+--- PASS: TestMigrateStatsSchemaInitBinary (0.42s)
+ok  	github.com/skobkin/magnetico-web/internal/e2e/cli	4.948s
