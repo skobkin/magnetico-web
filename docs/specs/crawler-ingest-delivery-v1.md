@@ -187,6 +187,17 @@ the change (**accepted and documented**); a new credential works immediately. Th
 token from `MAGNETICO_CRAWL_INGEST_TOKEN` (environment only: no CLI flag, no YAML field; never logged or
 echoed in errors).
 
+*Amendment (#72):* a third endpoint, `POST /api/ingest/v1/telemetry`, receives the crawler's operational
+telemetry reports ([`crawler-telemetry-v1.md`](crawler-telemetry-v1.md) §3). Its check order is method, then
+a **telemetry slot taken before authentication** (2 slots, separate from the submit and exists slots; both
+taken: `503 busy` without touching the authenticator, so telemetry holds at most 2 of its query slots,
+pending digests and waiters), then authentication with the same authenticator and cache, then a per-crawler
+rate limit (`429 rate_limited` with `Retry-After`; in process and in the database), then content type and a
+16 KiB body. Its codes are `202` with an informational result, `400 invalid_report`/`unsupported_version`/
+`invalid_request`, `401`, `413`, `415`, `429 rate_limited` and `503 busy`/`storage_unavailable`/
+`telemetry_unavailable`. Telemetry is best effort: the crawler sends one report per interval synchronously,
+never retries and never queues, and delivery does not depend on it.
+
 ### 5.1 `POST /api/ingest/v1/torrents/exists`
 
 Request `{"info_hashes":["<40 hex>", …]}` — ≤ 1024 hashes, body ≤ 64 KiB. Response 200:
@@ -478,6 +489,9 @@ One bounded, process-local LRU (array-backed list + `map[[20]byte]int32`) behind
   runs SQLite WAL recovery. Wrapping `Close()` in a goroutine is deliberately not used. Tested with a writer held
   in a non-cancellable stall, a cancellable stall, and a full queue (`internal/crawlqueue/closewithin_test.go`,
   `internal/crawler/pipeline_test.go`).
+- *Amendment (#72):* after the pipeline has stopped, the crawler stops its telemetry reporter and sends one final
+  report with a 2 s deadline (none while telemetry is disabled or paused): the documented worst-case crawler
+  shutdown grows by **2.5 s** ([`crawler-telemetry-v1.md`](crawler-telemetry-v1.md) §7.3).
 - **SIGKILL/power loss:** committed rows survive; sent-but-unacknowledged rows are resent.
 - **Ingest SIGTERM (bounded):** the consumer and the HTTP server stop concurrently. The consumer stops taking
   rows and may finish the record it is on for `ConsumerGrace` (10 s); that record is then interrupted
@@ -515,7 +529,8 @@ All operational configuration is available through environment variables (Docker
 optional; CLI flags exist for non-secret values. Unknown `MAGNETICO_*` variables of the active command are
 rejected, as today. Secrets (tokens, DSNs with passwords) are ENV/config-only, never flags.
 `crawl`: `MAGNETICO_CRAWL_INGEST_URL`, `_INGEST_TOKEN`, `_QUEUE_DIR`, `_QUEUE_MAX_BYTES`,
-`_LEECH_MAX_ACTIVE`. `ingest`: `MAGNETICO_INGEST_LISTEN`, `_DATABASE`, `_QUEUE_DATABASE`,
+`_LEECH_MAX_ACTIVE`, and (*amendment, #72*) `_TELEMETRY_INTERVAL` (15 s–15 min, default 60 s) and
+`_TELEMETRY_DISABLED` (`--telemetry-interval`, `--telemetry-disabled`; [`crawler-telemetry-v1.md`](crawler-telemetry-v1.md) §7.1). `ingest`: `MAGNETICO_INGEST_LISTEN`, `_DATABASE`, `_QUEUE_DATABASE`,
 `_QUEUE_MAX_BYTES`, `_CACHE_MAX_BYTES`, `_CACHE_DISABLED`, `_ALLOW_NON_DURABLE_DB`, `_TRUSTED_PROXIES`
 (CIDR list: which peers may name the client address recorded as a crawler's last address) and `_STATS_DISABLED`
 (kill switch of the statistics, [`statistics-v1.md`](statistics-v1.md)); `MAGNETICO_INGEST_TOKEN` is removed (§5: credentials
@@ -632,7 +647,8 @@ not gated.
 Cache-algorithm comparison; pending-hash lookup; adaptive backpressure and queue-filling policies;
 queue compression (via record `format`); alternative queue backends; concurrent consumers (`FOR UPDATE
 SKIP LOCKED`; separate issue); DHT buffering redesign (separate issue); quarantine CLI; `/metrics`
-listener (0.8.0 logs a periodic counter summary every 5 min); token rotation; parser optimisation
+listener (0.8.0 logs a periodic counter summary every 5 min and, since #72, reports crawler telemetry to ingest; a
+`/metrics` listener stays post-release); token rotation; parser optimisation
 (separate issue); benchmark scenarios (queue throughput by payload class, cache hit rate vs budget,
 `AddTorrent` throughput vs consumer count).
 

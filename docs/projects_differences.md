@@ -71,7 +71,7 @@ The lineage above is the history of the *code*. The system the maintainer runs i
 | Crawler → storage | the crawler writes the database directly | the crawler writes the database directly | crawler has **no PostgreSQL access**: durable local SQLite queue → HTTP → ingest → PostgreSQL queue → single consumer |
 | Several crawlers | each needs database access | each needs database access | any number of crawler hosts deliver to one ingest endpoint over HTTPS |
 | Crawler identity | — | — | **one revocable credential per crawler** (`mgc_…`, SHA-256 only at rest, bounded 60 s propagation), operator CLI `magnetico ingest crawler …` |
-| Operational visibility | stdout logs | logs | **ingest statistics** persisted as hourly/daily/monthly aggregates in `magnetico_stats`, and a **read-only administrator section** with charts, crawler, quarantine, user, invitation and tracker listings |
+| Operational visibility | stdout logs | logs | **ingest statistics** persisted as hourly/daily/monthly aggregates in `magnetico_stats`, **centralised authenticated crawler telemetry** (each crawler reports its counters and gauges to ingest; per-crawler minute/5-minute/hourly series), and a **read-only administrator section** with charts, crawler, quarantine, user, invitation and tracker listings |
 | Web access | Basic Auth from a credentials file; no accounts | (upstream web UI, Basic Auth) | **private, authenticated**; accounts, sessions, invitation-only registration |
 | Search | SQLite FTS5 (the PostgreSQL engine has no web interface) | trigram index on names (PostgreSQL), FTS5 (SQLite) | case-insensitive substring match on names; keyset pagination; no result count |
 | File browsing | whole list on one page | whole list on one page | backend-selected **complete tree** or **paginated directories**, positional directory paths |
@@ -215,6 +215,15 @@ flowchart LR
   IN -. "in-memory counters,<br/>flush every 60 s" .-> ST[("magnetico_stats<br/>hour / day / month")]
   ST -->|"read-only, cached"| WEB["magnetico web<br/>Admin (administrators)"]
   PQ -. "crawler list, quarantine<br/>(safe columns)" .-> WEB
+```
+
+**Centralised crawler telemetry (added 2026-11-29, #72).** In the upstream projects a crawler's state is visible only in its own logs (and, in `tgragnato`, an optional Prometheus listener on the crawler host). In 0.8.0 each crawler sends ingest one small report per interval (default 60 s) over the same authenticated HTTPS connection it delivers with: monotonic counters and gauges of the DHT, the existence prechecks, metadata retrieval, its local queue, delivery, egress refusals and its runtime, plus its version and non-secret configuration. Ingest deduplicates the reports by process session and sequence number and stores per-crawler series (one-minute rows for 30 days, five-minute rows for a year, hourly rows indefinitely) in `magnetico_stats`; the administrator section shows them on a page per crawler. *Why:* crawlers run on separate hosts, often behind NAT, so a central view is the only practical one, and it needs no new listener, port or credential on the crawler host. *Trade-offs:* reports are best effort (no retry, no queue: a lost report is a gap, never an estimate), a bucket that mixes two processes of one crawler shows its counts but not its rates, the deduplication guarantee covers 48 hours, and only the latest configuration is kept. Telemetry never carries content, info hashes, peer addresses, URLs or secrets, and never affects crawling or ingestion (`docs/specs/crawler-telemetry-v1.md`).
+
+```mermaid
+flowchart LR
+  CR["crawl<br/>(sampler 1 Hz, reporter per interval)"] -->|"POST /api/ingest/v1/telemetry<br/>same credential, ≤ 10 s, no retry"| IN["magnetico ingest<br/>(2 slots before auth, own pool)"]
+  IN -->|"one transaction per report,<br/>deduplicated per session"| TT[("magnetico_stats<br/>crawler_telemetry_*")]
+  TT -->|"read-only, cached"| WEB["magnetico web<br/>/admin/crawlers/&lt;id&gt;"]
 ```
 
 *Trade-offs.* A running ingest honours a revoked credential for up to 60 s; the statistics are operational telemetry, not an audit log (a crash loses up to one flush interval, an outage buffers at most 26 hours); there are no administrator mutations in 0.8.0 (credentials, users, invitations and trackers are changed with the command line). Measurements: `docs/wip/09-statistics-admin-report.md`.

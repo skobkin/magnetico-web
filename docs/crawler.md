@@ -181,6 +181,8 @@ Settings (environment, which is the recommended way in containers; every setting
 | `MAGNETICO_CRAWL_ALLOW_NON_GLOBAL_ADDRS` | also contact non-globally-reachable addresses (lab use only), see §5 | `false` |
 | `MAGNETICO_CRAWL_LOG_LEVEL` | `debug`, `info`, `warn` or `error`, see §7 ("Logging") | `info` |
 | `MAGNETICO_CRAWL_SUMMARY_INTERVAL` | period of the `crawl summary` line, Go duration syntax (`1m`, `90s`, `1h`), 10 s to 24 h | `5m` |
+| `MAGNETICO_CRAWL_TELEMETRY_INTERVAL` | period of the operational telemetry reports sent to ingest, Go duration syntax, 15 s to 15 min (see "Telemetry" below) | `60s` |
+| `MAGNETICO_CRAWL_TELEMETRY_DISABLED` | `true` sends no telemetry reports | `false` |
 
 **The queue volume.** Mount a persistent volume at the queue directory (`/data` below). It must be a **local filesystem that honours `fsync`** (ext4 or xfs; not NFS or SMB). The directory is created `0700`, holds `queue.db` (+ WAL) and a `LOCK` file, and must be writable by the container's user. Provision disk beyond the byte limit: the limit counts payload bytes only, not WAL or index overhead. The crawler's memory use is small (about 30 MiB RSS measured); it needs no `GOMEMLIMIT`.
 
@@ -212,13 +214,23 @@ volumes:
 
 </details>
 
+**Telemetry.** Once per interval the crawler sends ingest one small report (about 4 KiB) of its operational
+counters and gauges — DHT activity, existence prechecks, metadata retrieval, the local queue, delivery, egress
+refusals, CPU, memory and goroutines — with its version and its effective non-secret configuration (numbers and
+switches only: never the ingest URL or token, the queue directory, addresses, host names, CIDR lists or the
+Pyroscope URL). It uses the same URL and token as delivery. Delivery is best effort: one request per interval,
+sent synchronously with a 10 s timeout, never retried or queued, so an unavailable or older ingest only costs a
+warning (at most one per cause and hour) and never slows crawling or delivery. A graceful shutdown sends one final
+report (at most 2 s more). Administrators read it on the crawler's page of the web service
+(`/admin/crawlers/<id>`); the contract is [`docs/specs/crawler-telemetry-v1.md`](specs/crawler-telemetry-v1.md).
+
 Keep `crawler.env` out of version control (it contains only `MAGNETICO_CRAWL_INGEST_TOKEN=…`). Do **not** add a `MAGNETICO_CRAWL_DATABASE` line or any other `MAGNETICO_CRAWL_*` name that is not a crawler setting: unknown names stop the crawler at startup with a list of the known ones (the table above lists the common ones; `magnetico crawl --help` has all flags).
 
 **Configuration file (optional).** Outside containers the same settings can come from a YAML file passed with the
 global option `--config-file-path`, which must precede the subcommand (`magnetico --config-file-path config.yaml
 crawl …`). Crawl keys: `ingestURL`, `queueDir`, `queueMaxBytes`, `leechMaxActive`, `pyroscopeURL`, `indexerAddrs`,
 `indexerMaxNeighbors`, `leechDeadline`, `leechMaxN`, `maxRPS`, `bootstrappingNodes`, `filterNodesCIDRs`, `denyCIDRs`,
-`allowNonGlobalAddrs`, `logLevel`, `summaryInterval`. The token is
+`allowNonGlobalAddrs`, `logLevel`, `summaryInterval`, `telemetryInterval`, `telemetryDisabled`. The token is
 never read from the file or a flag, and the former `databaseURL` key was removed. The other crawler flags are unchanged
 from upstream.
 

@@ -9,6 +9,7 @@ The statistics describe **operation**, not content. They never store a payload, 
 - Collected by the `ingest` service only, in memory, and persisted by one writer per process into the schema `magnetico_stats` of the **same PostgreSQL database**. No new infrastructure, no exposed metrics endpoint, no database connection from the crawler, no write per request or per processed torrent.
 - Statistics failures never interrupt ingestion, change an admission decision, delay a response beyond the recorder's critical section, or affect authentication. `MAGNETICO_INGEST_STATS_DISABLED=true` turns the whole subsystem off (no writer, no connections).
 - Out of scope in 0.8.0: crawler-side statistics, per-crawler time series, retention or deletion of old aggregates (hourly, daily and monthly rows are kept indefinitely), live updating, exporters.
+- *Amendment (#72):* crawler telemetry — operational counters and gauges reported by each crawler, stored as per-crawler time series in six tables of the same schema — is covered by its own contract, [`crawler-telemetry-v1.md`](crawler-telemetry-v1.md). Its tables form a separate privilege group, its readiness is separate from the statistics' (§8), and the kill switch disables both.
 
 ## 2. Boundaries and conservation
 
@@ -33,6 +34,8 @@ Counters saturate at 2^62 in memory and in SQL.
 ## 3. Counters
 
 Every counter is a monotone `bigint` per hour bucket (`agg_hour`, summed into `agg_day` and `agg_month`). A request rejected before authentication succeeded has no crawler and counts globally only.
+
+*Amendment (#72, U12):* the authentication counters (`auth_cache_hits`, `auth_cache_misses`, `auth_db_lookups`, `auth_busy`, `auth_storage_failures`) include crawler telemetry requests, which share the authenticator. No other counter of this section counts a telemetry request: telemetry never changes the request, record, byte or rejection counters, and never updates `crawler_activity`.
 
 | Counter | Recorded when | Definition |
 |---|---|---|
@@ -131,7 +134,7 @@ Three independent freshness clocks decide what the web shows: instances (`snapsh
 
 ## 6. Schema `magnetico_stats` version 1
 
-Created by `magnetico migrate stats-schema-init` (idempotent, advisory lock, requires an up-to-date `magneticod`, fail closed, never repaired or downgraded). *Amendment (#73, D9):* the schema is upgraded only by its versioned schema migrations (`internal/opstats/migrations`, history in `magnetico_stats.schema_migrations`), which ingest applies at startup when the schema exists (a failure disables statistics and ingestion continues); an existing 0.8.0-rc2 schema is adopted once after an exact structural verification. `ingest` and `web` start without it; while its migrations are pending, ingest keeps statistics disabled and the web pages say *pending*. The statistics columns are fixed-width numerics and timestamps: **no `bytea`, no `text`, no JSON, no label, no foreign key** (the only `inet` is the last client address of a crawler). The one exception is the migration bookkeeping table `schema_migrations` that every 0.8.0 schema has: migration identifiers, source-file checksums and release versions, never statistics; its columns are pinned by a test.
+Created by `magnetico migrate stats-schema-init` (idempotent, advisory lock, requires an up-to-date `magneticod`, fail closed, never repaired or downgraded). *Amendment (#73, D9):* the schema is upgraded only by its versioned schema migrations (`internal/opstats/migrations`, history in `magnetico_stats.schema_migrations`), which ingest applies at startup when the schema exists (a failure disables statistics and ingestion continues); an existing 0.8.0-rc2 schema is adopted once after an exact structural verification. `ingest` and `web` start without it; while its migrations are pending, ingest keeps statistics disabled and the web pages say *pending*. The statistics columns are fixed-width numerics and timestamps: **no `bytea`, no `text`, no JSON, no label, no foreign key** (the only `inet` is the last client address of a crawler). The one exception is the migration bookkeeping table `schema_migrations` that every 0.8.0 schema has: migration identifiers, source-file checksums and release versions, never statistics; its columns are pinned by a test. *Amendment (#72):* the five grammar-checked `build_*` `text` columns of `crawler_telemetry_latest` are the second pinned exception (§10).
 
 | Table | Key | Content |
 |---|---|---|
@@ -183,6 +186,8 @@ A graceful shutdown makes a **final flush** bounded by 5 s, plus at most 2 s to 
 | ingest restart | counters restart under a new `instance_id`; persisted aggregates continue |
 | ambiguous commit | never double-counted; dropped only when unresolvable, and then counted |
 
+*Amendment (#72):* inside an up schema, ingest evaluates two independent readiness states. The statistics are ready when the kill switch is off and the ingest role has every privilege of the statistics tables; crawler telemetry is ready when the kill switch is off, the role has every privilege of the six telemetry tables and the telemetry store is not backing off after a failure. A missing telemetry privilege or a failing telemetry write disables only telemetry, and the reverse; the web service likewise shows the telemetry status separately from the dashboard's. When the schema is not up (absent, pending, or from a newer release), the whole schema is not up and both are disabled, as #73 specifies.
+
 A repeated failure is logged once per state, where the state is the SQLSTATE class of the error, not the driver's wrapper type; a log line never carries a driver error's text (host, user, database), only the class, or our own schema and privilege messages.
 
 **Known telemetry limitations (stated, not hidden; an exact figure would need a change to the durable ingestion protocol).** (1) Counters are operational telemetry: a crash loses up to one flush interval, and the records received but not yet acknowledged at that moment stay as a permanent residual of the period. (2) A cancelled existence request counts its hashes as unknown but has no rejection class, and a client that gave up cannot be told apart from a slow one; a request refused before its body decodes counts no hashes. (3) `admission_duplicates` counts duplicates repeated within one request as well as records already pending; the protocol does not say which. (4) "Stored existing" includes torrents created by an earlier attempt of the same row (see §2). (5) A quota utilisation exists only for samples taken while a quota was configured. (6) An approximate count is flagged per sample and per bucket, but which individual row counts were estimated within a bucket is not kept.
@@ -195,7 +200,7 @@ Per-instance data (events, windows, cache, consumer statistics) is **summed** ac
 
 ## 10. Privacy rules
 
-1. No `bytea` or `text` column exists in the statistics tables of `magnetico_stats` (the migration bookkeeping table `schema_migrations` is the one pinned exception: identifiers, source-file checksums and versions only); no column holds a payload, info hash, name, path, credential or digest.
+1. No `bytea` or `text` column exists in the statistics tables of `magnetico_stats` (the migration bookkeeping table `schema_migrations` is the one pinned exception: identifiers, source-file checksums and versions only); no column holds a payload, info hash, name, path, credential or digest. *Amendment (#72, U1):* the second pinned exception is the five grammar-checked `build_*` `text` columns of `crawler_telemetry_latest` (version, commit, Go version, OS and architecture of a crawler, each with a `CHECK` on its grammar; [`crawler-telemetry-v1.md`](crawler-telemetry-v1.md) §4.9, §6.5).
 2. A crawler is identified by its UUID; its `crawler_activity` row holds counts, byte totals, one address and timestamps, never a reference to a torrent.
 3. Only the last client address per crawler is stored, resolved by the right-most-untrusted rule of `MAGNETICO_INGEST_TRUSTED_PROXIES` (the TCP peer when none is configured), never a raw header.
 4. The administrator pages show crawler names, never tokens or digests; invitation codes and quarantine payloads and hashes are never shown (§ web-v1.md).

@@ -9,7 +9,8 @@ The `ingest` service counts what it does (requests, records, bytes, outcomes, ex
 | Page | Shows |
 |---|---|
 | Overview (`/admin`) | ingest instances; registered, enabled and recently active crawlers; rolling rates (records, new torrents, submit and existence requests, authentication lookups, cache hit rate, busy refusals and storage failures); queue and quota; storage; account counts including disabled users; the charts (throughput as grouped bars, outcomes as stacked bars, queue, traffic and efficiency, storage) by day, month and year |
-| Crawlers | every registered crawler, including those that never connected and disabled ones, with last seen, last address, last submit and its totals |
+| Crawlers | every registered crawler, including those that never connected and disabled ones, with last seen, last address, last submit, its totals, its telemetry state and reported version |
+| A crawler (`/admin/crawlers/<id>`) | its registry and activity, and the telemetry the crawler reports itself (#72): state, receipt diagnostics, version and configuration, current values and charts per group (see "Crawler telemetry" below) |
 | Quarantine | what the ingest queue set aside as permanently invalid: reason, attempts, size, age (never the payload or the hash) |
 | Users, Invitations, Trackers | read-only listings; no password, no invitation code |
 
@@ -55,6 +56,49 @@ The queue, the storage figures and the instances have separate ages: a failed qu
 
 **Several `ingest` instances.** Event counts are summed. Queue, quota and storage figures describe the one database and are shown once, never summed. The dashboard lists any instance left out of a rate (not fresh, or too young for the window).
 
+## Crawler telemetry
+
+Each crawler reports its own operational counters and gauges to ingest once per interval (default 60 s;
+`docs/crawler.md`), and ingest stores them per crawler in six tables of `magnetico_stats`: one-minute rows kept 30
+days, five-minute rows kept 365 days, hourly rows kept indefinitely (about 155 MiB per crawler in steady state plus
+9 MiB per year), with only the latest version and configuration. The contract is
+[`docs/specs/crawler-telemetry-v1.md`](specs/crawler-telemetry-v1.md).
+
+**Telemetry state** (on the list and the crawler page), first match wins: *unavailable* (the telemetry tables
+cannot be read, or the statistics schema is pending or unavailable), *no telemetry* (the crawler never reported,
+for example an older release), *stopped* (its newest report was the final one of a graceful shutdown), *reporting*
+(a report within two intervals plus 30 s), *stale* (within 15 minutes) and *not reporting*. Ages use the database
+clock, so the web host's clock plays no part; a crawler clock that is off by more than 5 s is shown, and changes
+nothing else.
+
+**Charts.** Ranges hour and day use minute rows, week five-minute rows, month and year hourly rows; each range ends
+at a chosen time and moves back as far as its rows are kept. Counters are drawn as **rates per second over the
+observed report intervals**: a report's counts belong to the minute it was received in, with the time it covers,
+so a rate is exact over longer ranges but a single bucket can describe an interval that began before it. Gauges
+are means of the samples taken (the text below each chart gives the minimum and maximum). A bucket without a stored
+report is a gap, never zero. Notes under a chart mark buckets that are still **open**, that hold a report which
+**spans a gap** (a lost or refused report: its counts are in the next stored report's bucket, never spread over
+the missing minutes), that had **multiple sessions** (rates and gauges hidden, counts kept), **sparse samples** or a
+**saturated** sum. Saturation and queue fill are measured against the *current* limit, since no configuration
+history is kept.
+
+**Several sessions.** A bucket with reports of more than one crawler process is marked: after a restart this hides
+about one minute (and that hour's hourly rates), which is expected. If it happens all the time, more than one
+process is using the same crawler credential; the receipt diagnostics (sessions started, refused sessions) help
+tell the two apart. Ingest admits at most 4 live and 64 retained sessions per crawler: a crash loop beyond that is
+refused (counted) until old sessions expire after 48 hours, while delivery continues.
+
+**Receipt diagnostics** count what ingest did with the crawler's reports: stored, duplicate (resent), stale
+(reordered), rebaselined (the first report of a session it cannot bound, a report after a gap longer than
+`max(5 × interval, 15 min)`, or a counter that went backwards), after the end of a session, missing (sequence
+numbers that never arrived), refused (session limits) and rate limited (more than 16 per minute).
+
+**Operation.** Telemetry needs no setup beyond the statistics schema, which ingest migrates at start
+(`2026_11_29_043454__add_crawler_telemetry`). The kill switch `MAGNETICO_INGEST_STATS_DISABLED=true` disables it
+too. Telemetry uses its own three connections per `ingest` process (two for reports, one for the housekeeping
+that prunes expired rows every 10 minutes); count them in `max_connections`. A missing telemetry grant, or a
+failing telemetry write, disables only telemetry and never the ingest statistics or ingestion.
+
 ## Crawler credentials
 
 Each crawler has exactly one credential, `mgc_` followed by 43 characters, generated by the server. Only its SHA-256 digest is stored. The token is shown **once**, by `add` and `rotate-token`, and cannot be recovered.
@@ -87,6 +131,9 @@ The crawler receives its token in `MAGNETICO_CRAWL_INGEST_TOKEN`. Names are 1–
 | Crawlers page: privileges named | the `web` role lacks the column grants in `docs/web-deployment.md` |
 | a crawler is rejected with 401 right after `add` | the token was copied wrongly, or the crawler uses the removed shared variable `MAGNETICO_INGEST_TOKEN`; the service refuses to start with that variable set |
 | Queue and storage figures frozen as "up" or shown unavailable after a clock correction on the `ingest` host | an `ingest` clock that was far ahead for a while: since this version a shared sample from a clock ahead of the writer is refused and a pinned marker heals by itself; keep the host clock synchronised (the dashboard shows a source far in the future as unavailable) |
+| crawler page: telemetry *unavailable*, privileges named | the `web` role lacks `SELECT` on the telemetry tables: run the grants of `docs/web-deployment.md` again after the telemetry migration (or set the default privileges in advance) |
+| crawler page: *no telemetry* although the crawler runs | an older crawler, `MAGNETICO_CRAWL_TELEMETRY_DISABLED=true`, or an older ingest (the crawler logs one warning per hour and pauses) |
+| crawler page: *not reporting* | the crawler stopped without its final report, or its reports fail (its log names the HTTP status); delivery is not affected |
 | `ingest` refuses to start naming a missing table or privilege | the ingest schema is incomplete or the role lacks `SELECT` on the registry; nothing is repaired automatically |
 
 The statistics never repair, downgrade or delete anything on their own (the schema is upgraded only by its versioned schema migrations, which ingest applies at start), and nothing removes old aggregates in 0.8.0: the measured growth is about 8 MiB per year.

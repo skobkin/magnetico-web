@@ -1,9 +1,10 @@
 # Crawler telemetry v1: technical specification (draft)
 
-**Status:** DRAFT revision 3 for owner review. Issue: #72 (target 0.8.0). Nothing here may be implemented until the
-owner approves it. The implementation plan is [`11-crawler-telemetry-plan.md`](11-crawler-telemetry-plan.md). After
-approval, this document becomes the normative contract `docs/specs/crawler-telemetry-v1.md`, and the amendments of
-§13 are applied to the existing contracts in the same change.
+**Status:** revision 3, **approved by the owner** and implemented (#72, target 0.8.0). The normative contract is
+[`docs/specs/crawler-telemetry-v1.md`](../specs/crawler-telemetry-v1.md), which records in its §15 how the
+implementation settled the points this text left open; the amendments of §13 are applied. This draft is kept as the
+review record. The implementation plan is [`11-crawler-telemetry-plan.md`](11-crawler-telemetry-plan.md) and the
+report [`11-crawler-telemetry-report.md`](11-crawler-telemetry-report.md).
 
 **Revision 3** applies the owner's final review of revision 2. Revision 2 is accepted, including R1–R4, R6, R9 and
 R10. Revision 3 makes these simplifications and corrections:

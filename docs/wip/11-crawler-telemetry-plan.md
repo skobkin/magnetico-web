@@ -1,7 +1,8 @@
 # Task 11: crawler telemetry (#72), implementation plan
 
-**Status:** DRAFT revision 3 for owner review, together with the specification
-[`11-crawler-telemetry-spec.md`](11-crawler-telemetry-spec.md) revision 3. Nothing is implemented.
+**Status:** revision 3, **approved by the owner** together with the specification
+[`11-crawler-telemetry-spec.md`](11-crawler-telemetry-spec.md) revision 3, and implemented; the report is
+[`11-crawler-telemetry-report.md`](11-crawler-telemetry-report.md).
 
 - Revision 1: U1–U8 and U10–U14 are approved, and U9 is approved with corrections.
 - Revision 2 applies those corrections (spec §5.2–§5.7, §6.3, §6.7, §6.8, §7.3, §8.4) and the review's other
@@ -13,7 +14,7 @@
   - housekeeping uses a transaction-scoped advisory lock per batch;
   - 1 Hz gauges may be `null`;
   - `clock_skew_ms` is signed, with its own `CHECK`.
-- The work starts after the owner approves revision 3.
+- The owner approved revision 3 and assigned the implementation (2026-11-29).
 
 **Prerequisite.** #73 is merged (`master` `63b2585c`). Telemetry is the first real migration of `magnetico_stats`.
 
