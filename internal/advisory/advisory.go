@@ -49,6 +49,10 @@ const (
 	// a time across ingest instances (transaction, try-lock, taken by each
 	// batch as its first statement; crawler-telemetry-v1 §6.7).
 	TelemetryHousekeeping int64 = 7881644658832750194
+	// TrackerCheck lets one tracker availability check run at a time: the web
+	// service's scheduled check and `magnetico web tracker check` (session,
+	// try-lock, held on a dedicated connection for the whole run).
+	TrackerCheck int64 = 7881644658832750195
 )
 
 // MigrationRun is the torrent migrator's run lock, held on a dedicated

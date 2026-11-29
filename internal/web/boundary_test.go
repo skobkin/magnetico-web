@@ -7,7 +7,10 @@ import (
 )
 
 // forbidden are the import paths the web service must never depend on
-// (spec §1.2), plus the DHT stack: no web code may ever speak BitTorrent.
+// (spec §1.2), plus the DHT stack: no web code may ever speak the DHT or the
+// peer wire protocol. The one exception is the tracker availability check
+// (internal/web/trackercheck, #74): a BEP 15 connect request or an HTTP GET
+// of an announce URL without parameters, never an announce for a torrent.
 var forbidden = []string{
 	"github.com/skobkin/magnetico-web/internal/crawler",
 	"github.com/skobkin/magnetico-web/internal/crawlqueue",
