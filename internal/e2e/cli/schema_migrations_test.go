@@ -163,9 +163,17 @@ func digests(t *testing.T, dsn string, cols map[string][]string) map[string]stri
 		for i, c := range cs {
 			quoted[i] = pgtest.QuoteIdent(c) + "::text"
 		}
+		// A PostgreSQL function takes at most 100 arguments and the telemetry
+		// series tables have 128 columns: join groups of at most 90.
+		var groups []string
+		for len(quoted) > 0 {
+			n := min(len(quoted), 90)
+			groups = append(groups, "concat_ws('|', "+strings.Join(quoted[:n], ", ")+")")
+			quoted = quoted[n:]
+		}
 		parts := strings.SplitN(tbl, ".", 2)
 		q := fmt.Sprintf(`SELECT count(*)::text || ' ' || COALESCE(md5(string_agg(r, E'\n' ORDER BY r)), '') FROM
-  (SELECT concat_ws('|', %s) AS r FROM %s.%s) s`, strings.Join(quoted, ", "), pgtest.QuoteIdent(parts[0]), pgtest.QuoteIdent(parts[1]))
+  (SELECT concat_ws('|', %s) AS r FROM %s.%s) s`, strings.Join(groups, ", "), pgtest.QuoteIdent(parts[0]), pgtest.QuoteIdent(parts[1]))
 		out[tbl] = sqlStrings(t, dsn, q)[0]
 	}
 	return out
