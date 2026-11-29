@@ -42,7 +42,7 @@ func TestEveryKeyIsPositiveAndUnique(t *testing.T) {
 		}
 		return true
 	})
-	if n != 10 {
-		t.Errorf("found %d keys, expected 10: update this count when adding or removing one", n)
+	if n != 11 {
+		t.Errorf("found %d keys, expected 11: update this count when adding or removing one", n)
 	}
 }

@@ -69,7 +69,7 @@ func verify(ctx context.Context, db DB) error {
 
 	var details []string
 	want := map[string]tableSpec{}
-	for _, t := range tables {
+	for _, t := range allTables() {
 		want[t.name] = t
 	}
 
@@ -120,7 +120,7 @@ WHERE n.nspname = $1 AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
 	}); err != nil {
 		return err
 	}
-	for _, t := range tables {
+	for _, t := range allTables() {
 		got := cols[t.name]
 		if got == nil {
 			continue // already reported as missing
@@ -159,7 +159,7 @@ WHERE n.nspname = $1 AND k.contype = 'p' GROUP BY c.relname`, []any{SchemaName},
 	}); err != nil {
 		return err
 	}
-	for _, t := range tables {
+	for _, t := range allTables() {
 		if have[t.name] && pks[t.name] != strings.Join(t.pk, ",") {
 			details = append(details, fmt.Sprintf("%s has primary key (%s), want (%s)", t.name, pks[t.name], strings.Join(t.pk, ",")))
 		}

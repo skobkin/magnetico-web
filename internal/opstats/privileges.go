@@ -23,10 +23,12 @@ func (r Role) privileges() []string {
 }
 
 // MissingPrivileges returns "schema.table: PRIV" for every privilege the role
-// lacks on an existing magnetico_stats relation (and "magnetico_stats: USAGE").
-// An absent schema yields an empty list: Verify reports that. The current
-// database user is checked.
-func MissingPrivileges(ctx context.Context, db DB, role Role) ([]string, error) {
+// lacks on an existing magnetico_stats relation of the group (and
+// "magnetico_stats: USAGE"). An absent schema yields an empty list: Verify
+// reports that. The current database user is checked. The ingest statistics
+// check GroupStatistics only, so a missing telemetry grant never disables
+// them (crawler-telemetry-v1 §6.8).
+func MissingPrivileges(ctx context.Context, db DB, role Role, group Group) ([]string, error) {
 	var exists, usage bool
 	if err := db.QueryRow(ctx, `SELECT to_regnamespace($1) IS NOT NULL,
 COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'USAGE'), false)`, SchemaName).Scan(&exists, &usage); err != nil {
@@ -40,7 +42,7 @@ COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'USAGE'), 
 	}
 	var missing []string
 	// The migration history is read by every status check (SELECT for both).
-	names := append(TableNames(), "schema_migrations")
+	names := append(GroupTableNames(group), "schema_migrations")
 	for _, name := range names {
 		privs := role.privileges()
 		if name == "schema_migrations" {

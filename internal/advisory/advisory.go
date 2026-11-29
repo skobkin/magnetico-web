@@ -45,6 +45,10 @@ const (
 	// connection for the whole run. Lock order: MigrationRun → SchemaMigrate →
 	// the transaction keys above.
 	SchemaMigrate int64 = 7881644658832750193
+	// TelemetryHousekeeping lets one pruning batch of crawler telemetry run at
+	// a time across ingest instances (transaction, try-lock, taken by each
+	// batch as its first statement; crawler-telemetry-v1 §6.7).
+	TelemetryHousekeeping int64 = 7881644658832750194
 )
 
 // MigrationRun is the torrent migrator's run lock, held on a dedicated

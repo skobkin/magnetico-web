@@ -37,6 +37,17 @@ func syntheticID(schema string) string { return "2099_01_01_000000__synthetic_e2
 
 func baselineID(schema string) string { return "2026_11_28_161112__rc2_baseline_" + schema }
 
+// laterIDs lists the real migrations of this release after a schema's
+// baseline, each preceded by a comma (the synthetic migrations are not
+// compiled into the test binary itself).
+func laterIDs(schema string) string {
+	var b strings.Builder
+	for _, m := range schemaset.Lookup(schema).Migrations()[1:] {
+		b.WriteString("," + m.ID())
+	}
+	return b.String()
+}
+
 func nextReleaseBinary(t *testing.T) string { t.Helper(); return testkit.Binary(t, syntheticTag) }
 
 func sqlRun(t *testing.T, dsn string, stmts ...string) {
@@ -297,7 +308,7 @@ func TestRC2DatabaseUpgradesWithEveryRowKept(t *testing.T) {
 	}
 	requireDigests(t, "the upgrade", before, digests(t, dsn, cols))
 	for _, s := range allSchemas {
-		if got, want := historyOf(t, dsn, s), baselineID(s)+" adopted,"+syntheticID(s); got != want {
+		if got, want := historyOf(t, dsn, s), baselineID(s)+" adopted"+laterIDs(s)+","+syntheticID(s); got != want {
 			t.Errorf("%s history %q, want %q", s, got, want)
 		}
 	}
@@ -494,6 +505,16 @@ func TestRollbackLetsThePreviousVersionStart(t *testing.T) {
 	stopWeb(t, startWeb(t, current, dsn, "http"))
 
 	for _, s := range []string{"magneticod", "magnetico_ingest", "magnetico_stats", "magnetico_web"} {
+		// Back to the baseline: this release's own migrations first, newest first.
+		later := strings.Split(strings.TrimPrefix(laterIDs(s), ","), ",")
+		for i := len(later) - 1; i >= 0; i-- {
+			if later[i] == "" {
+				continue
+			}
+			if out, code := migrateCmd(t, next, dsn, "schema", "down", later[i]); code != 0 {
+				t.Fatalf("down %s: %d\n%s", later[i], code, out)
+			}
+		}
 		if out, code := migrateCmd(t, next, dsn, "schema", "down", "--drop-history", "--schema", s); code != 0 {
 			t.Fatalf("drop-history %s: %d\n%s", s, code, out)
 		}

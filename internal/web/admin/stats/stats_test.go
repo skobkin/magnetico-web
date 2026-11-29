@@ -621,8 +621,31 @@ VALUES ('2099_01_01_000000__from_a_newer_release', decode(repeat('00', 32), 'hex
 // release migrates them) and become available at the next cache refresh after
 // ingest's migration, without a web restart (plan §10).
 func TestStatisticsPendingUntilIngestMigratesThemWithoutARestart(t *testing.T) {
+	t.Run("rc2 adoption", func(t *testing.T) {
+		pendingUntilMigrated(t, func(e *env) {
+			// An 0.8.0-rc2 schema: no history and none of the later tables.
+			e.exec(`DROP TABLE magnetico_stats.schema_migrations`)
+			dropTelemetryTables(e)
+		})
+	})
+	t.Run("telemetry migration", func(t *testing.T) {
+		pendingUntilMigrated(t, func(e *env) {
+			// The previous release's history: the crawler telemetry migration is pending.
+			e.exec(`DELETE FROM magnetico_stats.schema_migrations WHERE id LIKE '%__add_crawler_telemetry'`)
+			dropTelemetryTables(e)
+		})
+	})
+}
+
+func dropTelemetryTables(e *env) {
+	for _, n := range opstats.GroupTableNames(opstats.GroupTelemetry) {
+		e.exec(`DROP TABLE magnetico_stats.` + n)
+	}
+}
+
+func pendingUntilMigrated(t *testing.T, setup func(e *env)) {
 	e := newEnv(t, flags{stats: true})
-	e.exec(`DROP TABLE magnetico_stats.schema_migrations`) // an 0.8.0-rc2 schema: adoption pending
+	setup(e)
 	o, f, err := e.svc.Overview(bg, admin)
 	if err != nil || o.Schema != StatePending || f.Ingest != StatePending || !strings.Contains(o.Problem, "being upgraded by ingest") {
 		t.Fatalf("pending: %v %+v %q %v", o.Schema, f, o.Problem, err)

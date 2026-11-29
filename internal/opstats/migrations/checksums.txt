@@ -1,2 +1,3 @@
 # <migration id> <SHA-256 of the migration file, LF line endings>. Append only: published lines never change or disappear.
 2026_11_28_161112__rc2_baseline_magnetico_stats df157be452f860e32ddc74c56ef983a4d513158fb22898412e4fbe05b7d6fd8c
+2026_11_29_043454__add_crawler_telemetry 1a917d77ac7e64876963f79fac97607cef9ba3bc20770a888ef8f2996521403e

@@ -158,7 +158,7 @@ func captureCatalog(ctx context.Context, tx pgx.Tx, schema string, exclude map[s
 		}
 		expr := "''"
 		if len(cols) > 0 {
-			expr = "concat_ws('|', " + strings.Join(cols, ", ") + ")"
+			expr = concatWS(cols)
 		}
 		var n int64
 		var digest string
@@ -170,6 +170,23 @@ func captureCatalog(ctx context.Context, tx pgx.Tx, schema string, exclude map[s
 	}
 	sort.Strings(c.Rows)
 	return c, nil
+}
+
+// concatWS joins the column expressions with '|'. A function takes at most
+// 100 arguments, the separator included, so a wider table is joined in
+// nested groups (a table of up to 99 columns gets the plain form, unchanged).
+func concatWS(cols []string) string {
+	const maxArgs = 99
+	if len(cols) <= maxArgs {
+		return "concat_ws('|', " + strings.Join(cols, ", ") + ")"
+	}
+	var groups []string
+	for len(cols) > 0 {
+		n := min(len(cols), maxArgs)
+		groups = append(groups, concatWS(cols[:n]))
+		cols = cols[n:]
+	}
+	return concatWS(groups)
 }
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }

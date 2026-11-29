@@ -27,7 +27,7 @@ func secs(f float64) time.Duration { return time.Duration(f * float64(time.Secon
 // StateUp: names only, never SQL or a DSN.
 func (r *Reader) schemaState(ctx context.Context) (State, string, error) {
 	missingGrants := func() (State, string, error) {
-		missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb)
+		missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, opstats.GroupStatistics)
 		if merr == nil && len(missing) > 0 {
 			return StateUnavailable, "The web database role lacks privileges on the statistics schema: " + strings.Join(missing, ", ") +
 				" (see docs/web-deployment.md).", nil
@@ -38,7 +38,7 @@ func (r *Reader) schemaState(ctx context.Context) (State, string, error) {
 	var se *schemamig.StatusError
 	switch {
 	case err == nil:
-		if missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb); merr == nil && len(missing) > 0 {
+		if missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, opstats.GroupStatistics); merr == nil && len(missing) > 0 {
 			return missingGrants()
 		}
 		return StateUp, "", nil

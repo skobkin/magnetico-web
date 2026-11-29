@@ -322,6 +322,15 @@ WHERE table_schema = 'magnetico_stats' AND table_name <> 'schema_migrations'`)
 			t.Fatal(err)
 		}
 		n++
+		// The second named exception (crawler-telemetry-v1 §6.5, U1): the five
+		// grammar-checked build_* text columns of the latest telemetry
+		// snapshot. They are pinned exactly, so the exception cannot grow.
+		if table == "crawler_telemetry_latest" && typ == "text" {
+			switch col {
+			case "build_version", "build_commit", "build_go", "build_os", "build_arch":
+				continue
+			}
+		}
 		// Payloads, hashes and tokens are bytea; names, codes, details and
 		// request bodies are text or json: the schema has no such column at all.
 		switch typ {
@@ -405,7 +414,7 @@ func TestIngestRoleWithoutStatsGrantsGetsNamedMissingPrivileges(t *testing.T) {
 	dsn, pool := newDB(t, true)
 	rp := roleDB(t, dsn, pool, `GRANT USAGE ON SCHEMA magnetico_stats TO $ROLE`,
 		`GRANT SELECT ON ALL TABLES IN SCHEMA magnetico_stats TO $ROLE`)
-	missing, err := MissingPrivileges(bg, rp, RoleIngest)
+	missing, err := MissingPrivileges(bg, rp, RoleIngest, GroupStatistics)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,23 +424,23 @@ func TestIngestRoleWithoutStatsGrantsGetsNamedMissingPrivileges(t *testing.T) {
 			t.Errorf("missing list lacks %q:\n%s", want, joined)
 		}
 	}
-	if m, _ := MissingPrivileges(bg, rp, RoleWeb); len(m) != 0 {
+	if m, _ := MissingPrivileges(bg, rp, RoleWeb, GroupStatistics); len(m) != 0 {
 		t.Fatalf("a read-only role is complete for the web: %v", m)
 	}
 	// Full grants: nothing is missing.
 	full := roleDB(t, dsn, pool, `GRANT USAGE ON SCHEMA magnetico_stats TO $ROLE`,
 		`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA magnetico_stats TO $ROLE`)
-	if m, err := MissingPrivileges(bg, full, RoleIngest); err != nil || len(m) != 0 {
+	if m, err := MissingPrivileges(bg, full, RoleIngest, GroupStatistics); err != nil || len(m) != 0 {
 		t.Fatalf("complete grants reported missing: %v %v", m, err)
 	}
 	// No USAGE: the schema privilege is the one finding.
 	none := roleDB(t, dsn, pool)
-	if m, err := MissingPrivileges(bg, none, RoleWeb); err != nil || len(m) != 1 || m[0] != "magnetico_stats: USAGE" {
+	if m, err := MissingPrivileges(bg, none, RoleWeb, GroupStatistics); err != nil || len(m) != 1 || m[0] != "magnetico_stats: USAGE" {
 		t.Fatalf("no usage: %v %v", m, err)
 	}
 	// An absent schema is Verify's finding, not a privilege list.
 	_, bare := newDB(t, false)
-	if m, err := MissingPrivileges(bg, bare, RoleIngest); err != nil || len(m) != 0 {
+	if m, err := MissingPrivileges(bg, bare, RoleIngest, GroupStatistics); err != nil || len(m) != 0 {
 		t.Fatalf("absent schema: %v %v", m, err)
 	}
 }
@@ -517,7 +526,7 @@ func TestLivingDefinitionsMatchTheMigrations(t *testing.T) {
 	}
 	defer conn.Close(bg)
 	stmts := []string{"CREATE SCHEMA " + SchemaName}
-	for _, tb := range tables {
+	for _, tb := range allTables() {
 		stmts = append(stmts, tb.ddl())
 	}
 	stmts = append(stmts, `INSERT INTO magnetico_stats.stats_version (version) VALUES (1)`, `INSERT INTO magnetico_stats.shared_state (id) VALUES (1)`)
@@ -550,7 +559,8 @@ func TestLivingDefinitionsMatchTheMigrations(t *testing.T) {
 func TestRC2StatisticsAreAdoptedWithTheirRows(t *testing.T) {
 	dsn, pool := newDB(t, true)
 	exec(t, pool, `INSERT INTO magnetico_stats.agg_hour (bucket_start, records_received) VALUES ('2026-01-01T10:00:00Z', 42)`)
-	exec(t, pool, `DROP TABLE magnetico_stats.schema_migrations`)
+	// The RC2 structure: no history and none of the later tables.
+	dropToRC2(t, pool)
 	if err := CheckSchema(bg, pool); !errors.Is(err, ErrSchemaPending) || !errors.Is(err, schemamig.ErrAdoptionPending) {
 		t.Fatalf("CheckSchema on RC2: %v", err)
 	}
@@ -564,10 +574,24 @@ func TestRC2StatisticsAreAdoptedWithTheirRows(t *testing.T) {
 	if err := pool.QueryRow(bg, `SELECT records_received FROM magnetico_stats.agg_hour`).Scan(&n); err != nil || n != 42 {
 		t.Fatalf("rows %d %v", n, err)
 	}
+	// The adoption applied the later migrations: the telemetry tables exist.
+	if err := verifyExact(bg, pool); err != nil {
+		t.Fatalf("after adoption: %v", err)
+	}
 	// A tampered RC2 schema is refused, never adopted.
-	exec(t, pool, `DROP TABLE magnetico_stats.schema_migrations`)
+	dropToRC2(t, pool)
 	exec(t, pool, `ALTER TABLE magnetico_stats.snapshot ADD COLUMN note text`)
 	if err := InitSchema(bg, dsn); !errors.Is(err, ErrSchemaInvalid) || !strings.Contains(err.Error(), "note") {
 		t.Fatalf("tampered RC2: %v", err)
+	}
+}
+
+// dropToRC2 turns an up-to-date schema into the 0.8.0-rc2 structure: no
+// migration history and none of the tables later migrations added.
+func dropToRC2(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	exec(t, pool, `DROP TABLE magnetico_stats.schema_migrations`)
+	for _, name := range GroupTableNames(GroupTelemetry) {
+		exec(t, pool, `DROP TABLE magnetico_stats.`+name)
 	}
 }

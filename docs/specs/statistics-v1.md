@@ -142,6 +142,10 @@ Created by `magnetico migrate stats-schema-init` (idempotent, advisory lock, req
 | `crawler_activity` | `crawler_id` | per registered crawler that ever connected: `first_seen_at`, `last_seen_at`, `last_ip`, `last_submit_at`, cumulative records, bytes and requests; bounded by the registry, never by traffic |
 | `agg_hour`, `agg_day`, `agg_month` | `bucket_start` | the counters of §3, the gauge columns of §4, coverage |
 | `storage_hour`, `storage_day`, `storage_month` | `bucket_start` | the storage measures of §4 |
+| `crawler_telemetry_minute`, `crawler_telemetry_5min`, `crawler_telemetry_hour` | `crawler_id`, `bucket_start` | *Amendment (#72):* crawler telemetry time series, specified by `crawler-telemetry-v1.md` §6 |
+| `crawler_telemetry_state` | `crawler_id` | crawler telemetry: the per-crawler lock row, rate window and receipt diagnostics |
+| `crawler_telemetry_session` | `crawler_id`, `session_id` | crawler telemetry: the deduplication state, at most 64 rows per crawler |
+| `crawler_telemetry_latest` | `crawler_id` | crawler telemetry: the latest snapshot (version, configuration, gauges) |
 
 `CHECK` constraints keep `bucket_start` aligned to its unit in UTC, counters non-negative and `min ≤ max`, so the database refuses a row that violates them; the reader does not re-validate rows.
 

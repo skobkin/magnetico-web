@@ -345,7 +345,7 @@ func (w *Writer) prepare(ctx context.Context) error {
 	if err := opstats.CheckSchema(ctx, w.flushPool); err != nil {
 		return err
 	}
-	missing, err := opstats.MissingPrivileges(ctx, w.flushPool, opstats.RoleIngest)
+	missing, err := opstats.MissingPrivileges(ctx, w.flushPool, opstats.RoleIngest, opstats.GroupStatistics)
 	if err != nil {
 		return err
 	}

@@ -205,20 +205,38 @@ func buildTables() []tableSpec {
 	return ts
 }
 
-// TableNames lists the tables of the schema (for documentation checks).
+// allTables lists every table of the schema: the statistics tables, then
+// the telemetry tables.
+func allTables() []tableSpec { return append(append([]tableSpec(nil), tables...), telemetryTables...) }
+
+// TableNames lists the tables of the schema, both groups (for documentation
+// checks).
 func TableNames() []string {
-	out := make([]string, len(tables))
-	for i, t := range tables {
+	var out []string
+	for _, t := range allTables() {
+		out = append(out, t.name)
+	}
+	return out
+}
+
+// GroupTableNames lists the tables of one privilege group.
+func GroupTableNames(g Group) []string {
+	ts := tables
+	if g == GroupTelemetry {
+		ts = telemetryTables
+	}
+	out := make([]string, len(ts))
+	for i, t := range ts {
 		out[i] = t.name
 	}
 	return out
 }
 
-// ColumnNames lists every column name of every table (for documentation and
-// privacy checks).
+// ColumnNames lists every column name of every table, both groups (for
+// documentation and privacy checks).
 func ColumnNames() []string {
 	var out []string
-	for _, t := range tables {
+	for _, t := range allTables() {
 		for _, c := range t.cols {
 			out = append(out, t.name+"."+c.name)
 		}
