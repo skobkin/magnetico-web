@@ -1,9 +1,14 @@
 package schemamig
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Sentinels. Every refusal wraps one of them in a *StatusError that names the
@@ -158,6 +163,28 @@ func Controlled(err error) (string, bool) {
 		return err.Error(), true // built from identifiers and fixed text only
 	}
 	return "", false
+}
+
+// IsFinding reports whether err, returned by a read-only guard or frozen RC2
+// verifier, is a finding about the schema (catalog names and definitions)
+// rather than a failure to read it. A server error (SQLSTATE), a cancelled or
+// expired context and a connection failure are not findings: they are never
+// reported as a refusal of the schema, and their text (which can carry a host
+// address) never becomes a refusal's detail.
+func IsFinding(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *pgconn.PgError
+	var ne net.Error
+	switch {
+	case errors.As(err, &pe), errors.As(err, &ne),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed),
+		pgconn.Timeout(err), pgconn.SafeToRetry(err):
+		return false
+	}
+	return true
 }
 
 // LockWaitError: the schema migration lock was not obtained within the bound.

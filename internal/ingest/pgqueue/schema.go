@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	queuemig "github.com/skobkin/magnetico-web/internal/ingest/pgqueue/migrations"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
@@ -140,8 +139,7 @@ func CheckSchema(ctx context.Context, db schemamig.ReadOnlyBeginner) error {
 			return fmt.Errorf("%w (found versions %v)", ErrSchemaMissing, versions)
 		}
 		if err := queuemig.Set().Spec().VerifyRC2(ctx, tx, schemamig.RC2Adopt); err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) {
+			if !schemamig.IsFinding(err) {
 				return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 			}
 			return &SchemaInvalidError{Details: []string{err.Error()}}

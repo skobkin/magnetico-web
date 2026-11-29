@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
+	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
 	webmig "github.com/skobkin/magnetico-web/internal/web/webschema/migrations"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -593,5 +594,35 @@ func TestMigrationsProduceTheExpectedStructure(t *testing.T) {
 	}
 	if got := trackerURLs(t, dsn); strings.Join(got, "\n") != strings.Join(specTrackers, "\n") {
 		t.Fatalf("seed = %v", got)
+	}
+}
+
+// A connection lost while the frozen verifier reads the catalog of an
+// adoption candidate is a storage failure, never an unsupported schema whose
+// details would carry the driver's text (and the server address).
+func TestAdoptionCheckReadFailureIsAStorageError(t *testing.T) {
+	dsn := rc2WebDB(t)
+	conn, err := pgx.Connect(tctx(t), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(tctx(t))
+	check := func(wrap func(pgx.Tx) pgx.Tx) error {
+		tx, err := conn.BeginTx(tctx(t), pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(tctx(t)) }()
+		return CheckIn(tctx(t), wrap(tx))
+	}
+	if err := check(func(tx pgx.Tx) pgx.Tx { return tx }); !errors.Is(err, schemamig.ErrAdoptionPending) {
+		t.Fatalf("CheckIn on an adoption candidate: %v", err)
+	}
+	err = check(func(tx pgx.Tx) pgx.Tx {
+		return pgtest.FailingTx{Tx: tx, Marker: "pg_trigger", Err: pgtest.ConnResetError()}
+	})
+	var se *StateError
+	if !errors.Is(err, persistence.ErrStorageIO) || errors.As(err, &se) {
+		t.Fatalf("CheckIn with a lost connection: %v, want a storage failure", err)
 	}
 }

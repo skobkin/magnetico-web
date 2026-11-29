@@ -606,8 +606,14 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 		}
 		if m["path"] == nil {
 			t.Error("ci.yaml/migration-e2e runs for every pull request: it must have a path filter")
-		} else if !strings.Contains(text(m), "internal/migration/**") {
-			t.Errorf("ci.yaml/migration-e2e's path filter must include internal/migration/**: %v", m["path"])
+		} else {
+			// The legacy migrate commands run on the schema migration runner
+			// (their operational schema step and the borrowed run lock).
+			for _, p := range []string{"internal/migration/**", "internal/schemamig/**"} {
+				if !strings.Contains(text(m), p) {
+					t.Errorf("ci.yaml/migration-e2e's path filter must include %s: %v", p, m["path"])
+				}
+			}
 		}
 	}
 	// Nothing waits on a step that a when filter can leave out: Woodpecker does not document

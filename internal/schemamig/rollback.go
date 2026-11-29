@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RollbackOptions configures Rollback and DropHistory. Options.Create,
@@ -111,7 +110,7 @@ func Rollback(ctx context.Context, dsn string, reg *Registry, id string, o Rollb
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("the history row of %s disappeared", m.def.ID)
+			return controlledError("the history row of " + m.def.ID + " disappeared")
 		}
 		return m.Down(ctx, tx)
 	})
@@ -311,7 +310,7 @@ func DropHistory(ctx context.Context, dsn string, set *Set, o RollbackOptions) (
 			return 0, decErr
 		}
 		return out, nil
-	case verifyErr != nil && !isPg(verifyErr):
+	case verifyErr != nil && IsFinding(verifyErr):
 		return 0, rc2Mismatch(set, verifyErr, o.Log)
 	}
 	return 0, err
@@ -335,15 +334,15 @@ func (r *runner) checkOtherSessionsTx(ctx context.Context, tx pgx.Tx, label stri
 		"for the whole rollback, or pass --allow-other-sessions", label, ErrOtherSessions, n)
 }
 
+// rc2Mismatch is the refusal for a verifier finding. A failure to read the
+// catalog (IsFinding false) is returned as it is, never as a mismatch.
 func rc2Mismatch(set *Set, err error, log Logger) error {
+	if !IsFinding(err) {
+		return err
+	}
 	e := &StatusError{Schema: set.Schema(), Err: ErrRC2Mismatch, Detail: err.Error()}
 	log.Printf("%s", e)
 	return e
-}
-
-func isPg(err error) bool {
-	var pe *pgconn.PgError
-	return errors.As(err, &pe)
 }
 
 func closeConn(conn *pgx.Conn) {

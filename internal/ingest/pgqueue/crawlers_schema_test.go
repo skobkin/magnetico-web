@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -310,5 +311,27 @@ func TestMigrationsProduceTheExpectedStructureAndAdoptionKeepsRows(t *testing.T)
 	var queued int
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM magnetico_ingest.queue`).Scan(&queued); err != nil || queued != 1 {
 		t.Fatalf("queued %d %v", queued, err)
+	}
+}
+
+// A connection lost while the frozen verifier reads the catalog of an
+// adoption candidate is a storage failure, never a refusal of the schema whose
+// details would carry the driver's text (and the server address).
+func TestAdoptionCheckReadFailureIsAStorageError(t *testing.T) {
+	e := newEnv(t)
+	withoutHistory(t, e.dsn)
+	pool, err := pgxpool.New(context.Background(), e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := CheckSchema(context.Background(), pool); !errors.Is(err, schemamig.ErrAdoptionPending) {
+		t.Fatalf("CheckSchema on an adoption candidate: %v", err)
+	}
+	failing := pgtest.FailingBeginner{DB: pool, Marker: "pg_trigger", Err: pgtest.ConnResetError()}
+	err = CheckSchema(context.Background(), failing)
+	var invalid *SchemaInvalidError
+	if !errors.Is(err, persistence.ErrStorageIO) || errors.As(err, &invalid) {
+		t.Fatalf("CheckSchema with a lost connection: %v, want a storage failure", err)
 	}
 }

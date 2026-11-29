@@ -207,6 +207,18 @@ func TestVerifyRefusesWrongVersionRow(t *testing.T) {
 	}
 }
 
+// A schema with history whose version marker table is gone is refused as a
+// missing or unsupported schema, not as a storage failure (the failed marker
+// read aborts the check's transaction).
+func TestInitSchemaRefusesAMissingMarkerTable(t *testing.T) {
+	dsn, pool := newDB(t, true)
+	exec(t, pool, `DROP TABLE magnetico_stats.stats_version`)
+	err := InitSchema(bg, dsn)
+	if !errors.Is(err, ErrSchemaMissing) || errors.Is(err, persistence.ErrStorageIO) {
+		t.Fatalf("InitSchema without the marker table: %v, want ErrSchemaMissing", err)
+	}
+}
+
 func TestSchemaDoesNotChangeOtherSchemasVerification(t *testing.T) {
 	dsn, _ := newDB(t, true)
 	// magneticod and magnetico_ingest verify and initialise with magnetico_stats present, in either order.

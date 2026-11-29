@@ -372,24 +372,41 @@ func (r *runner) attempt(ctx context.Context, s *Set, body txBody) (outcome, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		var pe *pgconn.PgError
-		if errors.As(err, &pe) {
+		switch {
+		case errors.Is(err, pgx.ErrTxCommitRollback):
+			return failed, err // the server answered COMMIT with ROLLBACK
+		case errors.As(err, &pe) && pe.Severity != "FATAL" && pe.Severity != "PANIC":
 			return failed, err // the server answered: rolled back
 		}
+		// No answer, or the session was terminated during COMMIT (a FATAL
+		// error can follow a local commit, e.g. during a synchronous
+		// replication wait): the history decides at the next run.
 		return unknown, err
 	}
 	return committed, nil
 }
+
+// controlledError is a failure text of this package (fixed text and
+// identifiers only), shown as it is by describe.
+type controlledError string
+
+func (e controlledError) Error() string { return string(e) }
 
 // describe renders a database error as SQLSTATE and message (no data values:
 // the SQL is ours).
 func describe(err error) string {
 	var pe *pgconn.PgError
 	var lt *lockTimeoutError
+	var ce controlledError
 	switch {
 	case errors.As(err, &lt):
 		return fmt.Sprintf("%s (retried %d times)", describe(lt.err), lt.retries)
 	case errors.As(err, &pe):
 		return fmt.Sprintf("SQLSTATE %s %s", pe.Code, pe.Message)
+	case errors.As(err, &ce):
+		return string(ce)
+	case errors.Is(err, pgx.ErrTxCommitRollback):
+		return "the server rolled the transaction back at COMMIT (an earlier statement failed)"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err.Error()
 	case pgconn.SafeToRetry(err) || pgconn.Timeout(err):
@@ -437,7 +454,7 @@ func (r *runner) create(ctx context.Context, s *Set, label string) error {
 			return err
 		}
 		if exists {
-			return fmt.Errorf("the schema appeared while it was being initialised")
+			return controlledError("the schema appeared while it was being initialised")
 		}
 		if err := base.Up(ctx, tx); err != nil {
 			return err
@@ -462,6 +479,7 @@ func (r *runner) adopt(ctx context.Context, s *Set, label string) error {
 	var mismatch error
 	oc, d, err := r.inTx(ctx, s, func(ctx context.Context, tx pgx.Tx) error {
 		start := time.Now()
+		mismatch = nil // a retried attempt
 		if err := s.spec.VerifyRC2(ctx, tx, RC2Adopt); err != nil {
 			mismatch = err
 			return err
@@ -474,13 +492,12 @@ func (r *runner) adopt(ctx context.Context, s *Set, label string) error {
 		}
 		return setDuration(ctx, tx, s.Schema(), base.def.ID, time.Since(start))
 	})
-	if mismatch != nil && oc == failed {
-		var pe *pgconn.PgError
-		if !errors.As(mismatch, &pe) {
-			e := &StatusError{Schema: s.Schema(), Err: ErrRC2Mismatch, Detail: mismatch.Error()}
-			r.o.Log.Printf("%s", e)
-			return e
-		}
+	// Only a finding is a mismatch: a failure to read the catalog (an
+	// SQLSTATE, a cancelled context, a broken connection) is a failed step.
+	if mismatch != nil && oc == failed && IsFinding(mismatch) && !r.lc.conn.IsClosed() {
+		e := &StatusError{Schema: s.Schema(), Err: ErrRC2Mismatch, Detail: mismatch.Error()}
+		r.o.Log.Printf("%s", e)
+		return e
 	}
 	if oc == committed {
 		r.o.Log.Printf("%s: adopting the existing 0.8.0-rc2 schema as %s (structure verified)", label, base.def.ID)

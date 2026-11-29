@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	statsmig "github.com/skobkin/magnetico-web/internal/opstats/migrations"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
@@ -55,15 +54,17 @@ func adoptionCandidate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Read before CheckSchema: a marker read that fails there aborts the
+	// transaction, and no query could follow it.
+	var present bool
+	if qerr := tx.QueryRow(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, SchemaName).Scan(&present); qerr != nil {
+		return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
+	}
 	err = CheckSchema(ctx, tx)
 	switch {
 	case err == nil, errors.Is(err, ErrSchemaPending) && !errors.Is(err, schemamig.ErrAdoptionPending):
 		return nil
 	case errors.Is(err, ErrSchemaMissing):
-		var present bool
-		if qerr := tx.QueryRow(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, SchemaName).Scan(&present); qerr != nil {
-			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
-		}
 		if !present {
 			return nil // absent: created by the runner
 		}
@@ -71,11 +72,11 @@ func adoptionCandidate(ctx context.Context, pool *pgxpool.Pool) error {
 	case errors.Is(err, schemamig.ErrAdoptionPending):
 		// RC2 reported a missing or wrong version row as a missing schema.
 		var versions []int32
-		var present bool
-		if qerr := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, SchemaName+".stats_version").Scan(&present); qerr != nil {
+		var hasVersion bool
+		if qerr := tx.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, SchemaName+".stats_version").Scan(&hasVersion); qerr != nil {
 			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
 		}
-		if present {
+		if hasVersion {
 			rows, qerr := tx.Query(ctx, `SELECT version FROM `+SchemaName+`.stats_version`)
 			if qerr != nil {
 				return fmt.Errorf("%w: %w", persistence.ErrStorageIO, qerr)
@@ -88,8 +89,7 @@ func adoptionCandidate(ctx context.Context, pool *pgxpool.Pool) error {
 			return fmt.Errorf("%w (found versions %v)", ErrSchemaMissing, versions)
 		}
 		if verr := statsmig.Set().Spec().VerifyRC2(ctx, tx, schemamig.RC2Adopt); verr != nil {
-			var pe *pgconn.PgError
-			if errors.As(verr, &pe) {
+			if !schemamig.IsFinding(verr) {
 				return fmt.Errorf("%w: %w", persistence.ErrStorageIO, verr)
 			}
 			return &SchemaInvalidError{Details: []string{verr.Error()}}

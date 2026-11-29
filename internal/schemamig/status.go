@@ -129,8 +129,9 @@ func Status(ctx context.Context, q Querier, set *Set) (*Report, error) {
 	rep := &Report{Schema: schema}
 	if g := set.spec.Guard; g != nil {
 		if err := g(ctx, q); err != nil {
-			var pe *pgconn.PgError
-			if errors.As(err, &pe) {
+			// Only a finding refuses the schema; a failure to read it (an
+			// SQLSTATE, a cancelled context, a broken connection) is an error.
+			if !IsFinding(err) {
 				return nil, err
 			}
 			rep.State, rep.Guard = StateRefused, err
@@ -154,8 +155,12 @@ EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		return rep, nil
 	}
 
+	// Bytewise order, as the set is sorted: under the database collation two
+	// identifiers with the same timestamp could sort differently, and the
+	// newest applied one (Latest, rollback order, the prefix check) would be
+	// another one than the set's.
 	rows, err := q.Query(ctx, `SELECT id, checksum, applied_at, duration_ms, app_version, adopted
-FROM `+schema+`.schema_migrations ORDER BY id`)
+FROM `+schema+`.schema_migrations ORDER BY id COLLATE "C"`)
 	if err != nil {
 		return nil, privilegeHint(schema, err)
 	}

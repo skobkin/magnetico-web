@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
 	webmig "github.com/skobkin/magnetico-web/internal/web/webschema/migrations"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -53,8 +52,7 @@ WHERE n.nspname = 'magnetico_web' AND c.relname = 'web_version')`).Scan(&hasVers
 		return ErrWebSchemaMissing
 	}
 	if err := webmig.Set().Spec().VerifyRC2(ctx, tx, schemamig.RC2Adopt); err != nil {
-		var pe *pgconn.PgError
-		if errors.As(err, &pe) {
+		if !schemamig.IsFinding(err) {
 			return fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)
 		}
 		return &StateError{Err: ErrWebSchemaUnsupported, Details: []string{err.Error()}}

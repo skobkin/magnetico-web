@@ -155,10 +155,6 @@ func runMigrateCleanup(opFlags *opflags.CleanupOptions) {
 	}
 }
 
-// exportOutcomeMessage composes the errors-export summary line from
-// controlled content only: the redacted URL, the run's counters, the
-// artifact checksum and basenames (never full paths — the operator chose
-// the directory; the log lines may be captured anywhere).
 // pendingSchemaMessage reports the pending magnetico_migration schema
 // migrations an export saw ("" when none). Identifiers only.
 func pendingSchemaMessage(ids []string) string {
@@ -170,6 +166,10 @@ func pendingSchemaMessage(ids []string) string {
 		"(or `magnetico migrate schema up --schema magnetico_migration`)", len(ids), strings.Join(ids, ", "))
 }
 
+// exportOutcomeMessage composes the errors-export summary line from
+// controlled content only: the redacted URL, the run's counters, the
+// artifact checksum and basenames (never full paths — the operator chose
+// the directory; the log lines may be captured anywhere).
 func exportOutcomeMessage(rawTargetURL string, res *forensics.ExportResult) string {
 	artifact := "stdout (a stream, not a publishable artifact — redirect to a file)"
 	if res.OutputPath != forensics.StdoutPath {
