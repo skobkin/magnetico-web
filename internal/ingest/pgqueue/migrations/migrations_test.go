@@ -40,6 +40,8 @@ func TestFrozenVerifierIsStrict(t *testing.T) {
 	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
 	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
 		"crawler column":           `ALTER TABLE magnetico_ingest.crawlers ADD COLUMN extra integer`,
+		"quota trigger disabled":   `ALTER TABLE magnetico_ingest.queue DISABLE TRIGGER queue_usage_ins`,
+		"quota trigger replica":    `ALTER TABLE magnetico_ingest.quarantine ENABLE REPLICA TRIGGER quarantine_usage_del`,
 		"queue missing":            `DROP TABLE magnetico_ingest.queue CASCADE`,
 		"quarantine missing":       `DROP TABLE magnetico_ingest.quarantine CASCADE`,
 		"queue column nullable":    `ALTER TABLE magnetico_ingest.queue ALTER COLUMN info_hash DROP NOT NULL`,

@@ -83,12 +83,13 @@ func TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges(t *testing.T) {
 func TestFrozenVerifierIsStrict(t *testing.T) {
 	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
 	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
-		"check dropped":   `ALTER TABLE magnetico_migration.errors DROP CONSTRAINT errors_scope_check`,
-		"foreign key":     `ALTER TABLE magnetico_migration.errors DROP CONSTRAINT errors_run_id_fkey`,
-		"index changed":   `DROP INDEX magnetico_migration.retry_runs_by_run; CREATE INDEX retry_runs_by_run ON magnetico_migration.retry_runs (run_id DESC)`,
-		"default changed": `ALTER TABLE magnetico_migration.errors ALTER COLUMN attempts SET DEFAULT 2`,
-		"nullable column": `ALTER TABLE magnetico_migration.errors ALTER COLUMN stage DROP NOT NULL`,
-		"function added":  `CREATE FUNCTION magnetico_migration.f() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+		"check dropped":                      `ALTER TABLE magnetico_migration.errors DROP CONSTRAINT errors_scope_check`,
+		"foreign key":                        `ALTER TABLE magnetico_migration.errors DROP CONSTRAINT errors_run_id_fkey`,
+		"foreign-key check trigger disabled": `DO $$ DECLARE n text; BEGIN SELECT tgname INTO STRICT n FROM pg_trigger WHERE tgrelid = 'magnetico_migration.errors'::regclass AND tgisinternal AND tgname LIKE 'RI_ConstraintTrigger_c_%' LIMIT 1; EXECUTE format('ALTER TABLE magnetico_migration.errors DISABLE TRIGGER %I', n); END $$`,
+		"index changed":                      `DROP INDEX magnetico_migration.retry_runs_by_run; CREATE INDEX retry_runs_by_run ON magnetico_migration.retry_runs (run_id DESC)`,
+		"default changed":                    `ALTER TABLE magnetico_migration.errors ALTER COLUMN attempts SET DEFAULT 2`,
+		"nullable column":                    `ALTER TABLE magnetico_migration.errors ALTER COLUMN stage DROP NOT NULL`,
+		"function added":                     `CREATE FUNCTION magnetico_migration.f() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
 		"trigger added": `CREATE FUNCTION magnetico_migration.f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
 CREATE TRIGGER t BEFORE INSERT ON magnetico_migration.errors FOR EACH ROW EXECUTE FUNCTION magnetico_migration.f()`,
 		"sequence added": `CREATE SEQUENCE magnetico_migration.s`,

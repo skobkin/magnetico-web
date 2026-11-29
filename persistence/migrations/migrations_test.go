@@ -112,12 +112,14 @@ func TestLegacyLayoutIsNeverTouched(t *testing.T) {
 func TestFrozenVerifierIsStrict(t *testing.T) {
 	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
 	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
-		"check dropped":    `ALTER TABLE magneticod.torrents DROP CONSTRAINT torrents_total_size_check`,
-		"foreign key":      `ALTER TABLE magneticod.torrent_file_blobs DROP CONSTRAINT torrent_file_blobs_torrent_id_fkey`,
-		"extra column":     `ALTER TABLE magneticod.torrents ADD COLUMN note text`,
-		"nullable column":  `ALTER TABLE magneticod.torrents ALTER COLUMN name DROP NOT NULL`,
-		"default added":    `ALTER TABLE magneticod.torrents ALTER COLUMN discovered_on SET DEFAULT 1`,
-		"identity changed": `ALTER TABLE magneticod.torrents ALTER COLUMN id SET GENERATED ALWAYS`,
+		"check dropped":                       `ALTER TABLE magneticod.torrents DROP CONSTRAINT torrents_total_size_check`,
+		"foreign key":                         `ALTER TABLE magneticod.torrent_file_blobs DROP CONSTRAINT torrent_file_blobs_torrent_id_fkey`,
+		"foreign-key check trigger disabled":  `DO $$ DECLARE n text; BEGIN SELECT tgname INTO STRICT n FROM pg_trigger WHERE tgrelid = 'magneticod.torrent_file_blobs'::regclass AND tgisinternal AND tgname LIKE 'RI_ConstraintTrigger_c_%' LIMIT 1; EXECUTE format('ALTER TABLE magneticod.torrent_file_blobs DISABLE TRIGGER %I', n); END $$`,
+		"foreign-key action trigger disabled": `DO $$ DECLARE n text; BEGIN SELECT tgname INTO STRICT n FROM pg_trigger WHERE tgrelid = 'magneticod.torrents'::regclass AND tgisinternal AND tgname LIKE 'RI_ConstraintTrigger_a_%' LIMIT 1; EXECUTE format('ALTER TABLE magneticod.torrents DISABLE TRIGGER %I', n); END $$`,
+		"extra column":                        `ALTER TABLE magneticod.torrents ADD COLUMN note text`,
+		"nullable column":                     `ALTER TABLE magneticod.torrents ALTER COLUMN name DROP NOT NULL`,
+		"default added":                       `ALTER TABLE magneticod.torrents ALTER COLUMN discovered_on SET DEFAULT 1`,
+		"identity changed":                    `ALTER TABLE magneticod.torrents ALTER COLUMN id SET GENERATED ALWAYS`,
 		"index changed": `DROP INDEX magneticod.idx_torrents_total_size;
 CREATE INDEX idx_torrents_total_size ON magneticod.torrents (total_size DESC)`,
 		"function added": `CREATE FUNCTION magneticod.f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,

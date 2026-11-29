@@ -277,12 +277,25 @@ func (f FrozenStructure) structural(c *Catalog) *Catalog {
 // maxStructureDetails bounds the differences named in a refusal.
 const maxStructureDetails = 12
 
+// triggerEnablementSQL lists every trigger on a table of the schema that is
+// not in the default enablement state 'O' (fires in origin and local
+// replication mode): disabled ('D'), replica-only ('R') or always ('A').
+// pg_get_triggerdef shows none of these, and it includes the internal
+// triggers that enforce foreign keys, which the catalog snapshot leaves out.
+// 0.8.0-rc2 created every trigger, internal ones included, in state 'O'.
+const triggerEnablementSQL = `SELECT c.relname || '.' || t.tgname || ' enabled=' || t.tgenabled::text
+    || CASE WHEN t.tgisinternal THEN ' (internal, ' || COALESCE(k.conname, 'no constraint') || ')' ELSE '' END
+  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN pg_constraint k ON k.oid = t.tgconstraint
+  WHERE n.nspname = $1 AND t.tgenabled <> 'O'`
+
 // VerifyStructure compares the structure of the frozen catalog's schema in tx
 // with the frozen catalog: every relation, column, constraint, index,
-// trigger, function and sequence, and nothing else. In RC2IgnoreHistory mode
-// schema_migrations is left out; in RC2Adopt mode it must not exist. It only
-// reads, and names the differences (catalog names and definitions, never
-// data).
+// trigger, function and sequence, and nothing else. Every trigger, the
+// internal foreign-key triggers included, must also be enabled as RC2 left it
+// (state 'O'). In RC2IgnoreHistory mode schema_migrations is left out; in
+// RC2Adopt mode it must not exist. It only reads, and names the differences
+// (catalog names and definitions, never data).
 func VerifyStructure(ctx context.Context, tx pgx.Tx, f FrozenStructure, mode RC2Mode) error {
 	frozen, err := ParseCatalog(f.Catalog)
 	if err != nil {
@@ -297,6 +310,15 @@ func VerifyStructure(ctx context.Context, tx pgx.Tx, f FrozenStructure, mode RC2
 		return err
 	}
 	diff := DiffCatalogs(f.structural(frozen), f.structural(got))
+	enablement, err := collectSorted(ctx, tx, triggerEnablementSQL, frozen.Schema)
+	if err != nil {
+		return err
+	}
+	for _, t := range enablement {
+		if !exclude[strings.SplitN(t, ".", 2)[0]] {
+			diff = append(diff, "trigger enablement: - enabled=O, + "+t)
+		}
+	}
 	if len(diff) == 0 {
 		return nil
 	}
