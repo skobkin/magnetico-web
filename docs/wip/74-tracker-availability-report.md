@@ -2,7 +2,8 @@
 
 **Status:** implemented on `feat/74-tracker-availability` (from `origin/master` `9fd78700`); awaiting the owner's review.
 Plan: [`74-tracker-availability-plan.md`](74-tracker-availability-plan.md) (revision 1, approved 2026-11-30). The spec
-amendments (`docs/specs/web-v1.md` revision 11, §14.12) are marked **[PROPOSAL]** until the owner approves them.
+amendments (`docs/specs/web-v1.md` revision 11, §14.12) were approved by the owner on 2026-11-30, including the check as an
+exception to "the web service speaks no BitTorrent" (§1.2).
 
 ## 1. What was built
 
