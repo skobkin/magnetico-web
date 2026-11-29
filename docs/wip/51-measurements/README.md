@@ -15,4 +15,4 @@ Node 22 (`node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa5345499
 `sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==`, not committed), PostgreSQL 17,
 the real `magnetico` binary of the branch, synthetic data only, loopback only. Run it with `TestA11yBrowserHandoff`
 (`go test -tags loadtest`, see the commands in the audit §1). axe-core is MPL-2.0; fetch it yourself:
-`curl -O https://registry.npmjs.org/axe-core/-/axe-core-4.14.1.tgz`, check the integrity above, extract `package/axe.min.js`.
+`curl -O https://registry.npmjs.org/axe-core/-/axe-core-4.14.1.tgz`, check the integrity above, extract `package/axe.min.js` and `package/package.json` into one directory (the driver reads the axe version from the `package.json` next to `axe.min.js`).

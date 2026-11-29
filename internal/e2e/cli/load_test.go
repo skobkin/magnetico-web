@@ -195,6 +195,12 @@ func startSampler(procs []*harnessScoped, dsn string) *harnessSampler {
 			s.mu.Lock()
 			for _, p := range s.procs {
 				rss, _, th := readStatusOf(p.pid)
+				if th == 0 {
+					// The process has exited and setProcs has not replaced it yet (a restart in progress). What
+					// /proc and its cgroup report now is all zeros, not a sample, and the thinning would keep it
+					// as the last sample of the segment.
+					continue
+				}
 				s.samples = append(s.samples, harnessSample{T: now, Proc: p.name, PID: p.pid, ProcStartS: p.start.Sub(s.start).Seconds(), RSSMiB: float64(rss) / (1 << 20),
 					CgroupMiB: float64(readUint(p.cg+"/memory.current")) / (1 << 20), CPUSec: cgCPUSeconds(p.cg), Threads: th, FDs: p.fds()})
 			}

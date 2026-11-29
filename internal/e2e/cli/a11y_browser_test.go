@@ -43,7 +43,8 @@ func TestA11yBrowserHandoff(t *testing.T) {
 			t.Fatalf("%v: %d %s%s", args, code, out, errOut)
 		}
 	}
-	// A used and a revoked invitation make the administration list worth reading; one stays open for the register page.
+	// An open and a revoked invitation make the administration list worth reading (none is used: that needs a registration);
+	// one open invitation is kept for the register page.
 	sqlExec(t, dsn, `UPDATE magnetico_web.invites SET revoked_at = now() WHERE id = (SELECT min(id) FROM magnetico_web.invites)`)
 	invite := sqlString(t, dsn, `SELECT code FROM magnetico_web.invites WHERE used_by IS NULL AND revoked_at IS NULL ORDER BY id DESC LIMIT 1`)
 	// Quarantined records, so the table is rendered with rows.

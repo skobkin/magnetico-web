@@ -30,10 +30,14 @@ Commands (also in the driver's header):
 ```sh
 docker run -d --rm --name a11y-chrome --network host --entrypoint /headless-shell/headless-shell \
   chromedp/headless-shell --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --no-sandbox
-MAGNETICO_A11Y_HANDOFF=$DIR/handoff.json go test -tags loadtest -count=1 -run TestA11yBrowserHandoff ./internal/e2e/cli/ &
+MAGNETICO_A11Y_HANDOFF=$DIR/handoff.json go test -tags loadtest -timeout 30m -count=1 -run TestA11yBrowserHandoff ./internal/e2e/cli/ &
+# the test writes handoff.json after the build, the database setup, the seeding and an 11 s wait: start the driver once it exists
 docker run --rm --network host -v "$DIR":/w -v "$AXE":/axe:ro node:22-alpine \
   node /w/a11y-browser.js /w/handoff.json /axe/axe.min.js /w/a11y.jsonl
+docker stop a11y-chrome   # --rm removes it
 ```
+
+The test waits up to 20 minutes for the driver, so `go test` needs a `-timeout` above its default of 10 minutes.
 
 ## 2. Results
 
@@ -115,7 +119,7 @@ Content that still scrolls *inside* its container, listed so it is not mistaken 
 
 | # | Finding | Status |
 |---|---|---|
-| 1 | seven tables without a caption | fixed (hidden `<caption>`), pinned by a test; axe reports no table-related violation (it has no caption rule of its own) |
+| 1 | six tables without a caption (of nine; the search results and two administration overview tables had one) | fixed (hidden `<caption>`), pinned by a test; axe reports no table-related violation (it has no caption rule of its own) |
 | 2 | 64 header cells without `scope` | fixed (`scope="col"`) |
 | 3 | "the API documentation page has no `<h1>` and no `<main>`" | **wrong, retracted.** It came from reading the template. Swagger UI renders its own heading and `<main>`, and adding mine produced two of each (axe best-practice: `landmark-no-duplicate-main`, `landmark-unique`). The addition and the `.sr-only` rule in `docs.css` were removed; a test now pins that the template adds neither. |
 | 4 | chart plot blocks unnamed | fixed: `role="group"` named by the plot's title; the legend, which is DOM text with the values, belongs to it |

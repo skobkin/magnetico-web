@@ -1,8 +1,9 @@
 // Package feed serves the two RSS endpoints (docs/specs/web-v1.md §8.2):
 // the deprecated v1 compatibility feed GET /api/v1/feed/rss/last and the v2
 // feed GET /api/v2/feeds/latest.rss. They share one generator (same rows,
-// same tracker snapshot, same document) and differ only in a fixed credential
-// policy bound at registration:
+// same tracker snapshot, same items) and differ in a fixed credential policy
+// bound at registration and in the channel (v1 keeps the legacy channel author,
+// v2 names its neighbouring pages with RFC 5005 links):
 //
 //	v1: RSS token from the api-token header, cookie or query parameter (that
 //	    order); failures use the legacy JSON envelope.

@@ -166,7 +166,9 @@ def main():
         out.append("\n## Heap after GC (gctrace) and shutdown\n")
         body = []
         for name, p in procs.items():
-            series = p.get("heap_after_gc_mib_series", [])
+            # The harness writes the timestamped heap_after_gc_series ({t, seg, live_mib}, thinned per process
+            # segment); soak output of earlier harness versions has the plain list heap_after_gc_mib_series.
+            series = [x["live_mib"] for x in p.get("heap_after_gc_series", [])] or p.get("heap_after_gc_mib_series", [])
             n = len(series)
             first, last = series[: n // 3], series[-(n // 3):] if n >= 3 else []
             body.append((name, p.get("gc_count"), f(p.get("heap_after_gc_mib_max")), f(med(series)), f(med(first)), f(med(last)),

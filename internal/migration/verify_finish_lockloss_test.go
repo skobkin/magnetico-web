@@ -19,13 +19,24 @@ import (
 // may run a verification while it is set (parallel tests wait until the serial ones are done).
 
 // onFinishStage installs a hook for the duration of the test that fires fn the first time the
-// named stage is reached.
+// named stage is reached. The hook runs on the goroutine of the verification pass, and fn calls
+// t.Fatal when it fails (killRunLockHolder): FailNow on any goroutine but the test's only
+// unwinds that goroutine, which would end the pass in the middle of the finish and leave the test
+// waiting for an outcome that never comes. So fn runs on a goroutine of its own, the failure
+// fails the test at once and the pass goes on to its (wrong) outcome.
 func onFinishStage(t *testing.T, stage string, fn func()) {
 	t.Helper()
 	var once sync.Once
 	h := func(got string) {
 		if got == stage {
-			once.Do(fn)
+			once.Do(func() {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					fn()
+				}()
+				<-done
+			})
 		}
 	}
 	finishStageHook.Store(&h)

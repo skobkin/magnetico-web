@@ -6,9 +6,16 @@
 //
 //   docker run -d --rm --name a11y-chrome --network host --entrypoint /headless-shell/headless-shell \
 //     chromedp/headless-shell --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --no-sandbox
-//   MAGNETICO_A11Y_HANDOFF=$DIR/handoff.json go test -count=1 -run TestA11yBrowserHandoff ./internal/e2e/cli/ &
+//   MAGNETICO_A11Y_HANDOFF=$DIR/handoff.json go test -tags loadtest -timeout 30m -count=1 -run TestA11yBrowserHandoff ./internal/e2e/cli/ &
 //   docker run --rm --network host -v "$DIR":/w -v "$AXE":/axe:ro node:22-alpine \
 //     node /w/a11y-browser.js /w/handoff.json /axe/axe.min.js /w/a11y.jsonl
+//   docker stop a11y-chrome
+//
+// $AXE holds axe.min.js and, next to it, the package.json of the axe-core package (the summary line reads the
+// version from it). The test is behind the build tag loadtest, and it writes the handoff only after the build, the
+// database setup, the seeding and an 11 s wait: start the driver once $DIR/handoff.json exists. The test waits up
+// to 20 minutes for the driver, so go test needs a -timeout above the default 10 minutes (a timeout panic skips
+// the test's cleanup and leaves the handoff file, which holds session cookies, behind).
 //
 // What it checks, per page (anonymous, regular user and administrator pages), and how:
 //   axe       axe-core, rule sets wcag2a, wcag2aa, wcag21a, wcag21aa (violations and "needs review"), and the
@@ -32,6 +39,7 @@ let problems = [];
 let ws;
 
 function send(method, params = {}, sessionId) {
+  if (!ws || ws.readyState !== 1) return Promise.reject(new Error(method + ": the DevTools socket is not open"));
   const id = nextId++;
   ws.send(JSON.stringify({ id, method, params, sessionId }));
   return new Promise((resolve, reject) => pending.set(id, { resolve, reject, method }));
@@ -54,6 +62,12 @@ async function connect() {
       problems.push("console error: " + m.params.args.map((a) => a.value || a.description).join(" "));
     if (m.method === "Log.entryAdded" && m.params.entry.level === "error") problems.push("log error: " + m.params.entry.text + " " + (m.params.entry.url || ""));
   };
+  // A closed socket settles nothing by itself: without this, the awaited send() never returns and node exits
+  // silently (status 0, no result file) when Chrome goes away in the middle of the run.
+  ws.onclose = () => {
+    for (const p of pending.values()) p.reject(new Error(p.method + ": the DevTools socket closed"));
+    pending.clear();
+  };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,7 +80,10 @@ async function evaluate(s, expr) {
 }
 
 async function open(s, url) {
-  await send("Page.navigate", { url }, s);
+  // a navigation that failed (the application is down) loads Chrome's own error page, which would be measured
+  // as if it were the page; an HTTP error status is not a failed navigation (the 404 pages are examined on purpose)
+  const nav = await send("Page.navigate", { url }, s);
+  if (nav && nav.errorText) throw new Error("navigate " + url + ": " + nav.errorText);
   for (let i = 0; i < 100; i++) {
     await sleep(100);
     if ((await evaluate(s, "document.readyState")) === "complete") break;
