@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/telemetry"
 )
 
@@ -78,4 +81,63 @@ VALUES (gen_random_uuid(), '2020-01-01T00:00:00Z', 1, 1, 0, 0, gen_random_uuid()
 	eventually(t, "the expired minute row to be pruned", func() bool {
 		return countRows(t, dsn, `SELECT count(*) FROM magnetico_stats.crawler_telemetry_minute`) == 0
 	})
+}
+
+// Telemetry housekeeping is stopped together with the consumer and the HTTP
+// server, not after them, and must be done within the handlers' budget
+// (review of #72): a housekeeping loop that takes 400 ms to return after its
+// cancellation does not lengthen a shutdown that waits on a stalled record.
+func TestShutdownStopsHousekeepingConcurrently(t *testing.T) {
+	dsn := prepareDBWithStats(t)
+	var st *stallStore
+	var begin time.Time
+	cancelled := make(chan time.Duration, 1)
+	r := startService(t, dsn, func(o *Options) {
+		shutdownOptions(&st, true)(o)
+		o.housekeepingRun = func(ctx context.Context, _ func(context.Context)) {
+			<-ctx.Done()
+			cancelled <- time.Since(begin)
+			time.Sleep(400 * time.Millisecond)
+		}
+	})
+	if code, b, err := r.post("/torrents", records(recJSON(t, 1))); err != nil || code != 202 {
+		t.Fatalf("submit: %v %d %s", err, code, b)
+	}
+	waitEntered(t, st)
+	begin = time.Now()
+	r.cancel()
+	err, ok := r.wait(15 * time.Second)
+	took := time.Since(begin)
+	if !ok || err != nil {
+		t.Fatalf("Run = %v (returned %v), want a clean shutdown", err, ok)
+	}
+	if at := <-cancelled; at >= 300*time.Millisecond {
+		t.Errorf("housekeeping was cancelled %v after the shutdown signal, want before the consumer grace (300 ms) ends", at)
+	}
+	t.Logf("shutdown with a stalled record and slow housekeeping took %v", took.Round(time.Millisecond))
+}
+
+// Housekeeping that ignores its cancellation is abandoned at the end of the
+// handlers' budget: Run reports ErrShutdownIncomplete without waiting a
+// further grace for it.
+func TestShutdownAbandonsStuckHousekeeping(t *testing.T) {
+	dsn := prepareDBWithStats(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	r := startService(t, dsn, func(o *Options) {
+		o.HTTPGrace = time.Second
+		o.HandlerGrace = time.Second
+		o.housekeepingRun = func(context.Context, func(context.Context)) { <-release }
+	})
+	begin := time.Now()
+	r.cancel()
+	err, ok := r.wait(15 * time.Second)
+	took := time.Since(begin)
+	if !ok || !errors.Is(err, ErrShutdownIncomplete) {
+		t.Fatalf("Run = %v (returned %v), want ErrShutdownIncomplete", err, ok)
+	}
+	if took > 1800*time.Millisecond {
+		t.Errorf("shutdown took %v, want about HandlerGrace (1 s)", took)
+	}
+	t.Logf("abandoned instance: %d connections left open by design", pgtest.AllowConnectionsOpenNow(t, dsn))
 }

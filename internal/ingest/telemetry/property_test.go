@@ -18,9 +18,8 @@ type model struct {
 
 type modelSession struct {
 	session
-	lastReceived time.Time
-	stored       int64 // Σ stored deltas of dht_results
-	rebaselined  bool
+	stored      int64 // Σ stored deltas of dht_results
+	rebaselined bool
 }
 
 func newModel() *model { return &model{sessions: map[wire.SessionID]*modelSession{}} }
@@ -33,15 +32,17 @@ func (m *model) submit(r *wire.Report, received time.Time) decision {
 	}
 	gap := gapLimitMs(r)
 	d := decide(s, r, gap)
-	if !s.known {
+	liveSince := received.Add(-time.Duration(gap) * time.Millisecond)
+	reactivates := s.known && !s.ended && s.lastReceived.Before(liveSince) && (d.result == Stored || d.result == Rebaselined)
+	if !s.known || reactivates {
 		live, total := 0, 0
 		for _, o := range m.sessions {
 			total++
-			if !o.ended && !o.lastReceived.Before(received.Add(-time.Duration(gap)*time.Millisecond)) {
+			if !o.ended && !o.lastReceived.Before(liveSince) {
 				live++
 			}
 		}
-		if live >= MaxLiveSessions || total >= MaxSessions {
+		if live >= MaxLiveSessions || (!s.known && total >= MaxSessions) {
 			return decision{result: Refused}
 		}
 	}

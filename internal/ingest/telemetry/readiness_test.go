@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
@@ -124,4 +125,64 @@ func TestPendingMigrationDisablesTelemetry(t *testing.T) {
 	if _, err := s.Submit(bg, crawlerA, rep(wire.NewSessionID(), 1, 1000, 1)); !isUnavailable(err, RetryConfigured) || !strings.Contains(err.Error(), "absent") {
 		t.Fatalf("absent: %v", err)
 	}
+}
+
+// A readiness check the database does not answer is bounded: the report is
+// refused as transient within ReadinessTimeout, the store enters its failure
+// backoff (later reports are refused without waiting), and it recovers.
+func TestReadinessCheckIsBounded(t *testing.T) {
+	e := newTEnv(t)
+	now := time.Unix(2_000_000, 0)
+	e.s.opt.Now = func() time.Time { return now }
+	lock, err := e.pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(bg) }()
+	if _, err := lock.Exec(bg, `LOCK TABLE magnetico_stats.schema_migrations IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	begin := time.Now()
+	_, err = e.submit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1))
+	if took := time.Since(begin); took > ReadinessTimeout+time.Second {
+		t.Fatalf("the readiness check took %v, want about %v", took, ReadinessTimeout)
+	}
+	if !isUnavailable(err, RetryTransient) || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("hung readiness check: %v", err)
+	}
+	begin = time.Now()
+	if _, err := e.submit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1)); !isUnavailable(err, RetryTransient) || time.Since(begin) > 100*time.Millisecond {
+		t.Fatalf("during the backoff: %v after %v", err, time.Since(begin))
+	}
+	_ = lock.Rollback(bg)
+	now = now.Add(backoffMin + time.Second)
+	e.mustSubmit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1), Stored)
+}
+
+// A report transaction interrupted by its client's cancellation is rolled
+// back on a fresh deadline: no transaction stays open, nothing is stored, the
+// store is not put in its backoff, and the next report is stored.
+func TestCancelledReportLeavesNoTransaction(t *testing.T) {
+	e := newTEnv(t)
+	e.mustSubmit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1), Stored) // readiness cached
+	lock, err := e.pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lock.Exec(bg, `LOCK TABLE magnetico_stats.crawler_telemetry_minute IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 300*time.Millisecond)
+	defer cancel()
+	if _, err := e.s.Submit(ctx, crawlerA, rep(wire.NewSessionID(), 1, 1000, 1)); !errors.Is(err, ErrStorage) {
+		t.Fatalf("cancelled report: %v", err)
+	}
+	_ = lock.Rollback(bg)
+	if n := e.int(`SELECT count(*) FROM pg_stat_activity WHERE application_name = 'magnetico-telemetry' AND state LIKE 'idle in transaction%'`); n != 0 {
+		t.Fatalf("%d telemetry transactions left open", n)
+	}
+	if n := e.count("crawler_telemetry_session"); n != 1 {
+		t.Fatalf("%d session rows, want only the first report's", n)
+	}
+	e.mustSubmit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1), Stored)
 }

@@ -181,6 +181,54 @@ func TestRetainedCapRefusesInsteadOfEvicting(t *testing.T) {
 	}
 }
 
+// A known session that went inactive (no advancing report for more than G)
+// needs a live slot to become live again; a refused reactivation leaves its
+// row, and so its deduplication state, unchanged (review of #72).
+func TestReactivationRespectsTheLiveCap(t *testing.T) {
+	e := newTEnv(t)
+	old := wire.NewSessionID()
+	e.at(crawlerA, future)
+	e.mustSubmit(crawlerA, rep(old, 1, 10_000, 1), Stored)
+	rowOf := func() string {
+		return e.text(`SELECT t::text FROM magnetico_stats.crawler_telemetry_session t WHERE session_id = $1`, old.String())
+	}
+	before := rowOf()
+	// 20 min later (G = 15 min) the old session is not live; four others are.
+	var live []wire.SessionID
+	for i := range MaxLiveSessions {
+		e.at(crawlerA, future.Add(20*time.Minute+time.Duration(i)*time.Second))
+		live = append(live, wire.NewSessionID())
+		e.mustSubmit(crawlerA, rep(live[i], 1, 10_000, 1), Stored)
+	}
+	// An advancing report of the old session (covered 60 s: it would be stored).
+	e.at(crawlerA, future.Add(21*time.Minute))
+	e.mustSubmit(crawlerA, rep(old, 2, 70_000, 5), Refused)
+	if got := rowOf(); got != before {
+		t.Fatalf("a refused reactivation changed the session row:\n%s\n%s", got, before)
+	}
+	if n := e.int(`SELECT reports_refused_sessions FROM magnetico_stats.crawler_telemetry_state`); n != 1 {
+		t.Fatalf("reports_refused_sessions %d, want 1", n)
+	}
+	// Non-advancing reports of the inactive session decide as before.
+	e.at(crawlerA, future.Add(22*time.Minute))
+	e.mustSubmit(crawlerA, rep(old, 1, 10_000, 1), Duplicate)
+	// One live session ends: the slot frees and the same report is stored
+	// against the preserved state (delta 5 - 1 for each counter).
+	e.at(crawlerA, future.Add(23*time.Minute))
+	fin := rep(live[0], 2, 70_000, 2)
+	fin.Final = true
+	e.mustSubmit(crawlerA, fin, Stored)
+	e.at(crawlerA, future.Add(24*time.Minute))
+	e.mustSubmit(crawlerA, rep(old, 2, 70_000, 5), Stored)
+	if n := e.int(`SELECT dht_results FROM magnetico_stats.crawler_telemetry_minute WHERE crawler_id = $1 AND bucket_start = $2`,
+		crawlerA, future.Add(24*time.Minute)); n != 4 {
+		t.Fatalf("the reactivated delta is %d, want 4", n)
+	}
+	// A live session at the cap is never refused for its own reports.
+	e.at(crawlerA, future.Add(25*time.Minute))
+	e.mustSubmit(crawlerA, rep(live[1], 2, 70_000, 2), Stored)
+}
+
 func joinCols() string {
 	s := ""
 	for i, c := range sessionCounterColumns {

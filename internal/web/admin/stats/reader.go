@@ -26,19 +26,34 @@ func secs(f float64) time.Duration { return time.Duration(f * float64(time.Secon
 // returned. problem is the operator-facing explanation of a state other than
 // StateUp: names only, never SQL or a DSN.
 func (r *Reader) schemaState(ctx context.Context) (State, string, error) {
+	return r.groupState(ctx, opstats.GroupStatistics)
+}
+
+// groupState is schemaState for one privilege group: the whole schema's
+// migration status (#73), then SELECT on that group only, so that missing
+// grants on one group never make the other unreadable.
+func (r *Reader) groupState(ctx context.Context, g opstats.Group) (State, string, error) {
+	what := "the statistics schema"
+	if g == opstats.GroupTelemetry {
+		what = "the crawler telemetry tables"
+	}
 	missingGrants := func() (State, string, error) {
-		missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, opstats.GroupStatistics)
+		missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, g)
 		if merr == nil && len(missing) > 0 {
-			return StateUnavailable, "The web database role lacks privileges on the statistics schema: " + strings.Join(missing, ", ") +
+			return StateUnavailable, "The web database role lacks privileges on " + what + ": " + strings.Join(missing, ", ") +
 				" (see docs/web-deployment.md).", nil
 		}
-		return StateUnavailable, "The web database role may not read the statistics schema (see docs/web-deployment.md).", nil
+		return StateUnavailable, "The web database role may not read " + what + " (see docs/web-deployment.md).", nil
 	}
 	err := opstats.CheckSchema(ctx, r.db)
 	var se *schemamig.StatusError
 	switch {
 	case err == nil:
-		if missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, opstats.GroupStatistics); merr == nil && len(missing) > 0 {
+		missing, merr := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, g)
+		if merr != nil && g == opstats.GroupTelemetry {
+			return 0, "", merr
+		}
+		if merr == nil && len(missing) > 0 {
 			return missingGrants()
 		}
 		return StateUp, "", nil

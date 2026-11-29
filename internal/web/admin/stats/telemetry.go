@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -47,12 +48,46 @@ func ClassifyTelemetry(l *TelemetryLatest) TelemetryState {
 		return TelemetryNone
 	case l.Ended:
 		return TelemetryStopped
-	case l.Age <= 2*time.Duration(l.IntervalS)*time.Second+30*time.Second:
+	case l.Age <= 2*time.Duration(clampInterval(l.IntervalS))*time.Second+30*time.Second:
 		return TelemetryReporting
 	case l.Age <= TelemetryStaleAfter:
 		return TelemetryStale
 	}
 	return TelemetryNotReporting
+}
+
+// clampInterval bounds a stored telemetry_interval_s to its accepted range
+// (15–900 s), so that no stored value can overflow the threshold arithmetic.
+func clampInterval(v int64) int64 {
+	c := telemetry.Config[telemetry.ConfigIndex("telemetry_interval_s")]
+	return min(max(v, c.Min), c.Max)
+}
+
+// maxAge is the largest age a Duration holds.
+const maxAge = time.Duration(math.MaxInt64)
+
+// ageSeconds converts a database age in seconds (EXTRACT(EPOCH …)) to a
+// Duration, saturating beyond about 285 years in either direction; a float
+// outside the int64 range would otherwise convert to an arbitrary value.
+func ageSeconds(f float64) time.Duration {
+	const limit = 9e9 // s; 9e18 ns < 2^63
+	switch {
+	case math.IsNaN(f):
+		return 0
+	case f >= limit:
+		return maxAge
+	case f <= -limit:
+		return -maxAge
+	}
+	return time.Duration(f * float64(time.Second))
+}
+
+// addAge grows an age by elapsed ≥ 0 without overflowing.
+func addAge(age, elapsed time.Duration) time.Duration {
+	if elapsed > 0 && age > maxAge-elapsed {
+		return maxAge
+	}
+	return age + elapsed
 }
 
 // TelemetryBuild is the reported version.
@@ -113,25 +148,24 @@ type CrawlerDetail struct {
 var ErrNotFound = errors.New("statistics: crawler not found")
 
 // telemetryStatus says whether the telemetry tables can be read: the whole
-// schema up and SELECT on the telemetry group.
+// schema up by #73's status and SELECT on the telemetry group. Grants on the
+// statistics tables play no part (spec §6.8).
 func (r *Reader) telemetryStatus(ctx context.Context) (bool, string, error) {
-	state, problem, err := r.schemaState(ctx)
+	state, problem, err := r.groupState(ctx, opstats.GroupTelemetry)
 	if err != nil {
 		return false, "", err
 	}
-	if state != StateUp {
-		return false, problem, nil
-	}
-	missing, err := opstats.MissingPrivileges(ctx, r.db, opstats.RoleWeb, opstats.GroupTelemetry)
-	if err != nil {
-		return false, "", err
-	}
-	if len(missing) > 0 {
-		return false, "The web database role lacks privileges on the crawler telemetry tables: " + strings.Join(missing, ", ") +
-			" (see docs/web-deployment.md).", nil
-	}
-	return true, "", nil
+	return state == StateUp, problem, nil
 }
+
+// TelemetryReadTimeout bounds the telemetry reads of the crawler list and
+// page, independently of the registry and activity reads in the same load
+// (which the cache bounds to 3 s): a telemetry failure or timeout leaves the
+// rest of the page intact and shows telemetry as unavailable.
+var TelemetryReadTimeout = time.Second
+
+// telemetryReadProblem is shown when the telemetry tables did not answer.
+const telemetryReadProblem = "The crawler telemetry could not be read just now (the database did not answer in time or failed); the registry and activity are not affected."
 
 var latestColumns = func() string {
 	cols := []string{"last_report_at", "EXTRACT(EPOCH FROM now() - last_report_at)", "session_started_at", "seq", "uptime_ms", "clock_skew_ms", "ended",
@@ -164,7 +198,7 @@ func scanLatest(row pgx.Row) (*TelemetryLatest, error) {
 	if err := row.Scan(dest...); err != nil {
 		return nil, err
 	}
-	l.Age = secs(age)
+	l.Age = ageSeconds(age)
 	l.LastReportAt, l.SessionStartedAt = l.LastReportAt.UTC(), l.SessionStartedAt.UTC()
 	l.IntervalS = l.Config[telemetry.ConfigIndex("telemetry_interval_s")]
 	return l, nil
@@ -245,7 +279,7 @@ func (t CrawlerTelemetry) aged(fetchedAt, now time.Time) CrawlerTelemetry {
 		return t
 	}
 	l := *t.Latest
-	l.Age += elapsed
+	l.Age = addAge(l.Age, elapsed)
 	t.Latest = &l
 	if t.available {
 		t.State = ClassifyTelemetry(t.Latest)
@@ -272,14 +306,23 @@ func (s *Service) Crawler(ctx context.Context, p access.Principal, id string) (C
 		if err != nil {
 			return CrawlerDetail{}, err
 		}
-		d.StatsAvailable = state == StateUp
-		c, err := s.r.crawlerByID(ctx, id, d.StatsAvailable)
+		c, statsOK, err := withActivity(ctx, state == StateUp, func(ctx context.Context, statsUp bool) (*CrawlerRow, error) {
+			return s.r.crawlerByID(ctx, id, statsUp)
+		})
+		d.StatsAvailable = statsOK
 		if err != nil || c == nil {
 			return d, err
 		}
 		d.Crawler = c
-		d.Telemetry, err = s.r.crawlerTelemetry(ctx, id)
-		return d, err
+		tctx, cancel := context.WithTimeout(ctx, TelemetryReadTimeout)
+		defer cancel()
+		if d.Telemetry, err = s.r.crawlerTelemetry(tctx, id); err != nil {
+			if ctx.Err() != nil {
+				return CrawlerDetail{}, err
+			}
+			d.Telemetry = CrawlerTelemetry{State: TelemetryUnavailable, Problem: telemetryReadProblem}
+		}
+		return d, nil
 	})
 	if err != nil {
 		return CrawlerDetail{}, Freshness{}, err
@@ -818,7 +861,7 @@ FROM magnetico_stats.crawler_telemetry_latest WHERE crawler_id = ANY($1::uuid[])
 		if err := rows.Scan(&id, &age, &ended, &interval, &version); err != nil {
 			return nil, true, err
 		}
-		l := &TelemetryLatest{Age: secs(age), Ended: ended, IntervalS: interval}
+		l := &TelemetryLatest{Age: ageSeconds(age), Ended: ended, IntervalS: interval}
 		out[id] = TelemetrySummary{State: ClassifyTelemetry(l), Age: l.Age, IntervalS: interval, Version: version}
 	}
 	return out, true, rows.Err()

@@ -116,7 +116,7 @@ func (s *Store) pruneBatch(ctx context.Context, t pruneTarget) (deleted int64, l
 	if err != nil {
 		return 0, false, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer rollback(ctx, tx) // a no-op after Commit
 	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, advisory.TelemetryHousekeeping).Scan(&locked); err != nil {
 		return 0, false, err
 	}

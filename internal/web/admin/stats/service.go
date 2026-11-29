@@ -221,7 +221,9 @@ func (s *Service) Crawlers(ctx context.Context, p access.Principal, after Cursor
 		if err != nil {
 			return CrawlerPage{}, err
 		}
-		pg, err := s.r.crawlers(ctx, after, state == StateUp)
+		pg, _, err := withActivity(ctx, state == StateUp, func(ctx context.Context, statsUp bool) (CrawlerPage, error) {
+			return s.r.crawlers(ctx, after, statsUp)
+		})
 		pg.Ingest = ing
 		if err != nil {
 			return pg, err
@@ -230,17 +232,49 @@ func (s *Service) Crawlers(ctx context.Context, p access.Principal, after Cursor
 		for i, c := range pg.Items {
 			ids[i] = c.ID
 		}
-		sums, ok, err := s.r.telemetrySummaries(ctx, ids)
+		// Telemetry is read on its own bound: a failure or timeout shows the
+		// telemetry columns as unavailable and keeps the registry and activity.
+		tctx, cancel := context.WithTimeout(ctx, TelemetryReadTimeout)
+		defer cancel()
+		sums, ok, err := s.r.telemetrySummaries(tctx, ids)
+		if err != nil {
+			if ctx.Err() != nil {
+				return pg, err
+			}
+			sums, ok = nil, false
+		}
 		pg.TelemetryAvailable = ok
 		for i := range pg.Items {
 			if t, found := sums[pg.Items[i].ID]; found {
 				pg.Items[i].Telemetry = &t
 			}
 		}
-		return pg, err
+		return pg, nil
 	})
 	if err != nil {
 		return CrawlerPage{}, Freshness{}, err
 	}
 	return page.aged(at, s.now()), Freshness{FetchedAt: at, Stale: stale}, nil
+}
+
+// ActivityReadTimeout bounds the statistics part (crawler_activity) of a
+// registry read. When it fails or times out the registry is read again
+// without activity, so locked or failing statistics tables never hide the
+// registry or the crawler telemetry.
+var ActivityReadTimeout = time.Second
+
+// withActivity runs read with the activity on its own bound, then, if that
+// failed while the caller's context is still live, without the activity. ok
+// reports whether the activity was read.
+func withActivity[T any](ctx context.Context, statsUp bool, read func(ctx context.Context, statsUp bool) (T, error)) (v T, ok bool, err error) {
+	if statsUp {
+		actx, cancel := context.WithTimeout(ctx, ActivityReadTimeout)
+		v, err = read(actx, true)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return v, err == nil, err
+		}
+	}
+	v, err = read(ctx, false)
+	return v, false, err
 }

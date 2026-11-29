@@ -130,6 +130,10 @@ type Options struct {
 
 	// telemetryHousekeeping, set by tests only, overrides the housekeeping period.
 	telemetryHousekeeping time.Duration
+
+	// housekeepingRun, set by tests only, replaces the telemetry housekeeping
+	// loop (it receives the loop's context).
+	housekeepingRun func(ctx context.Context, real func(context.Context))
 }
 
 // migrateSchemas is the schema step of the startup (plan §10), before
@@ -325,7 +329,11 @@ func Run(ctx context.Context, o Options) error {
 	housekeepingCtx, stopHousekeeping := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopHousekeeping()
 	if tstore != nil {
-		go func() { defer close(housekeepingDone); tstore.RunHousekeeping(housekeepingCtx) }()
+		run := tstore.RunHousekeeping
+		if o.housekeepingRun != nil {
+			run = func(ctx context.Context) { o.housekeepingRun(ctx, tstore.RunHousekeeping) }
+		}
+		go func() { defer close(housekeepingDone); run(housekeepingCtx) }()
 		defer func() {
 			if !abandoned.Load() {
 				tstore.Close()
@@ -432,7 +440,11 @@ func Run(ctx context.Context, o Options) error {
 	// not closed (see abandoned); the interrupted work is idempotent and is
 	// redone by the next start. The worst case is
 	// max(HTTPGrace, ConsumerGrace+AbortGrace) + HandlerGrace + the summary.
+	// Telemetry housekeeping is stopped at the same time (its statements are
+	// cancelled) and must be done by the end of the handlers' budget, so it
+	// adds nothing to that worst case.
 	stopConsumer()
+	stopHousekeeping()
 	httpDone := make(chan struct{})
 	go func() { //nolint:gosec // G118: the shutdown budget needs a fresh context; the serving context is already cancelled
 		defer close(httpDone)
@@ -464,15 +476,12 @@ func Run(ctx context.Context, o Options) error {
 	if n := inflight.Load(); n > 0 {
 		stuck = append(stuck, fmt.Sprintf("%d HTTP request handler(s)", n))
 	}
-	<-summaryDone
-
-	// Telemetry housekeeping stops on its context (its statements are cancelled).
-	stopHousekeeping()
 	select {
 	case <-housekeepingDone:
-	case <-time.After(d.handlerGrace):
+	case <-time.After(time.Until(handlersDone)):
 		stuck = append(stuck, "telemetry housekeeping")
 	}
+	<-summaryDone
 
 	// Every handler has returned, so everything is recorded: stop the statistics
 	// goroutines and make one last bounded flush before the pools close.

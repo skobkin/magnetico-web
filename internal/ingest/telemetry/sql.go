@@ -22,7 +22,7 @@ var sessionCounterColumns = func() []string {
 	return out
 }()
 
-var selectSessionSQL = `SELECT last_seq, last_uptime_ms, ended, ` + strings.Join(sessionCounterColumns, ", ") +
+var selectSessionSQL = `SELECT last_seq, last_uptime_ms, ended, last_received_at, ` + strings.Join(sessionCounterColumns, ", ") +
 	` FROM ` + schema + opstats.TelemetrySession + ` WHERE crawler_id = $1 AND session_id = $2 FOR UPDATE`
 
 // insertSessionSQL: $1 crawler, $2 session, $3 received_at, $4 seq, $5 uptime,

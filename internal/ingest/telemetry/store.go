@@ -34,8 +34,13 @@ const (
 	MaxSessions     = 64
 	RateLimit       = 16 // accepted reports per crawler per minute of the receipt clock
 	readinessTTL    = 30 * time.Second
-	backoffMin      = 5 * time.Second
-	backoffMax      = 60 * time.Second
+	// ReadinessTimeout bounds one readiness evaluation (#73 status and the
+	// privilege check); CleanupTimeout bounds a rollback, which runs on a
+	// fresh deadline because the transaction's own may have expired.
+	ReadinessTimeout = 2 * time.Second
+	CleanupTimeout   = 2 * time.Second
+	backoffMin       = 5 * time.Second
+	backoffMax       = 60 * time.Second
 	// Retry-After values of telemetry_unavailable.
 	RetryConfigured = 600
 	RetryTransient  = 60
@@ -162,9 +167,18 @@ func (s *Store) ready(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	err := s.check(ctx)
-	if ctx.Err() != nil {
-		return err
+	cctx, cancel := context.WithTimeout(ctx, ReadinessTimeout)
+	err := s.check(cctx)
+	timedOut := cctx.Err() != nil
+	cancel()
+	switch {
+	case ctx.Err() != nil:
+		return err // the client went away: nothing learned
+	case timedOut:
+		// The database did not answer in time: a transient failure, which
+		// enters the failure backoff instead of being cached as a verdict.
+		s.failed("the readiness check", context.DeadlineExceeded)
+		return &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry readiness check timed out"}
 	}
 	s.mu.Lock()
 	s.checkedAt, s.readyErr = now, err
@@ -209,13 +223,13 @@ func (s *Store) lastKnownReady() bool {
 }
 
 // failed puts the store into its failure backoff (5 s doubling up to 60 s).
-func (s *Store) failed(err error) {
+func (s *Store) failed(what string, err error) {
 	s.mu.Lock()
 	s.failures++
 	d := min(backoffMin<<min(s.failures-1, 4), backoffMax)
 	s.backoff = s.opt.Now().Add(d)
 	s.mu.Unlock()
-	s.logOnce("tx", errClass(err), "telemetry: a report transaction failed (%s); reports are refused for %s, ingestion and the ingest statistics are not affected", errClass(err), d)
+	s.logOnce("tx", errClass(err), "telemetry: %s failed (%s); reports are refused for %s, ingestion and the ingest statistics are not affected", what, errClass(err), d)
 }
 
 func (s *Store) succeeded() {
@@ -258,7 +272,7 @@ func (s *Store) Submit(ctx context.Context, crawlerID string, r *wire.Report) (R
 	case parent.Err() != nil:
 		return "", ErrStorage // the client went away; not a store failure
 	default:
-		s.failed(err)
+		s.failed("a report transaction", err)
 		return "", ErrStorage
 	}
 }
@@ -286,11 +300,13 @@ const (
 )
 
 type session struct {
-	known    bool
-	lastSeq  int64
-	lastUp   int64
-	ended    bool
-	counters [wire.NumCounters]int64
+	known   bool
+	lastSeq int64
+	lastUp  int64
+	ended   bool
+	// lastReceived is the receipt time of the last advancing report.
+	lastReceived time.Time
+	counters     [wire.NumCounters]int64
 }
 
 func (s *Store) submit(ctx context.Context, crawlerID string, r *wire.Report) (res Result, err error) {
@@ -300,7 +316,7 @@ func (s *Store) submit(ctx context.Context, crawlerID string, r *wire.Report) (r
 	}
 	defer func() {
 		if err != nil {
-			_ = tx.Rollback(context.WithoutCancel(ctx))
+			rollback(ctx, tx)
 		}
 	}()
 	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout = '`+LockTimeout+`'`); err != nil {
@@ -343,13 +359,19 @@ FROM `+schema+opstats.TelemetryState+` WHERE crawler_id = $1 FOR UPDATE`, crawle
 	}
 	gapMs := gapLimitMs(r)
 	d := decide(sess, r, gapMs)
-	if !sess.known && d.result != Refused {
+	// Admission (§5.3): a new session, or a known inactive one that an
+	// advancing report would make live again, needs a free live slot. A
+	// refused reactivation leaves the session row, and so its deduplication
+	// state, unchanged.
+	liveSince := st.received.Add(-time.Duration(gapMs) * time.Millisecond)
+	reactivates := sess.known && !sess.ended && sess.lastReceived.Before(liveSince) && (d.result == Stored || d.result == Rebaselined)
+	if (!sess.known && d.result != Refused) || reactivates {
 		var live, total int64
 		if err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE NOT ended AND last_received_at >= $2), count(*)
-FROM `+schema+opstats.TelemetrySession+` WHERE crawler_id = $1`, crawlerID, st.received.Add(-time.Duration(gapMs)*time.Millisecond)).Scan(&live, &total); err != nil {
+FROM `+schema+opstats.TelemetrySession+` WHERE crawler_id = $1`, crawlerID, liveSince).Scan(&live, &total); err != nil {
 			return "", err
 		}
-		if live >= MaxLiveSessions || total >= MaxSessions {
+		if live >= MaxLiveSessions || (!sess.known && total >= MaxSessions) {
 			d = decision{result: Refused}
 		}
 	}
@@ -385,6 +407,14 @@ FROM `+schema+opstats.TelemetrySession+` WHERE crawler_id = $1`, crawlerID, st.r
 	return d.result, nil
 }
 
+// rollback ends tx on a fresh, bounded deadline: ctx may already be done,
+// and a rollback without any deadline could wait on an unresponsive server.
+func rollback(ctx context.Context, tx pgx.Tx) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), CleanupTimeout)
+	defer cancel()
+	_ = tx.Rollback(rctx)
+}
+
 // gapLimitMs is G = max(5 × telemetry_interval_s, 15 min), from the report's
 // own configuration (spec §5.3).
 func gapLimitMs(r *wire.Report) int64 {
@@ -393,7 +423,7 @@ func gapLimitMs(r *wire.Report) int64 {
 
 func (s *Store) loadSession(ctx context.Context, tx pgx.Tx, crawlerID, sessionID string) (session, error) {
 	var sess session
-	dest := []any{&sess.lastSeq, &sess.lastUp, &sess.ended}
+	dest := []any{&sess.lastSeq, &sess.lastUp, &sess.ended, &sess.lastReceived}
 	for i := range sess.counters {
 		dest = append(dest, &sess.counters[i])
 	}

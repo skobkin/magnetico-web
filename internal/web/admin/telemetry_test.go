@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -168,5 +169,48 @@ func TestCrawlerListShowsTelemetryAndVersion(t *testing.T) {
 	page.TelemetryAvailable = false
 	if pg = buildCrawlersPage(chrome{}, page, stats.Freshness{FetchedAt: time.Now()}, time.Now()); pg.Items[0].Telemetry != "unavailable" {
 		t.Fatalf("%+v", pg.Items[0])
+	}
+}
+
+// Every accepted value renders without overflow (review of #72): a gauge in
+// seconds may reach 2^44, which no time.Duration holds.
+func TestCrawlerPageNumericBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		s    int64
+		want string
+	}{
+		{-1, "0 s"}, {0, "0 s"}, {119, "119 s"}, {120, "2 min"}, {3599, "59 min"}, {3600, "1 h 0 min"},
+		{48*3600 - 1, "47 h 59 min"}, {48 * 3600, "2 days"}, {telemetry.GaugeMax, "203613264 days"}, {math.MaxInt64, "106751991167300 days"},
+	} {
+		if got := fmtSeconds(tc.s); got != tc.want {
+			t.Errorf("fmtSeconds(%d) = %q, want %q", tc.s, got, tc.want)
+		}
+	}
+	if got := fmtMs(telemetry.MaxUptimeMs); got != "3652 days" {
+		t.Errorf("fmtMs(MaxUptimeMs) = %q", got)
+	}
+	d := detail()
+	l := d.Telemetry.Latest
+	top, zero := telemetry.GaugeMax, int64(0)
+	for i := range l.GaugeLast {
+		l.GaugeLast[i] = &top
+	}
+	l.GaugeLast[telemetry.GaugeIndex("leech_active")] = &zero
+	for i, c := range telemetry.Config {
+		l.Config[i] = c.Max
+	}
+	l.UptimeMs, l.ClockSkewMs, l.Age = telemetry.MaxUptimeMs, -telemetry.ClockSkewMax, time.Duration(math.MaxInt64)
+	page := renderCrawler(t, d)
+	for _, want := range []string{"203613264 days", "3652 days", "30092 days behind the database clock"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	if regexp.MustCompile(`>\s*-\d`).MatchString(page) {
+		t.Error("the page renders a negative number")
+	}
+	l.ClockSkewMs = telemetry.ClockSkewMax
+	if page := renderCrawler(t, d); !strings.Contains(page, "30092 days ahead of the database clock") {
+		t.Error("the largest positive skew")
 	}
 }

@@ -2,8 +2,11 @@
 
 **Status:** implemented on the branch `docs/crawler-telemetry-plan` (PR #77), as the owner asked: the approved
 specification and plan revision 3 ([spec](11-crawler-telemetry-spec.md), [plan](11-crawler-telemetry-plan.md)).
-The normative contract is [`docs/specs/crawler-telemetry-v1.md`](../specs/crawler-telemetry-v1.md). Awaiting the
-owner's review. No tag, no image, no publication; no production database was used.
+The normative contract is [`docs/specs/crawler-telemetry-v1.md`](../specs/crawler-telemetry-v1.md). The owner's
+first implementation review accepted rulings R-1 to R-7 and deviations D2 and D4–D7, accepted D1 and D3 as
+**partial qualification only** (active-crawler throughput and resource use are deferred to the RC3 production soak),
+and required four corrections; they are applied (§7). No tag, no image, no publication; no production database was
+used.
 
 ## 1. What was built, step by step
 
@@ -17,7 +20,8 @@ owner's review. No tag, no image, no publication; no production database was use
 | 6 | `8e15de9c` | Web: `/admin/crawlers/{id}`, `/admin/api/crawlers/{id}/series`, the list's Telemetry and Version columns, freshness by the precedence of §8.4 on the database clock, rates over observed intervals, suppression of multi-session buckets, the five notes; `admin.js` draws both series shapes |
 | 7 | `b11bc673` | The normative contract, the amendments of spec §13 and a documentation test (contract names = inventory) |
 | 8 | `1f23c2d4` | Local validation per the owner's policy (§4); one test scope fix found by it |
-| 9 | this commit | Qualification C1–C8 (§3), measurement harnesses (build tag `loadtest`), this report |
+| 9 | `05f0ecc2` | Qualification C1–C8 (§3), measurement harnesses (build tag `loadtest`), this report |
+| 10 | this commit | The four review corrections (§7) |
 
 ## 2. Rulings for the owner
 
@@ -38,16 +42,20 @@ contract's §15 (I1–I14); the ones that change something already approved, or 
 
 | # | Criterion | Method actually used | Result | Verdict |
 |---|---|---|---|---|
-| C1 | Telemetry never changes crawling or delivery; shutdown within the bound + 2.5 s with a hanging endpoint | **Deviation D1.** In process: the real sender, SQLite queue, HTTP client and ingest handler draining 200,000 records, with the reporter on the same client every **50 ms** (300 × the legitimate maximum) and its endpoint OK, `503`, hanging or `404`, against telemetry disabled; 3 rounds | Mean records/s: disabled 46,969; OK +0.7 %, `503` +4.3 %, hang −0.1 %, `404` +3.0 % (run-to-run spread ±5 %). Reporter shutdown with a hanging endpoint 2.00 s; unit test pins ≤ 2.5 s | **Met within 5 %**, by the in-process method |
+| C1 | Telemetry never changes crawling or delivery; shutdown within the bound + 2.5 s with a hanging endpoint | **Deviation D1.** In process: the real sender, SQLite queue, HTTP client and ingest handler draining 200,000 records, with the reporter on the same client every **50 ms** (300 × the legitimate maximum) and its endpoint OK, `503`, hanging or `404`, against telemetry disabled; 3 rounds | Mean records/s: disabled 46,969; OK +0.7 %, `503` +4.3 %, hang −0.1 %, `404` +3.0 % (run-to-run spread ±5 %). Reporter shutdown with a hanging endpoint 2.00 s; unit test pins ≤ 2.5 s | **Partially verified** (D1 accepted as partial): the in-process delivery path is met within 5 %; active-crawler throughput is deferred to the RC3 production soak |
 | C2 | Telemetry never changes ingestion or the ingest statistics | **Deviation D2.** Real `ingest` binary, 200 records/s admitted, 4 crawlers reporting every 15 s; conditions control / telemetry on / telemetry tables locked ACCESS EXCLUSIVE / control, **2 min each** | Admission 200 records/s in every condition; p50/p95/p99 ms: control 2.64/3.15/4.94, on 2.66/3.16/3.56, **locked 2.95/3.56/3.85**, control 2.59/3.02/3.44. Submit never answered `503`; telemetry answered `503` to all 33 reports while locked; the statistics flush committed in every condition | **Met**; the locked condition's median is 0.3 ms higher while its p99 is below the first control's, which I read as noise; stated, not hidden |
-| C3 | Bounded crawler cost: RSS and goroutines differ by a constant; CPU per report ≤ 1 ms median | Benchmark of one report (swap, all reads including `runtime/metrics`, `getrusage`, `/proc`, JSON encoding); the real crawl binary idle for 60 s with telemetry on and off, twice. **Deviation D3:** one traffic level only | CPU **33 µs** median per report (9.2 KiB, 62 allocations; the HTTP send excluded). RSS on 31.4/31.8 MiB, off 31.7/31.4 MiB: no measurable difference. Goroutines: exactly 2 by construction (tests), not measured on the binary | **Met** for CPU and idle RSS; the second traffic level was not measured |
+| C3 | Bounded crawler cost: RSS and goroutines differ by a constant; CPU per report ≤ 1 ms median | Benchmark of one report (swap, all reads including `runtime/metrics`, `getrusage`, `/proc`, JSON encoding); the real crawl binary idle for 60 s with telemetry on and off, twice. **Deviation D3:** one traffic level only | CPU **33 µs** median per report (9.2 KiB, 62 allocations; the HTTP send excluded). RSS on 31.4/31.8 MiB, off 31.7/31.4 MiB: no measurable difference. Goroutines: exactly 2 by construction (tests), not measured on the binary | **Partially verified** (D3 accepted as partial): CPU per report and idle RSS are met; resource use of an active crawler is deferred to the RC3 production soak |
 | C4 | Bounded ingest cost: 50 crawlers at 15 s through 2 instances; transaction p99 ≤ 50 ms; no submit or exists slot or connection; ≤ 2 telemetry requests inside the authenticator | Real binaries, 50 registered crawlers, **3 min** (D4); latency is the HTTP round trip (an upper bound of the transaction); connections sampled by application name every second; a 40-request burst | Report latency p50 5.5 ms, p95 7.8 ms, **p99 12.2 ms**, max 37 ms; 601 of 601 stored. At most 2 `magnetico-telemetry` connections observed. Burst: **2 accepted, 38 `503 busy`** (the slot before authentication) | **Met** |
 | C5 | Deduplication within 48 h and no fabrication | Property test: **10,000** random sequences (loss, duplication, reordering, restarts, pauses beyond G, final reports) on the decision logic; **150** of them through the database, which must give the model's result for every delivery, its totals and a minute row exactly for the minutes with a stored report (**deviation D5**); the documented-limit test; concurrent tests | All exact: Σ stored ≤ truth, equal when nothing was rebaselined; no row without a stored report; 5 sessions through 2 instances → 4 stored, 1 refused; one report through 2 instances → counted once; replay after pruning counted again as stated | **Met** |
 | C6 | Storage within ±30 % of the estimate | Realistic rows (every counter non-zero, every gauge measured), `VACUUM ANALYZE`, `pg_total_relation_size` | Row 1,064 B (estimate ≈ 1.1 KiB). Minute 30 d **51.3 MiB** (46, +11 %), 5 min 365 d **124.7 MiB** (110, +13 %), hourly 1 y **10.4 MiB** (9, +16 %); ≈ 176 MiB per crawler steady state + 10 MiB a year | **Met** |
 | C7 | Housekeeping bounded and isolated; `EXPLAIN` recorded; an index added if a pass misses its deadline | 10 crawlers × 31 days of minute rows (431,790 live, 14,660 expired), the statistics tables locked and a report transaction holding 50 expired rows; `Store.Prune` (the code the 10-minute timer runs, **deviation D6**) | Pass 1: **14,610 rows in 0.15 s** (17 batches); pass 2: nothing left but the 50 held rows. The prune uses the primary-key index (`Index Scan … Index Cond: bucket_start < now() − 30 days`), so **no extra index is needed** | **Met** |
 | C8 | Every chart renders with gaps, notes, suppressed buckets, stale data and each freshness state; no address, URL or path in telemetry data | Real `web` binary, headless Chrome 159 over the DevTools protocol (D7: data inserted by SQL), signed in as an administrator; 25 checks, then a pending migration (4 checks) | **All 29 checks pass**: the five freshness states on the list and the pages, eight cards with plots, the four notes, gaps as "–", suppressed rates keeping counts, the hour range and earlier/later navigation, no address/URL/path in the telemetry sections, version, configuration and clock skew shown, no console error or CSP violation; *unavailable* with the reason and no charts while the migration is pending | **Met** |
 
-### Deviations from the plan's measurement method (for the owner's acceptance)
+**Summary.** Fully verified, by the methods accepted in review: C2, C4, C5, C6, C7, C8. Partially verified: C1
+and C3, whose remaining parts (an active crawler's throughput and resource use) belong to the RC3 production soak.
+No synthetic DHT harness is built for this PR (owner's decision).
+
+### Deviations from the plan's measurement method (owner's ruling: D2, D4–D7 accepted; D1, D3 accepted as partial)
 
 - **D1 (C1).** The plan asked for the crawl binary fed by a synthetic DHT over 10 minutes per mode. The
   repository has no synthetic DHT feed for the crawler process, and the live DHT is out of scope. I measured the
@@ -89,13 +97,31 @@ them on PostgreSQL 17.
 ## 5. What is not verified
 
 - Telemetry against the live DHT, or from a crawler on another host behind a real proxy.
-- C1 with the crawl binary and a synthetic DHT feed (D1), and C3 at a second traffic level (D3).
-- C2 at the full 5 minutes per condition (D2).
-- Any CI run of this branch at the time of writing.
+- An active crawler's delivery throughput with telemetry on (C1) and its resource use (C3): deferred to the RC3
+  production soak.
+- C2 at the full 5 minutes per condition (D2, accepted).
+- The full and race suites and any CI run of this branch at the time of writing (CI runs them).
 
-## 6. Requested owner decisions
+## 6. Owner decisions
 
-1. Accept rulings R-1 to R-7. R-2 changes the meaning of an existing counter, though only for a non-conforming
-   server. R-4 touches #73's test catalog code.
-2. Accept the measurement deviations D1 to D7, or name the ones to repeat with a heavier harness before release.
-3. Merge PR #77 after review. There is still no RC3 tag.
+1. Rulings R-1 to R-7: accepted in review.
+2. Deviations: D2 and D4–D7 accepted; D1 and D3 accepted as partial qualification only.
+3. Remaining: review of the corrections in §7, then the merge of PR #77. There is still no RC3 tag.
+
+## 7. Review corrections (round 1)
+
+| # | Required | Change | Tests |
+|---|---|---|---|
+| 1 | Enforce the live-session cap when an inactive session becomes active again; keep its deduplication state when refused | `Store.submit` admits a known, not ended session that is not live (`last_received_at < received_at − G`) only if an advancing report (`stored` or `rebaselined`) finds fewer than 4 live sessions; it needs no retained slot. A refused reactivation writes nothing but `reports_refused_sessions`. The decision model of the property test applies the same rule. Spec §5.3: a decision-table row and an admission bullet | `TestReactivationRespectsTheLiveCap` (fails without the fix): refused at the cap with the session row byte-identical, a duplicate still a duplicate, then stored against the preserved state (delta 4) once a slot frees; a live session at the cap is never refused |
+| 2 | Web degradation isolation, both directions; telemetry readable without grants on the statistics tables; #73 whole-schema validation kept | The telemetry status is the #73 whole-schema status plus `SELECT` on the telemetry group only (`Reader.groupState`); the statistics status keeps its own group. On the crawler list and page the telemetry reads run on their own 1 s bound (`TelemetryReadTimeout`) inside the 3 s cached load; a failure or timeout shows telemetry as *unavailable* with a reason and keeps the registry and activity. In the other direction the activity join runs on its own 1 s bound (`ActivityReadTimeout`) and, if it fails, the registry is read again without activity. Spec §6.8, §8.4 row 1, §8.5 | `TestTelemetryDegradationIsolation`: telemetry tables locked (page and list keep registry and activity, telemetry unavailable, within the bounds); `crawler_activity` locked (registry without activity, telemetry *reporting*); a role without grants on the statistics tables (telemetry readable, the dashboard's statistics unavailable, a pending migration still makes telemetry unavailable) |
+| 3 | Bound readiness checks and transaction cleanup; no `context.WithoutCancel` rollback without a fresh deadline; stop housekeeping concurrently with the ingest shutdown | A readiness evaluation is bounded at 2 s (`ReadinessTimeout`); a timeout is transient (`telemetry_unavailable`, 60 s) and enters the failure backoff instead of being cached. Every telemetry rollback (report transaction, prune batch) runs on a fresh 2 s deadline (`rollback`, `CleanupTimeout`). Housekeeping is cancelled together with the consumer and the HTTP server and must return by the end of the handlers' grace, so it adds nothing to the worst-case shutdown; otherwise it is abandoned (`ErrShutdownIncomplete`). Spec §6.8 | `TestReadinessCheckIsBounded` (`schema_migrations` locked: refused in ≈ 2 s, the next report refused at once during the backoff, recovery); `TestCancelledReportLeavesNoTransaction`; `TestShutdownStopsHousekeepingConcurrently` (housekeeping cancelled before the consumer grace ends); `TestShutdownAbandonsStuckHousekeeping` (≈ the handlers' grace, not twice) |
+| 4 | Safe numeric conversions in the presentation layer | Durations shown from gauges in seconds (up to 2^44, beyond a `time.Duration`), uptime and clock skew are formatted in integer seconds (`fmtSeconds`). Database ages saturate (`ageSeconds`, `addAge`), and the freshness threshold clamps the stored interval to its accepted 15–900 s first | `TestCrawlerPageNumericBoundaries` (every gauge at 2^44, every configuration value at its maximum, the largest uptime and both skews; no negative number rendered); `TestTelemetryNumericBoundaries` (ages at ±∞, NaN and the saturation edge; intervals at the int64 extremes) |
+
+The bounds (2 s readiness and cleanup, 1 s for each web read) are chosen to fit inside the existing budgets: the 5 s
+report deadline and the 3 s web cache load. The other numeric conversions of the presentation layer were reviewed
+and need no change: rates and means are `float64` divisions guarded by a positive denominator, gauge sums are
+`bigint` columns capped at 2^62, and the clock skew is clamped to ±2.6·10^12 ms at ingest.
+
+Validation of the corrections, by the owner's policy: `go build ./...`, both `go vet` tag sets, the lint gate
+(0 issues) and the affected packages on PostgreSQL 17.12 (`internal/ingest/...`, `internal/web/...`,
+`internal/opstats/...`, `internal/telemetry/...`, `internal/crawler/...`). The full and race suites are left to CI.

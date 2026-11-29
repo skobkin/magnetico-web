@@ -179,7 +179,7 @@ func (p CrawlerPage) aged(fetchedAt, now time.Time) CrawlerPage {
 		}
 		if it.Telemetry != nil && it.Telemetry.State != TelemetryStopped {
 			tl := *it.Telemetry
-			tl.Age += elapsed
+			tl.Age = addAge(tl.Age, elapsed)
 			tl.State = classifyAged(tl)
 			it.Telemetry = &tl
 		}

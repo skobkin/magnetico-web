@@ -463,6 +463,7 @@ Ingest keeps one row per `(crawler_id, session_id)` (`crawler_telemetry_session`
 | unknown session, `seq = 1`, `uptime_ms > G`, admission allowed | `rebaselined` | session row created; no delta stored. The **gap limit applies to initial reports**: a first report that covers a long time, for example after a pause from process start, is not attributed to one bucket |
 | unknown session, `seq > 1`, admission allowed | `rebaselined` | session row created; no delta stored. Ingest never attributes a period it cannot bound by a previous report it stored |
 | unknown session, admission refused: 4 live sessions, or 64 retained rows | `refused` | no session row; `reports_refused_sessions += 1` |
+| known session, not `ended` and not live, an advancing report (`stored` or `rebaselined` below) while 4 other sessions are live | `refused` | the session row is unchanged, so its deduplication state is kept; `reports_refused_sessions += 1` |
 | known session, `ended` | `duplicate` if `seq = last_seq`, else `ended` | no change except `reports_duplicate` or `reports_after_end` |
 | known session, `seq = last_seq` | `duplicate` | `reports_duplicate += 1` only |
 | known session, `seq < last_seq` | `stale` | `reports_stale += 1` only (its counts are contained in the newer cumulative values) |
@@ -477,6 +478,10 @@ A `final = true` report that is `stored` or `rebaselined` sets the session's `en
 - A new session is admitted only while the crawler has fewer than **4 live** sessions. A session is live if it is not
   ended and its `last_received_at ≥ received_at − G`.
 - A new session also needs fewer than **64 retained** session rows for the crawler.
+- A known session that is not ended but no longer live becomes live again only through an advancing report, and that
+  report needs the same free live slot. It needs no retained slot, because its row exists. Refused, it changes
+  nothing, so the session's deduplication state is kept and the report can be decided again later. Reports that do
+  not advance (`duplicate`, `stale`, `ended`) never need a slot.
 - At the cap, the new session is **refused, never evicting** a retained row, because eviction would shorten another
   session's replay protection.
 - Session rows are deleted only by housekeeping, 48 h after their `last_received_at` (§6.7).
@@ -812,6 +817,12 @@ Telemetry housekeeping is a goroutine of the telemetry subsystem in ingest:
   A missing telemetry privilege or a failing telemetry write disables **only telemetry**. The ingest statistics
   writer keeps running, and the reverse also holds. Web does the same for reading: the telemetry status is separate
   from the dashboard's statistics status (U6).
+- **Bounded evaluation.** One readiness evaluation (the #73 status and the privilege check) is bounded at 2 s. A
+  timeout is transient: the report gets `telemetry_unavailable` (60 s) and the store enters its failure backoff
+  instead of caching a verdict. Every rollback runs on its own fresh 2 s deadline.
+- **Ingest shutdown.** Housekeeping is cancelled together with the consumer and the HTTP server and must have
+  returned by the end of the handlers' grace. It adds nothing to the worst-case shutdown; if it has not returned it
+  is abandoned like any other stuck goroutine.
 
 ## 7. Crawler behaviour
 
@@ -942,7 +953,7 @@ order, and the first match wins:
 
 | # | State | Condition |
 |---|---|---|
-| 1 | unavailable | the telemetry tables cannot be read, or the statistics schema is pending or unavailable (§6.8) |
+| 1 | unavailable | the telemetry tables cannot be read (privileges, or no answer within the 1 s telemetry read bound of §8.5), or the statistics schema is pending or unavailable (§6.8) |
 | 2 | no telemetry | no latest row (never reported; for example a crawler older than this feature) |
 | 3 | stopped | the snapshot's `ended` is true: the newest advancing report was a final report. A later report of the ended session is `ended` and changes nothing. A newer *session's* advancing report replaces the snapshot, so the state leaves "stopped" |
 | 4 | reporting | age ≤ 2 × `telemetry_interval_s` + 30 s |
@@ -957,8 +968,13 @@ part.
 - The read model lives in `internal/web/admin/stats`. Its cache holds 60 s entries per `(crawler, group, range, end)`
   under the existing immutable-cache rules.
 - Queries select only the needed columns, through the primary key.
-- Telemetry status is separate from the dashboard's statistics status, inside an up schema (§6.8). When the schema is
-  not up, the whole statistics section follows #73.
+- Telemetry status is separate from the dashboard's statistics status, inside an up schema (§6.8): it is the #73
+  whole-schema status plus `SELECT` on the telemetry group, and grants on the statistics tables play no part. When
+  the schema is not up, the whole statistics section follows #73.
+- **Independent bounds.** On the crawler list and page the telemetry reads run on their own 1 s bound inside the
+  cached load. A failure or timeout shows telemetry as *unavailable* with a reason and keeps the registry and the
+  activity. In the other direction the activity (`crawler_activity`) is read on its own 1 s bound; if that fails, the
+  registry is read again without activity, so locked or failing statistics tables never hide the telemetry.
 - The web role needs `SELECT` on the six tables. The documented `GRANT SELECT ON ALL TABLES IN SCHEMA
   magnetico_stats` covers them when it is run after the migration, or `ALTER DEFAULT PRIVILEGES` covers them in
   advance (U6).

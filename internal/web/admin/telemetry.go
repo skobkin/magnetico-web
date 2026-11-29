@@ -104,7 +104,24 @@ func (h *Handlers) crawlerPage(w http.ResponseWriter, r *http.Request) {
 	h.render(w, r, http.StatusOK, "admin_crawler", buildCrawlerDetail(h.chrome(r, "crawlers"), d, f, time.Now()))
 }
 
-func fmtMs(ms int64) string { return fmtDuration(time.Duration(ms) * time.Millisecond) }
+// fmtSeconds renders a non-negative number of seconds like fmtDuration, in
+// integer arithmetic: an accepted gauge in seconds (up to 2^44) does not fit
+// a time.Duration, which holds about 292 years.
+func fmtSeconds(s int64) string {
+	switch {
+	case s < 0:
+		return "0 s"
+	case s < 120:
+		return fmt.Sprintf("%d s", s)
+	case s < 3600:
+		return fmt.Sprintf("%d min", s/60)
+	case s < 48*3600:
+		return fmt.Sprintf("%d h %d min", s/3600, s/60%60)
+	}
+	return fmt.Sprintf("%d days", s/86400)
+}
+
+func fmtMs(ms int64) string { return fmtSeconds(ms / 1000) }
 
 func buildCrawlerDetail(c chrome, d stats.CrawlerDetail, f stats.Freshness, now time.Time) crawlerDetailPage {
 	pg := crawlerDetailPage{chrome: c, Stale: f.Stale, FetchedAt: readAt(f.FetchedAt), StatsAvailable: d.StatsAvailable}
@@ -199,7 +216,7 @@ func buildCrawlerDetail(c chrome, d stats.CrawlerDetail, f stats.Freshness, now 
 			case "bytes":
 				val = bytesIEC(*v)
 			case "s":
-				val = fmtDuration(time.Duration(*v) * time.Second)
+				val = fmtSeconds(*v)
 			default:
 				val = groupDigits(*v)
 			}

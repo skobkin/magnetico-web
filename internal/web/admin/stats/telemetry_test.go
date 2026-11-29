@@ -3,6 +3,7 @@ package stats
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -318,4 +319,176 @@ func TestTelemetryDegradation(t *testing.T) {
 	if o, _, _ := e.svc.Overview(bg, admin); o.Schema != StatePending {
 		t.Fatalf("overview: %v", o.Schema)
 	}
+}
+
+// Every stored value converts without overflow (review of #72).
+func TestTelemetryNumericBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		f    float64
+		want time.Duration
+	}{
+		{0, 0}, {1.5, 1500 * time.Millisecond}, {-5, -5 * time.Second}, {8.9e9, time.Duration(8.9e9) * time.Second},
+		{9e9, maxAge}, {1e300, maxAge}, {math.Inf(1), maxAge}, {-1e300, -maxAge}, {math.NaN(), 0},
+	} {
+		if got := ageSeconds(tc.f); got != tc.want {
+			t.Errorf("ageSeconds(%v) = %v, want %v", tc.f, got, tc.want)
+		}
+	}
+	if got := addAge(maxAge-time.Second, time.Hour); got != maxAge {
+		t.Errorf("addAge saturates: %v", got)
+	}
+	if got := addAge(time.Minute, time.Second); got != time.Minute+time.Second {
+		t.Errorf("addAge: %v", got)
+	}
+	// The interval is clamped to its accepted range before the arithmetic.
+	for _, tc := range []struct {
+		interval int64
+		age      time.Duration
+		want     TelemetryState
+	}{
+		{math.MaxInt64, 1830 * time.Second, TelemetryReporting}, // as 900 s: 2 × 900 + 30 = 1830 s
+		{math.MaxInt64, 1831 * time.Second, TelemetryNotReporting},
+		{telemetry.Cap, 10 * time.Second, TelemetryReporting},
+		{math.MinInt64, 60 * time.Second, TelemetryReporting}, // as 15 s: 60 s
+		{math.MinInt64, 61 * time.Second, TelemetryStale},
+		{900, maxAge, TelemetryNotReporting},
+		{900, -maxAge, TelemetryReporting},
+	} {
+		if got := ClassifyTelemetry(&TelemetryLatest{Age: tc.age, IntervalS: tc.interval}); got != tc.want {
+			t.Errorf("interval %d, age %v: %v, want %v", tc.interval, tc.age, got, tc.want)
+		}
+	}
+}
+
+// webRolePool is a pool of a new login role with the given grants ($ROLE).
+func (e *env) webRolePool(grants ...string) *pgxpool.Pool {
+	e.t.Helper()
+	role := "web_" + pgtest.RandomSuffix()
+	e.exec(`CREATE ROLE ` + pgtest.QuoteIdent(role) + ` LOGIN`)
+	e.t.Cleanup(func() {
+		e.exec(`DROP OWNED BY ` + pgtest.QuoteIdent(role))
+		e.exec(`DROP ROLE ` + pgtest.QuoteIdent(role))
+	})
+	for _, g := range grants {
+		e.exec(strings.ReplaceAll(g, "$ROLE", pgtest.QuoteIdent(role)))
+	}
+	cfg, err := pgxpool.ParseConfig(e.dsn)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	cfg.ConnConfig.User = role
+	pool, err := pgxpool.NewWithConfig(bg, cfg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(pool.Close)
+	return pool
+}
+
+// lockTables holds ACCESS EXCLUSIVE locks on tables until the test ends.
+func (e *env) lockTables(tables ...string) {
+	e.t.Helper()
+	tx, err := e.pool.Begin(bg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = tx.Rollback(bg) })
+	for _, n := range tables {
+		if _, err := tx.Exec(bg, `LOCK TABLE magnetico_stats.`+n+` IN ACCESS EXCLUSIVE MODE`); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+// Degradation isolation, both directions (review of #72): telemetry tables
+// that do not answer leave the registry, the activity and the page intact;
+// statistics tables that do not answer, or a web role without grants on
+// them, leave readable telemetry readable.
+func TestTelemetryDegradationIsolation(t *testing.T) {
+	setup := func(t *testing.T) (*env, string) {
+		e, id := telEnv(t)
+		e.exec(`INSERT INTO magnetico_stats.crawler_activity (crawler_id, first_seen_at, last_seen_at, last_ip, records_received)
+VALUES ($1, now() - interval '1 day', now() - interval '1 minute', '192.0.2.1', 5)`, id)
+		e.telLatest(id, 20*time.Second, false)
+		return e, id
+	}
+	bounded := func(t *testing.T, what string, f func()) {
+		t.Helper()
+		begin := time.Now()
+		f()
+		if took := time.Since(begin); took > TelemetryReadTimeout+ActivityReadTimeout+time.Second {
+			t.Errorf("%s took %v", what, took)
+		}
+	}
+
+	t.Run("telemetry tables locked", func(t *testing.T) {
+		e, id := setup(t)
+		e.lockTables(opstats.GroupTableNames(opstats.GroupTelemetry)...)
+		bounded(t, "the crawler page", func() {
+			d, _, err := e.svc.Crawler(bg, admin, id)
+			if err != nil || d.Crawler == nil || !d.StatsAvailable || d.Crawler.Activity == nil || d.Crawler.Activity.Received != 5 {
+				t.Fatalf("registry and activity: %+v %v", d, err)
+			}
+			if d.Telemetry.State != TelemetryUnavailable || d.Telemetry.Problem != telemetryReadProblem {
+				t.Fatalf("telemetry: %+v", d.Telemetry)
+			}
+		})
+		bounded(t, "the crawler list", func() {
+			pg, _, err := e.svc.Crawlers(bg, admin, Cursor{})
+			if err != nil || pg.TelemetryAvailable || !pg.StatsAvailable || len(pg.Items) != 1 || pg.Items[0].Activity == nil || pg.Items[0].Telemetry != nil {
+				t.Fatalf("list: %+v %v", pg, err)
+			}
+		})
+	})
+
+	t.Run("activity table locked", func(t *testing.T) {
+		e, id := setup(t)
+		e.lockTables("crawler_activity")
+		bounded(t, "the crawler page", func() {
+			d, _, err := e.svc.Crawler(bg, admin, id)
+			if err != nil || d.Crawler == nil || d.StatsAvailable || d.Crawler.Activity != nil {
+				t.Fatalf("registry without activity: %+v %v", d, err)
+			}
+			if d.Telemetry.State != TelemetryReporting || d.Telemetry.Latest == nil {
+				t.Fatalf("telemetry: %+v", d.Telemetry)
+			}
+		})
+		bounded(t, "the crawler list", func() {
+			pg, _, err := e.svc.Crawlers(bg, admin, Cursor{})
+			if err != nil || !pg.TelemetryAvailable || pg.StatsAvailable || len(pg.Items) != 1 || pg.Items[0].Telemetry == nil ||
+				pg.Items[0].Telemetry.State != TelemetryReporting {
+				t.Fatalf("list: %+v %v", pg, err)
+			}
+		})
+	})
+
+	t.Run("no grants on the statistics tables", func(t *testing.T) {
+		e, id := setup(t)
+		var tele []string
+		for _, n := range opstats.GroupTableNames(opstats.GroupTelemetry) {
+			tele = append(tele, "magnetico_stats."+n)
+		}
+		pool := e.webRolePool(`GRANT USAGE ON SCHEMA magnetico_stats, magnetico_ingest TO $ROLE`,
+			`GRANT SELECT ON magnetico_stats.schema_migrations, magnetico_stats.stats_version, `+strings.Join(tele, ", ")+` TO $ROLE`,
+			`GRANT SELECT ON ALL TABLES IN SCHEMA magnetico_ingest TO $ROLE`)
+		svc := NewService(pool)
+		d, _, err := svc.Crawler(bg, admin, id)
+		if err != nil || d.Crawler == nil || d.StatsAvailable || d.Telemetry.State != TelemetryReporting {
+			t.Fatalf("telemetry must stay readable: %+v %v", d, err)
+		}
+		pg, _, err := svc.Crawlers(bg, admin, Cursor{})
+		if err != nil || !pg.TelemetryAvailable || pg.StatsAvailable || pg.Items[0].Telemetry == nil {
+			t.Fatalf("list: %+v %v", pg, err)
+		}
+		if o, _, err := svc.Overview(bg, admin); err != nil || o.Schema != StateUnavailable {
+			t.Fatalf("the statistics are unavailable to this role: %v %v", o.Schema, err)
+		}
+		// #73's whole-schema status still decides: a pending migration makes
+		// telemetry unavailable too.
+		e.exec(`DELETE FROM magnetico_stats.schema_migrations WHERE id LIKE '%__add_crawler_telemetry'`)
+		svc = NewService(pool)
+		if d, _, err := svc.Crawler(bg, admin, id); err != nil || d.Telemetry.State != TelemetryUnavailable || !strings.Contains(d.Telemetry.Problem, "being upgraded") {
+			t.Fatalf("pending: %+v %v", d.Telemetry, err)
+		}
+	})
 }
