@@ -1,0 +1,1 @@
+{"crawler_telemetry_5min":{"avg_row_bytes":1064,"heap_mib":117.328125,"rows":105120,"total_mib":124.734375},"crawler_telemetry_hour":{"avg_row_bytes":1064,"heap_mib":9.78125,"rows":8760,"total_mib":10.4375},"crawler_telemetry_minute":{"avg_row_bytes":1064,"heap_mib":48.21875,"rows":43200,"total_mib":51.2890625},"estimate_mib":{"5min_365d":110,"hour_1y":9,"minute_30d":46}}

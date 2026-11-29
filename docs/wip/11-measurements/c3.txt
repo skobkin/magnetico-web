@@ -1,0 +1,17 @@
+# C3: crawler cost. BenchmarkBuildReport (internal/crawler/telemetry), go test -bench BuildReport -benchtime 3000x -count 5, linux/amd64, 8 CPUs
+BenchmarkBuildReport-8   	    3000	     32872 ns/op	    9157 B/op	      61 allocs/op
+BenchmarkBuildReport-8   	    3000	     34417 ns/op	    9162 B/op	      61 allocs/op
+BenchmarkBuildReport-8   	    3000	     32342 ns/op	    9163 B/op	      62 allocs/op
+BenchmarkBuildReport-8   	    3000	     33852 ns/op	    9170 B/op	      62 allocs/op
+BenchmarkBuildReport-8   	    3000	     32245 ns/op	    9164 B/op	      62 allocs/op
+ok  	github.com/skobkin/magnetico-web/internal/crawler/telemetry	0.505s
+
+# The crawl binary, 60 s idle (DHT bound to loopback, bootstrap refused by the egress policy: no external traffic), fake ingest answering 202; VmRSS and Threads from /proc at 60 s
+{"/api/ingest/v1/telemetry": 5}
+{"telemetry_disabled":false,"seconds":60,"rss_kib":31420,"threads":10,"exit":0,"shutdown_s":}
+{}
+{"telemetry_disabled":true,"seconds":60,"rss_kib":31704,"threads":9,"exit":0,"shutdown_s":}
+{"/api/ingest/v1/telemetry": 5}
+{"telemetry_disabled":false,"seconds":60,"rss_kib":31796,"threads":11,"exit":0,"shutdown_s":}
+{}
+{"telemetry_disabled":true,"seconds":60,"rss_kib":31420,"threads":11,"exit":0,"shutdown_s":}

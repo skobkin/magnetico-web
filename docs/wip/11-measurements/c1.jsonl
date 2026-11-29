@@ -1,0 +1,15 @@
+{"acked":200000,"mode":"disabled","records":200000,"records_per_s":47187.94251975094,"reporter_shutdown_s":0,"round":1,"seconds":4.238370849,"telemetry_requests":0}
+{"acked":200000,"mode":"ok","records":200000,"records_per_s":49349.61695666262,"reporter_shutdown_s":0.000155122,"round":1,"seconds":4.05271636,"telemetry_requests":82}
+{"acked":200000,"mode":"503","records":200000,"records_per_s":47960.4555492696,"reporter_shutdown_s":0.000240283,"round":1,"seconds":4.170102175,"telemetry_requests":5}
+{"acked":200000,"mode":"hang","records":200000,"records_per_s":46820.40847911961,"reporter_shutdown_s":2.000608757,"round":1,"seconds":4.271641502,"telemetry_requests":2}
+{"acked":200000,"mode":"404","records":200000,"records_per_s":48951.15682502133,"reporter_shutdown_s":0.000006152,"round":1,"seconds":4.085705282,"telemetry_requests":1}
+{"acked":200000,"mode":"disabled","records":200000,"records_per_s":46863.36048857625,"reporter_shutdown_s":0,"round":2,"seconds":4.267726384,"telemetry_requests":0}
+{"acked":200000,"mode":"ok","records":200000,"records_per_s":44744.17305180483,"reporter_shutdown_s":0.000256933,"round":2,"seconds":4.469855768,"telemetry_requests":90}
+{"acked":200000,"mode":"503","records":200000,"records_per_s":48945.361412772596,"reporter_shutdown_s":0.000003487,"round":2,"seconds":4.086189053,"telemetry_requests":4}
+{"acked":200000,"mode":"hang","records":200000,"records_per_s":47365.99750655252,"reporter_shutdown_s":2.000773618,"round":2,"seconds":4.222438258,"telemetry_requests":2}
+{"acked":200000,"mode":"404","records":200000,"records_per_s":49297.36545130474,"reporter_shutdown_s":0.000003567,"round":2,"seconds":4.057011935,"telemetry_requests":1}
+{"acked":200000,"mode":"disabled","records":200000,"records_per_s":46854.649751752026,"reporter_shutdown_s":0,"round":3,"seconds":4.268519796,"telemetry_requests":0}
+{"acked":200000,"mode":"ok","records":200000,"records_per_s":47860.48395547893,"reporter_shutdown_s":0.000272593,"round":3,"seconds":4.178812738,"telemetry_requests":84}
+{"acked":200000,"mode":"503","records":200000,"records_per_s":50030.45451325608,"reporter_shutdown_s":0.000003927,"round":3,"seconds":3.997565122,"telemetry_requests":4}
+{"acked":200000,"mode":"hang","records":200000,"records_per_s":46645.41062203474,"reporter_shutdown_s":2.001639838,"round":3,"seconds":4.287667261,"telemetry_requests":2}
+{"acked":200000,"mode":"404","records":200000,"records_per_s":46856.30986360538,"reporter_shutdown_s":0.000006223,"round":3,"seconds":4.268368563,"telemetry_requests":1}

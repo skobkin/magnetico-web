@@ -393,3 +393,19 @@ func TestBuildOf(t *testing.T) {
 		t.Fatalf("%+v", b)
 	}
 }
+
+// BenchmarkBuildReport measures the CPU of one report on the crawler: the
+// accumulator swap, the counter and gauge reads (runtime/metrics, getrusage,
+// /proc) and the JSON encoding (plan C3: ≤ 1 ms median).
+func BenchmarkBuildReport(b *testing.B) {
+	r, _, _ := newReporter(&recorder{}, time.Minute, nil)
+	r.opt.Runtime = ReadRuntime
+	b.ReportAllocs()
+	for b.Loop() {
+		r.acc.add(3, 4, 0)
+		rep := r.build(false)
+		if _, err := rep.MarshalJSON(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
