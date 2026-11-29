@@ -17,7 +17,7 @@ exception to "the web service speaks no BitTorrent" (§1.2).
 | Settings `MAGNETICO_WEB_TRACKER_CHECK_ENABLED` (default `true`) and `MAGNETICO_WEB_TRACKER_CHECK_INTERVAL` (`24h`, 1h–168h) | `opflags/web.go` |
 | `magnetico web tracker check [--attempts N]` | `opflags/web_admin.go`, `internal/app/web_admin.go`, `internal/web/admincli/trackercheck.go` |
 | `/admin/trackers`: status, check time, last answer, failed runs, latency; notices for a disabled check, no check yet, stale results | `internal/web/admin/{admin,pages}.go`, `internal/web/admin/data/data.go`, `internal/web/ui/templates/admin_trackers.html` |
-| Docs | `docs/specs/web-v1.md` (§1.2, §2.3, §2.7, §4.10, §5.3, §8.3.6, §12.8, §12.13, §14.12), `docs/web-deployment.md` (§1, §4 grants, §5, §9), `docs/container.md`, `docs/operator-statistics.md`, `docs/development-fixtures.md`, `docs/projects_differences.md` (§2 table, §3 diagram, §7.5, date), `UPGRADE.md`, `AGENTS.md` |
+| Docs | `docs/specs/web-v1.md` (§1.2, §2.3, §2.7, §4.10, §5.3, §8.3.6, §12.8, §12.13, §14.12), `docs/web-deployment.md` (§1, §4 grants, §5, §9), `docs/container.md`, `docs/operator-statistics.md`, `docs/development-fixtures.md`, `docs/projects_differences.md` (§2 table, §3 diagram, §7.5, date), `UPGRADE.md` |
 
 ## 2. Deviations from the plan
 
@@ -29,7 +29,6 @@ exception to "the web service speaks no BitTorrent" (§1.2).
    version ran a check after a failed read of the schedule even when the last check was recent, and it did not notice
    a `web tracker check` run during its wait. A failed run is retried after 10 min and does not count as a run.
 6. Added beyond the plan:
-   - an `AGENTS.md` section with the owner's decisions;
    - the trackers row of `docs/operator-statistics.md`;
    - an outbound-traffic note in `docs/container.md`;
    - the schema-migration e2e tests now follow the release's web migrations (`laterIDs`) instead of assuming the baseline alone;
