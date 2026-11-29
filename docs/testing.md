@@ -98,7 +98,10 @@ GOTOOLCHAIN=go1.27.4 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags load
 
 The native archive smoke test runs in `ci.yaml` (`ci/native-smoke.sh`, tested in `internal/repocheck`). The container
 smoke test (`ci/image-smoke.sh`) and the image scan need a privileged Docker daemon and are run locally before a tag;
-the publication steps are `release.yaml` (GoReleaser and the buildx plugin). See
+the publication steps are `release.yaml` (GoReleaser and the buildx plugin). Because the image is built only on a tag,
+`internal/repocheck` (`TestDockerignoreKeepsImageBuildInputs`) replays the `.dockerignore` filter on every event: it fails
+if the build context would lose a source or `//go:embed` file that `./cmd/magnetico` compiles for linux/amd64 or
+linux/arm64, `go.mod`/`go.sum`, or a file the `Dockerfile` copies. See
 [`release-engineering.md`](release-engineering.md).
 
 ## Explicit manual execution only
