@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/skobkin/magnetico-web/internal/migration"
@@ -69,6 +70,9 @@ func runMigrateErrorsExport(opFlags *opflags.ErrorsExportOptions) {
 	renderer.Stop()
 	switch {
 	case err == nil:
+		if msg := pendingSchemaMessage(res.PendingSchemaMigrations); msg != "" {
+			log.Printf("%s", msg) // stderr: the export itself is unchanged
+		}
 		log.Printf("%s", exportOutcomeMessage(opFlags.DatabaseURL, res))
 	case errors.Is(err, migration.ErrInterrupted):
 		log.Printf("errors export on %s interrupted before completion; "+
@@ -155,6 +159,17 @@ func runMigrateCleanup(opFlags *opflags.CleanupOptions) {
 // controlled content only: the redacted URL, the run's counters, the
 // artifact checksum and basenames (never full paths — the operator chose
 // the directory; the log lines may be captured anywhere).
+// pendingSchemaMessage reports the pending magnetico_migration schema
+// migrations an export saw ("" when none). Identifiers only.
+func pendingSchemaMessage(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("errors export: magnetico_migration has %d pending schema migration(s) (%s); the export read the "+
+		"schema as it is and does not record them; the next mutating `magnetico migrate` command applies them "+
+		"(or `magnetico migrate schema up --schema magnetico_migration`)", len(ids), strings.Join(ids, ", "))
+}
+
 func exportOutcomeMessage(rawTargetURL string, res *forensics.ExportResult) string {
 	artifact := "stdout (a stream, not a publishable artifact — redirect to a file)"
 	if res.OutputPath != forensics.StdoutPath {

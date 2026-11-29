@@ -76,6 +76,11 @@ type ExportResult struct {
 	SchemaClass  state.SchemaClass
 	RunID        string
 	DataRevision int64
+	// PendingSchemaMigrations are the magnetico_migration schema migrations
+	// of this release not applied yet. The export reads the schema as it is
+	// and its format does not carry them (legacy-torrent-forensics-cleanup-v1):
+	// the command reports them on stderr.
+	PendingSchemaMigrations []string
 }
 
 // ExportErrors runs the export end to end: metadata pass always, record
@@ -168,6 +173,8 @@ func ExportErrors(ctx context.Context, in ExportInput) (res *ExportResult, err e
 		SchemaClass:  f.Class,
 		RunID:        progress.RunID,
 		DataRevision: progress.DataRevision,
+
+		PendingSchemaMigrations: f.Inspection.Pending,
 	}
 	fail := func(err error) (*ExportResult, error) {
 		out.abort()

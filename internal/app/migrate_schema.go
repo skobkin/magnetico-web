@@ -167,9 +167,30 @@ func printSchemaStatus(js schemaStatusJSON) {
 	for _, id := range js.Mismatched {
 		fmt.Printf("  changed  %s (checksum mismatch)\n", id)
 	}
-	if js.Problem != "" {
+	switch {
+	case js.State == "pending" || js.State == "adoption pending":
+		// The state line above already says what is pending: only the next step.
+		fmt.Printf("  next: %s\n", schemamig.DefaultHint(js.Schema))
+	case js.Problem != "":
 		fmt.Printf("  %s\n", js.Problem)
 	}
+}
+
+// initHint names how an absent schema is created.
+func initHint(schema string) string {
+	switch schema {
+	case "magneticod":
+		return "create it with `magnetico migrate schema-init`"
+	case "magnetico_ingest":
+		return "create it with `magnetico migrate ingest-schema-init`"
+	case "magnetico_stats":
+		return "create it with `magnetico migrate stats-schema-init` (optional: ingest and web start without it)"
+	case "magnetico_web":
+		return "create it with `magnetico migrate web-schema-init`"
+	case "magnetico_migration":
+		return "it is created by the first `magnetico migrate torrents` run (an import into a fresh database)"
+	}
+	return "create it with its schema initialisation command"
 }
 
 func nonNil(s []string) []string {
@@ -187,7 +208,9 @@ func closeQuietly(conn *pgx.Conn) {
 
 // runMigrateSchemaUp implements `magnetico migrate schema up`: the same runner
 // as the services, for the selected (default: every present) schema, in the
-// fixed order. Absent schemas are skipped: schema initialisation is explicit.
+// fixed order. Schema initialisation is explicit: a bulk run skips absent
+// schemas, and an absent schema selected with --schema fails with its
+// initialisation command. A dry run exits non-zero when a schema is refused.
 func runMigrateSchemaUp(o *opflags.SchemaUpOptions) {
 	sets, err := selectedSets(o.Schema)
 	if err != nil {
@@ -200,6 +223,7 @@ func runMigrateSchemaUp(o *opflags.SchemaUpOptions) {
 		log.Fatalf("migrate schema up: database %s. %s", redactDatabaseURL(o.DatabaseURL), controlledErrorDetail(err))
 	}
 	var present []*schemamig.Set
+	refused := 0
 	for _, s := range sets {
 		rep, err := schemamig.StatusReadOnly(ctx, conn, s)
 		if err != nil {
@@ -207,16 +231,25 @@ func runMigrateSchemaUp(o *opflags.SchemaUpOptions) {
 			log.Fatalf("migrate schema up: %s: %s", s.Schema(), controlledErrorDetail(err))
 		}
 		switch {
+		case rep.State == schemamig.StateAbsent && o.Schema != "":
+			closeQuietly(conn)
+			log.Fatalln("migrate schema up: " + schemamig.WithHint(rep.Err(), initHint(s.Schema())).Error())
 		case rep.State == schemamig.StateAbsent:
-			log.Printf("schema migration %s: absent; skipped (create it with its schema initialisation command)", s.Schema())
+			log.Printf("schema migration %s: absent; skipped (%s)", s.Schema(), initHint(s.Schema()))
 			continue
 		case o.DryRun:
+			if rep.State == schemamig.StateRefused {
+				refused++
+			}
 			printUpPlan(rep)
 			continue
 		}
 		present = append(present, s)
 	}
 	closeQuietly(conn)
+	if refused > 0 {
+		log.Fatalf("migrate schema up: dry run: %d schema(s) refused; nothing would be migrated there", refused)
+	}
 	if o.DryRun || len(present) == 0 {
 		return
 	}

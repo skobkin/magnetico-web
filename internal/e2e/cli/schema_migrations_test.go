@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -650,6 +651,20 @@ func TestInterruptedImportResumesAcrossASchemaMigration(t *testing.T) {
 	if out, code := migrateCmd(t, next, tgt, "schema", "up", "--schema", "magneticod"); code != 0 {
 		t.Fatalf("up between interruption and resume: %d\n%s", code, out)
 	}
+	// The forensic export reads magnetico_migration as it is: its pending
+	// schema migration is reported on stderr, never in the export, and not
+	// applied.
+	export := filepath.Join(t.TempDir(), "export.jsonl")
+	out, code := migrateCmd(t, next, tgt, "errors", "export", "--output", export)
+	if code != 0 || !strings.Contains(out, "magnetico_migration has 1 pending schema migration(s) ("+syntheticID("magnetico_migration")+")") {
+		t.Fatalf("errors export: %d\n%s", code, out)
+	}
+	if raw, err := os.ReadFile(export); err != nil || strings.Contains(string(raw), "synthetic_e2e") || strings.Contains(string(raw), "pending") {
+		t.Fatalf("the export mentions the pending migration (%v):\n%s", err, raw)
+	}
+	if got := historyOf(t, tgt, "magnetico_migration"); got != baselineID("magnetico_migration") {
+		t.Fatalf("the export changed the magnetico_migration history: %s", got)
+	}
 	if code := runMigrateTorrentsBinary(t, current, src, tgt, 0); code == 0 {
 		t.Fatal("the older binary resumed over a newer magneticod history")
 	}
@@ -659,7 +674,7 @@ func TestInterruptedImportResumesAcrossASchemaMigration(t *testing.T) {
 	if got := historyOf(t, tgt, "magnetico_migration"); got != baselineID("magnetico_migration")+","+syntheticID("magnetico_migration") {
 		t.Fatalf("magnetico_migration history %s", got)
 	}
-	out, code := runBin(t, next, []string{"MAGNETICO_MIGRATE_DATABASE=" + tgt, "MAGNETICO_MIGRATION_SOURCE_DSN=" + src}, "migrate", "verify-content")
+	out, code = runBin(t, next, []string{"MAGNETICO_MIGRATE_DATABASE=" + tgt, "MAGNETICO_MIGRATION_SOURCE_DSN=" + src}, "migrate", "verify-content")
 	if code != 0 {
 		t.Fatalf("verify-content: %d\n%s", code, out)
 	}
@@ -722,5 +737,45 @@ func TestReadOnlyCommandsWriteNothing(t *testing.T) {
 				t.Errorf("relations %s -> %s", rels, after)
 			}
 		})
+	}
+}
+
+// `migrate schema up` diagnostics: an explicitly selected absent schema fails
+// with its initialisation command (a bulk run skips it); a dry run exits
+// non-zero when a schema is refused; status names an adoption-pending schema
+// once.
+func TestSchemaUpDiagnostics(t *testing.T) {
+	current := buildBinary(t)
+	dsn := initializedDatabase(t, current)
+
+	out, code := migrateCmd(t, current, dsn, "schema", "up", "--schema", "magnetico_migration")
+	if code == 0 || !strings.Contains(out, "magnetico_migration: the schema does not exist") ||
+		!strings.Contains(out, "migrate torrents") {
+		t.Fatalf("up of a selected absent schema: %d\n%s", code, out)
+	}
+	sqlRun(t, dsn, `DROP SCHEMA magnetico_web CASCADE`)
+	if out, code = migrateCmd(t, current, dsn, "schema", "up", "--schema", "magnetico_web"); code == 0 ||
+		!strings.Contains(out, "magnetico migrate web-schema-init") {
+		t.Fatalf("up of the absent web schema: %d\n%s", code, out)
+	}
+	if out, code = migrateCmd(t, current, dsn, "schema", "up", "--dry-run", "--schema", "magnetico_web"); code == 0 ||
+		!strings.Contains(out, "magnetico migrate web-schema-init") {
+		t.Fatalf("dry run of the absent web schema: %d\n%s", code, out)
+	}
+	if out, code = migrateCmd(t, current, dsn, "schema", "up"); code != 0 || !strings.Contains(out, "magnetico_web: absent; skipped") {
+		t.Fatalf("bulk up with absent schemas: %d\n%s", code, out)
+	}
+
+	// A refused schema (an empty history) fails the dry run.
+	sqlRun(t, dsn, `DELETE FROM magnetico_stats.schema_migrations`)
+	if out, code = migrateCmd(t, current, dsn, "schema", "up", "--dry-run"); code == 0 ||
+		!strings.Contains(out, "magnetico_stats: dry run: refused") || !strings.Contains(out, "the history is empty") {
+		t.Fatalf("dry run with a refused schema: %d\n%s", code, out)
+	}
+
+	sqlRun(t, dsn, `DROP TABLE magneticod.schema_migrations`)
+	out, code = migrateCmd(t, current, dsn, "schema", "status", "--schema", "magneticod")
+	if code != 1 || strings.Count(out, "adoption pending") != 1 {
+		t.Fatalf("status of an adoption-pending schema: %d\n%s", code, out)
 	}
 }
