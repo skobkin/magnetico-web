@@ -541,7 +541,8 @@ async function domTests() {
     const text = body.textContent;
     for (const want of ["DHT results", "1,000", "100.0 %", "Admitted by the precheck", "100", "10.0 %", "already stored 400", "Retrieval started", "50", "50.0 %"]) assert.ok(text.includes(want), want + " in " + text);
     assert.ok(text.includes("–"), "a step without observations is a dash, not 0");
-    const table = body.children[0];
+    const wrap = body.children[0], table = wrap.children[0];
+    assert.ok(wrap.attrs.role === "region" && wrap.attrs.tabindex === "0" && wrap.attrs["aria-label"], "a named, focusable scroll region");
     assert.strictEqual(table.tag, "table");
     const headers = table.children[1].children[0].children;
     assert.ok(headers.every((h) => h.tag === "th" && h.attrs.scope === "col"), "a real table with column headers");

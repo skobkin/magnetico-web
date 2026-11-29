@@ -838,7 +838,14 @@
       before = st.count;
     });
     table.appendChild(cap); table.appendChild(head); table.appendChild(tbody);
-    body.appendChild(table);
+    // On a narrow screen the table scrolls inside its own region (never the page); the region is
+    // named and focusable, so the keyboard can scroll it.
+    var wrap = el("div", "table-wrap");
+    wrap.setAttribute("role", "region");
+    wrap.setAttribute("aria-label", "Hashes through the pipeline");
+    wrap.setAttribute("tabindex", "0");
+    wrap.appendChild(table);
+    body.appendChild(wrap);
   }
 
   var PIPELINE_RANGES = [["hour", "Hour", "last hour"], ["day", "Day", "last day"], ["week", "Week", "last week"]];

@@ -28,7 +28,7 @@
 .kv-grid dd { margin:2px 0 0; overflow-wrap:anywhere; }
 .group-grid { display:grid; gap:4px 28px; grid-template-columns:repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .group-grid .subhead { margin-top:10px; }
-.stat-tiles { display:grid; gap:12px; margin:0; grid-template-columns:repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
+.stat-tiles { display:grid; gap:12px; margin:0; grid-template-columns:repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 .stat-tile { border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); padding:10px 12px; min-width:0; }
 .stat-tile dt { color:var(--subtext); font-size:.85rem; }
 .stat-tile dd { margin:4px 0 0; }
@@ -44,7 +44,7 @@
 .pipeline-share { display:flex; align-items:center; gap:8px; min-width:150px; }
 .pipeline-bar { flex:1; min-width:60px; height:8px; border-radius:4px; background:var(--chart-partial); overflow:hidden; }
 .pipeline-bar > span { display:block; height:100%; background:var(--chart-1); }
-@media (max-width:680px) { .pipeline-bar { display:none; } .pipeline-share { min-width:0; } }
+@media (max-width:680px) { .pipeline-bar { display:none; } .pipeline-share { min-width:0; } .pipeline-table th, .pipeline-table td { padding:6px; } }
 .chart-asof { margin:4px 0 0; color:var(--subtext); font-size:.8rem; }
 .chart-asof.stale { color:var(--chart-2); }
 .chart-notes { margin:4px 0 0; color:var(--subtext); font-size:.8rem; }
