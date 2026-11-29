@@ -25,9 +25,10 @@ const (
 
 // Job is the web service's scheduled check: it runs every interval (± 10 %),
 // counted from the newest stored result so that a restart does not check
-// again, and never earlier than FirstDelay after startup. It takes the run
-// lock, so it never overlaps a `magnetico web tracker check` or another
-// instance's run (the overlapping run is skipped).
+// again, and never earlier than FirstDelay after startup. After every wait it
+// looks at the stored results again, so a `magnetico web tracker check` run
+// in the meantime postpones it. It takes the run lock, so it never overlaps
+// that command or another instance's run (the overlapping run is skipped).
 type Job struct {
 	store    *Store
 	runner   *Runner
@@ -36,8 +37,11 @@ type Job struct {
 	log      *slog.Logger
 	now      func() time.Time
 	jitter   func(time.Duration) time.Duration
-	lastRun  time.Time
-	failing  bool
+	// offset is the jittered interval of the current cycle, drawn once per
+	// cycle so that waking up early never draws a later due time.
+	offset  time.Duration
+	lastRun time.Time
+	failing bool
 }
 
 // NewJob returns the scheduled check over pool.
@@ -58,45 +62,56 @@ func tenPercent(d time.Duration) time.Duration {
 
 // Run schedules checks until ctx ends (server.AddBackground).
 func (j *Job) Run(ctx context.Context) {
-	minWait := j.first
+	j.offset = j.jitter(j.interval)
+	if sleep(ctx, j.first) != nil {
+		return
+	}
 	for {
-		d := j.nextDelay(ctx, minWait)
-		minWait = time.Minute
+		d, err := j.untilDue(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		switch {
+		case err != nil:
+			j.fail("reading the newest tracker check failed", err)
+			d = retryDelay
+		case d <= 0:
+			if j.runOnce(ctx) {
+				j.offset = j.jitter(j.interval)
+				continue // the next due time counts from this run
+			}
+			d = retryDelay
+		}
 		if sleep(ctx, d) != nil {
 			return
 		}
-		j.runOnce(ctx)
-		if ctx.Err() != nil {
-			return
-		}
 	}
 }
 
-// nextDelay is the wait before the next run: the newest stored check (or the
-// last run of this process, whichever is later) plus a jittered interval,
-// but at least minWait.
-func (j *Job) nextDelay(ctx context.Context, minWait time.Duration) time.Duration {
-	last := j.lastRun
+// untilDue is the time until the next run is due: the newest stored check or
+// the last run of this process, whichever is later, plus the cycle's
+// jittered interval; zero or less when a run is due (never checked: now).
+func (j *Job) untilDue(ctx context.Context) (time.Duration, error) {
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	newest, ok, err := j.store.NewestCheck(c)
 	cancel()
-	switch {
-	case err != nil:
-		if ctx.Err() != nil {
-			return 0
-		}
-		j.fail("reading the newest tracker check failed", err)
-		return max(retryDelay, minWait)
-	case ok && newest.After(last):
+	if err != nil {
+		return 0, err
+	}
+	last := j.lastRun
+	if ok && newest.After(last) {
 		last = newest
 	}
 	if last.IsZero() {
-		return minWait
+		return 0, nil
 	}
-	return max(last.Add(j.jitter(j.interval)).Sub(j.now()), minWait)
+	return last.Add(j.offset).Sub(j.now()), nil
 }
 
-func (j *Job) runOnce(ctx context.Context) {
+// runOnce makes one run and reports whether the schedule may move on: true
+// after a recorded run and after a run skipped because another check holds
+// the lock; false when the run failed (it is tried again after retryDelay).
+func (j *Job) runOnce(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 	started := j.now()
@@ -104,32 +119,31 @@ func (j *Job) runOnce(ctx context.Context) {
 	if errors.Is(err, ErrBusy) {
 		j.lastRun = started
 		j.log.Info("tracker check skipped: another check is running")
-		return
+		return true
 	}
 	if err != nil {
 		if ctx.Err() == nil {
 			j.fail("tracker check could not start", err)
 		}
-		return
+		return false
 	}
 	defer unlock()
-	j.lastRun = started
 	targets, err := j.store.Targets(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			j.fail("tracker check could not read the tracker list", err)
 		}
-		return
+		return false
 	}
 	results, err := j.runner.Check(ctx, targets)
 	if err != nil {
-		return // cancelled: shutdown or the run timeout; nothing is recorded
+		return false // cancelled: shutdown or the run timeout; nothing is recorded
 	}
 	if err := j.store.Record(ctx, j.now(), results); err != nil {
 		if ctx.Err() == nil {
 			j.fail("tracker check results could not be stored", err)
 		}
-		return
+		return false
 	}
 	j.lastRun = j.now()
 	if j.failing {
@@ -149,6 +163,7 @@ func (j *Job) runOnce(ctx context.Context) {
 	}
 	j.log.Info("tracker check finished", "trackers", len(results), "ok", ok, "failed", failed, "not_checked", unchecked,
 		"duration", j.now().Sub(started).Round(time.Second).String())
+	return true
 }
 
 // fail logs a failure once per failing streak (then at debug level).

@@ -232,36 +232,47 @@ func TestLockIsExclusive(t *testing.T) {
 func testJob(e *dbEnv, probe func(context.Context, string) Result) *Job {
 	return &Job{
 		store: NewStore(e.runtime), runner: &Runner{Probe: probe, Attempts: 1}, interval: time.Hour, first: 10 * time.Millisecond,
-		log: slog.New(slog.DiscardHandler), now: time.Now, jitter: func(d time.Duration) time.Duration { return d },
+		log: slog.New(slog.DiscardHandler), now: time.Now, jitter: func(d time.Duration) time.Duration { return d }, offset: time.Hour,
 	}
 }
 
 func TestJobSchedulesFromTheNewestCheck(t *testing.T) {
 	e := newDB(t)
 	j := testJob(e, nil)
-	if d := j.nextDelay(bg, time.Minute); d != time.Minute {
-		t.Fatalf("never checked: %v", d)
+	due := func() time.Duration {
+		t.Helper()
+		d, err := j.untilDue(bg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if d := due(); d > 0 {
+		t.Fatalf("never checked: due in %v", d)
 	}
 	targets, _ := j.store.Targets(bg)
-	if err := j.store.Record(bg, time.Now().Add(-20*time.Minute), []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
-		t.Fatal(err)
+	record := func(i int, at time.Time) {
+		t.Helper()
+		if err := j.store.Record(bg, at, []Checked{{Target: targets[i], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if d := j.nextDelay(bg, time.Minute); d < 39*time.Minute || d > 40*time.Minute {
-		t.Fatalf("checked 20 minutes ago with a 1 h interval: %v", d)
+	record(0, time.Now().Add(-20*time.Minute))
+	if d := due(); d < 39*time.Minute || d > 40*time.Minute {
+		t.Fatalf("checked 20 minutes ago with a 1 h interval: due in %v", d)
 	}
-	if d := j.nextDelay(bg, 50*time.Minute); d != 50*time.Minute {
-		t.Fatalf("the minimum wait is not applied: %v", d)
-	}
-	j.lastRun = time.Now() // a run of this process that recorded nothing
-	if d := j.nextDelay(bg, time.Minute); d < 59*time.Minute {
-		t.Fatalf("the last run is ignored: %v", d)
-	}
-	if err := j.store.Record(bg, time.Now().Add(-3*time.Hour), []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
-		t.Fatal(err)
+	j.lastRun = time.Now() // a run of this process that recorded nothing (an empty list)
+	if d := due(); d < 59*time.Minute {
+		t.Fatalf("the last run is ignored: due in %v", d)
 	}
 	j.lastRun = time.Time{}
-	if d := j.nextDelay(bg, 2*time.Minute); d != 2*time.Minute {
-		t.Fatalf("overdue: %v", d)
+	record(1, time.Now().Add(-3*time.Hour)) // an older result of another tracker does not move the schedule back
+	if d := due(); d < 39*time.Minute {
+		t.Fatalf("an older result moved the schedule: due in %v", d)
+	}
+	e.exec(`UPDATE magnetico_web.tracker_status SET checked_at = now() - interval '3 hours'`)
+	if d := due(); d > 0 {
+		t.Fatalf("overdue: due in %v", d)
 	}
 	if tenPercent(time.Hour) < 54*time.Minute || tenPercent(time.Hour) > 66*time.Minute {
 		t.Fatal("jitter outside ±10 %")
@@ -288,6 +299,7 @@ func TestJobRunsRecordsAndStops(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	time.Sleep(300 * time.Millisecond) // the next run is an interval away: no second run
 	cancel()
 	select {
 	case <-done:
@@ -297,6 +309,22 @@ func TestJobRunsRecordsAndStops(t *testing.T) {
 	if n := probes.Load(); n != 3 {
 		t.Fatalf("%d probes for 3 trackers in one run", n)
 	}
+}
+
+// A check recorded by another process postpones the scheduled run.
+func TestJobWaitsForAResultRecordedElsewhere(t *testing.T) {
+	e := newDB(t)
+	j := testJob(e, func(context.Context, string) Result {
+		t.Error("probed although a check was just recorded")
+		return Result{Outcome: OK}
+	})
+	targets, _ := j.store.Targets(bg)
+	if err := j.store.Record(bg, time.Now(), []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 300*time.Millisecond)
+	defer cancel()
+	j.Run(ctx)
 }
 
 func TestJobSkipsARunWhileAnotherCheckHoldsTheLock(t *testing.T) {
@@ -310,7 +338,9 @@ func TestJobSkipsARunWhileAnotherCheckHoldsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	j.runOnce(bg)
+	if !j.runOnce(bg) {
+		t.Fatal("a skipped run is reported as a failure: the job would retry soon")
+	}
 	if j.lastRun.IsZero() {
 		t.Fatal("a skipped run is not remembered: the job would retry at once")
 	}
