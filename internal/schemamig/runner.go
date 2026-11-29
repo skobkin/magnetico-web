@@ -51,6 +51,12 @@ type Options struct {
 	// and runs every transaction on this connection (plan §6). The caller
 	// must not use the connection concurrently.
 	RunLock *pgx.Conn
+	// RunLockedCheck, when set, runs on the lock connection right after the
+	// runner took MigrationRun itself (never with RunLock), before the first
+	// write to a RunLocked schema. Its error stops the run before anything is
+	// written. Ingest rechecks the incomplete-import guard here, so an import
+	// that started after its unlocked check cannot be overtaken (plan §6).
+	RunLockedCheck func(ctx context.Context, q Querier) error
 	// Log receives the progress lines (nil: discarded).
 	Log Logger
 }
@@ -94,19 +100,26 @@ type Result struct {
 // instances) wait for each other instead of mistaking each other's
 // MigrationRun for a legacy operation. It stops at the first schema that
 // fails; the results of the schemas before it stay committed.
-func Migrate(ctx context.Context, dsn string, sets []*Set, o Options) (Result, error) {
+//
+// With RunLock, a failure to release SchemaMigrate on the borrowed connection,
+// or the loss of its MigrationRun, is returned (ErrLockLost, joined to any
+// other error): the legacy command must abort, never continue unprotected.
+func Migrate(ctx context.Context, dsn string, sets []*Set, o Options) (res Result, err error) {
 	o.defaults()
-	var res Result
 	var lc *lockConn
 	if o.RunLock != nil {
-		lc = borrowLockConn(o.RunLock)
+		lc = borrowLockConn(o.RunLock, runLockKey)
 	} else {
-		var err error
 		if lc, err = openLockConn(ctx, dsn); err != nil {
 			return res, fmt.Errorf("schema migration: connecting: %w", err)
 		}
 	}
-	defer lc.release()
+	defer func() {
+		if rerr := lc.release(); rerr != nil {
+			o.Log.Printf("schema migration: %s", rerr)
+			err = errors.Join(err, fmt.Errorf("schema migration: %w", rerr))
+		}
+	}()
 
 	r := &runner{lc: lc, o: o}
 	if o.RunLock != nil {
@@ -115,7 +128,8 @@ func Migrate(ctx context.Context, dsn string, sets []*Set, o Options) (Result, e
 			return res, err
 		}
 		if !owns {
-			return res, errors.New("schema migration: internal error: the run-lock connection does not hold MigrationRun")
+			lc.keep = nil // reported here, once
+			return res, fmt.Errorf("schema migration: %w", &LockLostError{Details: []string{"the run-lock connection does not hold MigrationRun"}})
 		}
 		r.haveRunLock = true
 	}
@@ -154,6 +168,11 @@ func (r *runner) takeRunLock(ctx context.Context, schema string) error {
 		return &StatusError{Schema: schema, Err: ErrLegacyOperationRunning}
 	}
 	r.haveRunLock = true
+	if r.o.RunLockedCheck != nil {
+		if err := r.o.RunLockedCheck(ctx, r.lc.conn); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -472,6 +491,12 @@ func (r *runner) adopt(ctx context.Context, s *Set, label string) error {
 // apply runs one pending migration (plan §8 step 5): the history row first, so
 // that its primary key rejects a second execution, then Up, then the duration.
 func (r *runner) apply(ctx context.Context, s *Set, m *migration, label string) error {
+	if m == s.list[0] {
+		// The baseline creates the schema: it runs only through create, never
+		// against a schema that already has a history.
+		return &StatusError{Schema: s.Schema(), Err: ErrInvalidHistory,
+			Detail: "the baseline " + m.def.ID + " is not recorded in an existing history"}
+	}
 	r.o.Log.Printf("%s: applying %s", label, m.def.ID)
 	oc, d, err := r.inTx(ctx, s, func(ctx context.Context, tx pgx.Tx) error {
 		start := time.Now()

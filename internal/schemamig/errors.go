@@ -22,8 +22,11 @@ var (
 	ErrUnknownMigration = errors.New("the history contains migrations written by a newer release; this binary does not downgrade")
 	// ErrChecksumMismatch: a published migration differs from the one applied.
 	ErrChecksumMismatch = errors.New("an applied migration differs from this binary's (checksum mismatch); published migrations are immutable")
-	// ErrOutOfOrder: a pending migration sorts before the newest applied one.
-	ErrOutOfOrder = errors.New("a pending migration sorts before the newest applied one (out of order)")
+	// ErrInvalidHistory: the history table exists but is not a prefix of this
+	// binary's migration list: it is empty, the baseline is not recorded, or a
+	// migration is missing before a newer applied one (out of order). Nothing
+	// is ever run against such a schema, the baseline least of all.
+	ErrInvalidHistory = errors.New("the migration history is invalid")
 	// ErrGeneration: the schema-generation marker is not the 0.8.0 one.
 	ErrGeneration = errors.New("the schema-generation marker is not the supported 0.8.0 generation")
 	// ErrGuard: the schema's guard refused (a legacy layout is present); it
@@ -37,6 +40,10 @@ var (
 	// ErrLegacyOperationRunning: a legacy data migration operation holds the
 	// run lock, so magneticod and magnetico_migration are not changed now.
 	ErrLegacyOperationRunning = errors.New("a legacy data migration operation is running on this database; the schema migration is postponed")
+	// ErrLockLost: a session lock was lost, or could not be released, on a
+	// borrowed run-lock connection: the legacy operation that owns the
+	// connection must abort.
+	ErrLockLost = errors.New("a session advisory lock was lost on the run-lock connection")
 	// ErrLockWait: the schema migration lock was not obtained in time.
 	ErrLockWait = errors.New("the schema migration lock was not obtained in time")
 	// ErrRC2Mismatch: the structure is not what 0.8.0-rc2 accepts.
@@ -136,7 +143,10 @@ func Controlled(err error) (string, bool) {
 	var se *StatusError
 	var st *StepError
 	var lw *LockWaitError
+	var ll *LockLostError
 	switch {
+	case errors.As(err, &ll): // first: it means the caller must abort
+		return ll.Error(), true
 	case errors.As(err, &se):
 		return se.Error(), true
 	case errors.As(err, &st):
@@ -162,3 +172,16 @@ func (e *LockWaitError) Error() string {
 }
 
 func (e *LockWaitError) Unwrap() error { return ErrLockWait }
+
+// LockLostError: on a borrowed run-lock connection, SchemaMigrate could not be
+// released or was no longer held, or MigrationRun was lost (ErrLockLost).
+// Details are fixed text, key names and SQLSTATEs only.
+type LockLostError struct {
+	Details []string
+}
+
+func (e *LockLostError) Error() string {
+	return ErrLockLost.Error() + ": " + strings.Join(e.Details, "; ")
+}
+
+func (e *LockLostError) Unwrap() error { return ErrLockLost }

@@ -80,7 +80,7 @@ func Rollback(ctx context.Context, dsn string, reg *Registry, id string, o Rollb
 	if err != nil {
 		return 0, fmt.Errorf("%s: connecting: %w", label, err)
 	}
-	defer lc.release()
+	defer func() { _ = lc.release() }()
 	r := &runner{lc: lc, o: o.Options}
 	if err := lc.acquire(ctx, schemaLockKey, label, o.Wait, o.Log); err != nil {
 		return 0, err
@@ -138,11 +138,11 @@ func decideRollback(rep *Report, m *migration, label string, log Logger) (Rollba
 	case StateAbsent, StateAdoptionPending:
 		return refuse(ErrRollbackRefused, "the schema is "+rep.State.String()+"; nothing to roll back")
 	case StateRefused:
-		if len(rep.Unknown) > 0 || len(rep.Mismatched) > 0 || rep.Generation != "" {
-			err := rep.Err()
-			log.Printf("%s", err)
-			return 0, err
-		}
+		// Every refused state is refused here too: a rollback never runs on a
+		// history the runner would not run on.
+		err := rep.Err()
+		log.Printf("%s", err)
+		return 0, err
 	}
 	applied := false
 	for _, a := range rep.Applied {
@@ -215,7 +215,7 @@ func DropHistory(ctx context.Context, dsn string, set *Set, o RollbackOptions) (
 			o.Log.Printf("%s: the schema has no migration history and is the exact 0.8.0-rc2 structure; nothing to remove", label)
 			return NoHistory, nil
 		}
-		if len(rep.Unknown) > 0 || len(rep.Mismatched) > 0 {
+		if rep.State == StateRefused {
 			err := rep.Err()
 			o.Log.Printf("%s", err)
 			return 0, err
@@ -263,7 +263,7 @@ func DropHistory(ctx context.Context, dsn string, set *Set, o RollbackOptions) (
 	if err != nil {
 		return 0, fmt.Errorf("%s: connecting: %w", label, err)
 	}
-	defer lc.release()
+	defer func() { _ = lc.release() }()
 	r := &runner{lc: lc, o: o.Options}
 	if err := lc.acquire(ctx, schemaLockKey, label, o.Wait, o.Log); err != nil {
 		return 0, err

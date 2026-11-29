@@ -396,3 +396,120 @@ func TestConcurrentRunsOfARunLockedSchemaAllSucceed(t *testing.T) {
 		t.Fatalf("history %s", got)
 	}
 }
+
+// A legacy command's borrowed run-lock connection: a failure to release
+// SchemaMigrate, a lost lock or a lost connection is returned to the caller
+// (which then aborts), never ignored.
+func TestBorrowedRunLockConnectionFailuresAreReturned(t *testing.T) {
+	unlockIn := func(key int64) Def {
+		return Def{ID: synthM2, Description: "loses a lock", DataLoss: "none", Down: SQL(`SELECT 1`),
+			Up: Func(func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `SELECT pg_advisory_unlock($1)`, key)
+				return err
+			})}
+	}
+	legacyConn := func(t *testing.T, dsn string) *pgx.Conn {
+		t.Helper()
+		c := connect(t, dsn)
+		exec(t, c, `SELECT pg_advisory_lock(4048864026886105453)`)
+		return c
+	}
+	t.Run("SchemaMigrate lost during the run", func(t *testing.T) {
+		dsn := testDB(t)
+		createSynth(t, dsn)
+		o := opts(&lineLog{})
+		o.RunLock = legacyConn(t, dsn)
+		_, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline(), unlockIn(schemaLockKey)}, nil, runLocked())}, o)
+		if !errors.Is(err, ErrLockLost) || !strings.Contains(err.Error(), "SchemaMigrate was no longer held") {
+			t.Fatalf("err %v", err)
+		}
+		if _, ok := Controlled(err); !ok {
+			t.Fatalf("not controlled: %v", err)
+		}
+	})
+	t.Run("MigrationRun lost during the run", func(t *testing.T) {
+		dsn := testDB(t)
+		createSynth(t, dsn)
+		o := opts(&lineLog{})
+		o.RunLock = legacyConn(t, dsn)
+		_, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline(), unlockIn(runLockKey)}, nil, runLocked())}, o)
+		if !errors.Is(err, ErrLockLost) || !strings.Contains(err.Error(), "the run-lock connection no longer holds MigrationRun") {
+			t.Fatalf("err %v", err)
+		}
+	})
+	t.Run("connection lost while unlocking", func(t *testing.T) {
+		dsn := testDB(t)
+		createSynth(t, dsn)
+		proxied := startCommitProxy(t, dsn, cutAtMarker, "pg_advisory_unlock")
+		o := opts(&lineLog{})
+		o.RunLock = legacyConn(t, proxied)
+		_, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline(), synthM2Def()}, nil, runLocked())}, o)
+		if !errors.Is(err, ErrLockLost) || !strings.Contains(err.Error(), "unlocking SchemaMigrate failed") {
+			t.Fatalf("err %v", err)
+		}
+		// The migration itself committed before the cut; the server released
+		// every lock of the lost session.
+		if got := strings.Join(history(t, connect(t, dsn)), ","); got != synthBase+","+synthM2 {
+			t.Fatalf("history %s", got)
+		}
+		waitNoHolders(t, dsn, schemaLockKey)
+	})
+}
+
+// waitNoHolders waits until the server has ended a cut session's locks.
+func waitNoHolders(t *testing.T, dsn string, key int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for advisoryHolders(t, dsn, key) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("key %d still held", key)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// RunLockedCheck runs on the lock connection while the runner holds the
+// MigrationRun it took, before the first write to a run-locked schema; its
+// refusal writes nothing. It is not run when nothing needs writing.
+func TestRunLockedCheckRunsUnderMigrationRunBeforeAnyWrite(t *testing.T) {
+	dsn := testDB(t)
+	createSynth(t, dsn)
+	refusal := errors.New("an import started meanwhile")
+	var calls int
+	var heldRun bool
+	o := opts(&lineLog{})
+	o.RunLockedCheck = func(ctx context.Context, q Querier) error {
+		calls++
+		err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted
+AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid)`, runLockKey).Scan(&heldRun)
+		if err != nil {
+			return err
+		}
+		return refusal
+	}
+	conn := connect(t, dsn)
+	before := writeCounters(t, conn)
+	set := synthSet(t, []Def{synthBaseline(), synthM2Def()}, nil, runLocked())
+	if _, err := Migrate(context.Background(), dsn, []*Set{set}, o); !errors.Is(err, refusal) {
+		t.Fatalf("err %v", err)
+	}
+	if calls != 1 || !heldRun {
+		t.Fatalf("calls %d, MigrationRun held during the check: %v", calls, heldRun)
+	}
+	if after := writeCounters(t, conn); after != before {
+		t.Fatalf("%s -> %s", before, after)
+	}
+	if n := advisoryHolders(t, dsn, runLockKey); n != 0 {
+		t.Fatalf("MigrationRun still held by %d", n)
+	}
+
+	// Up to date: no write, no run lock, no check.
+	calls = 0
+	if _, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline()}, nil, runLocked())}, o); err != nil || calls != 0 {
+		t.Fatalf("up to date: %v, calls %d", err, calls)
+	}
+	// A schema that is not run-locked is not checked.
+	if _, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline(), synthM2Def()}, nil)}, o); err != nil || calls != 0 {
+		t.Fatalf("not run-locked: %v, calls %d", err, calls)
+	}
+}

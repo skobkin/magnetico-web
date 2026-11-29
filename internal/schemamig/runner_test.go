@@ -211,7 +211,7 @@ func TestHistoryRefusals(t *testing.T) {
 		dsn, conn := setup(t, []Def{synthBaseline(), synthM3Def()})
 		before := writeCounters(t, conn)
 		_, err := Migrate(context.Background(), dsn, []*Set{synthSet(t, []Def{synthBaseline(), synthM2Def(), synthM3Def()}, nil)}, opts(&lineLog{}))
-		if !errors.Is(err, ErrOutOfOrder) || !strings.Contains(err.Error(), synthM2) {
+		if !errors.Is(err, ErrInvalidHistory) || !strings.Contains(err.Error(), synthM2) {
 			t.Fatalf("err %v", err)
 		}
 		if after := writeCounters(t, conn); after != before {

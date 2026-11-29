@@ -6,11 +6,14 @@ package state
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
+	"github.com/skobkin/magnetico-web/internal/schemamig"
 )
 
 // terminateLockBackend kills the server backend currently holding the
@@ -99,4 +102,77 @@ func TestMonitorLockLossInvokesCallback(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("monitor did not detect the terminated lock backend in time")
 	}
+}
+
+// A mutating legacy command applies the operational schema's migrations on its
+// run-lock connection. A lost MigrationRun or a lost connection there fails
+// the schema step and marks the lock lost, so the command aborts instead of
+// continuing unprotected; on success the command keeps MigrationRun.
+func TestOperationalSchemaStepAbortsOnLockLoss(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	setup := func(t *testing.T) (string, *pgxpool.Pool, *RunLock) {
+		t.Helper()
+		dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		lock, err := AcquireRunLock(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { lock.Release(context.Background()) })
+		if err := MigrateOperationalSchema(ctx, pool, lock, true, nil); err != nil {
+			t.Fatalf("initialisation: %v", err)
+		}
+		return dsn, pool, lock
+	}
+
+	t.Run("success keeps MigrationRun", func(t *testing.T) {
+		t.Parallel()
+		_, pool, lock := setup(t)
+		if err := MigrateOperationalSchema(ctx, pool, lock, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.Lost(); err != nil {
+			t.Fatalf("Lost() = %v", err)
+		}
+		var holds bool
+		if err := lock.With(ctx, func(conn *pgx.Conn) error {
+			return conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()
+AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid)`, migrationLockAdvisoryKey).Scan(&holds)
+		}); err != nil || !holds {
+			t.Fatalf("MigrationRun held %v, %v", holds, err)
+		}
+	})
+	t.Run("MigrationRun lost", func(t *testing.T) {
+		t.Parallel()
+		_, pool, lock := setup(t)
+		if err := lock.With(ctx, func(conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, `SELECT pg_advisory_unlock($1)`, migrationLockAdvisoryKey)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err := MigrateOperationalSchema(ctx, pool, lock, false, nil)
+		if !errors.Is(err, schemamig.ErrLockLost) {
+			t.Fatalf("err %v", err)
+		}
+		if lock.Lost() == nil {
+			t.Fatal("the lock is not marked lost")
+		}
+	})
+	t.Run("connection lost", func(t *testing.T) {
+		t.Parallel()
+		dsn, pool, lock := setup(t)
+		terminateLockBackend(t, dsn)
+		if err := MigrateOperationalSchema(ctx, pool, lock, false, nil); err == nil {
+			t.Fatal("no error after the lock connection was terminated")
+		}
+		if lock.Lost() == nil {
+			t.Fatal("the lock is not marked lost")
+		}
+	})
 }

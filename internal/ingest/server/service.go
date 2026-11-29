@@ -122,10 +122,15 @@ type Options struct {
 
 	// consumerStore, set by tests only, wraps the consumer's store.
 	consumerStore func(real pgqueue.Store) pgqueue.Store
+
+	// beforeSchemaMigration, set by tests only, runs between the unlocked
+	// incomplete-import check and the schema migration.
+	beforeSchemaMigration func()
 }
 
 // migrateSchemas is the schema step of the startup (plan §10), before
-// anything depends on the schemas: the incomplete-import refusal, then the
+// anything depends on the schemas: the incomplete-import refusal (checked
+// again under MigrationRun before magneticod is changed), then the
 // schema migration of the owned schemas in their fixed order — magneticod and
 // magnetico_ingest (mandatory: a failure stops ingest), then magnetico_stats
 // when it exists (optional: a failure disables statistics and ingestion
@@ -142,9 +147,20 @@ func migrateSchemas(ctx context.Context, o Options, lg *log.Logger) error {
 	if err != nil {
 		return err
 	}
+	if o.beforeSchemaMigration != nil {
+		o.beforeSchemaMigration()
+	}
 	opts := schemamig.Options{
 		AppVersion: buildinfo.Info().Version, VerifyOnly: !o.SchemaAutoMigrate, Log: lg,
 		LockTimeout: o.SchemaLockTimeout, Wait: o.SchemaWait,
+		// The check above holds no lock: an import may start before the
+		// runner takes MigrationRun. Rechecked under MigrationRun, before
+		// magneticod is changed. (The manual `migrate schema up` does not
+		// check: an explicit upgrade between an interrupted import and its
+		// resume stays possible.)
+		RunLockedCheck: func(ctx context.Context, q schemamig.Querier) error {
+			return pgqueue.CheckImportComplete(ctx, q)
+		},
 	}
 	if opts.Wait <= 0 {
 		opts.Wait = schemamig.DefaultServiceWait

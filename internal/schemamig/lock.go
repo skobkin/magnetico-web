@@ -36,6 +36,7 @@ type lockConn struct {
 	conn *pgx.Conn
 	own  bool    // opened here: closed by release
 	held []int64 // session keys taken here: unlocked by release
+	keep []int64 // keys a borrowed connection must still hold after release
 }
 
 // openLockConn connects with the keepalive parameters.
@@ -57,25 +58,68 @@ func openLockConn(ctx context.Context, dsn string) (*lockConn, error) {
 }
 
 // borrowLockConn wraps a caller's connection (a legacy command's run-lock
-// connection): release unlocks only what was taken here and never closes it.
-func borrowLockConn(conn *pgx.Conn) *lockConn { return &lockConn{conn: conn} }
+// connection, which holds keep): release unlocks only what was taken here,
+// never closes it, and checks that it still holds keep.
+func borrowLockConn(conn *pgx.Conn, keep ...int64) *lockConn {
+	return &lockConn{conn: conn, keep: keep}
+}
 
 // release runs on every exit path. Each key is unlocked under a fresh context
-// (the caller's may be cancelled); an owned connection is then always closed,
+// (the caller's may be cancelled). An owned connection is then always closed,
 // which ends the backend and releases every session lock even when an unlock
-// failed or was never reached.
-func (l *lockConn) release() {
+// failed or was never reached, so its unlock failures are harmless and not
+// reported. A borrowed connection stays open with its caller: there a failed
+// unlock, a key that was no longer held or a lost keep key is returned
+// (ErrLockLost), and the caller must abort its operation.
+func (l *lockConn) release() error {
+	var lost []string
 	for i := len(l.held) - 1; i >= 0; i-- {
+		key := l.held[i]
 		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
-		_, _ = l.conn.Exec(ctx, `SELECT pg_advisory_unlock($1)`, l.held[i])
+		var ok bool
+		err := l.conn.QueryRow(ctx, `SELECT pg_advisory_unlock($1)`, key).Scan(&ok)
 		cancel()
+		switch {
+		case err != nil:
+			lost = append(lost, "unlocking "+keyName(key)+" failed: "+describe(err))
+		case !ok:
+			lost = append(lost, keyName(key)+" was no longer held")
+		}
 	}
 	l.held = nil
 	if l.own {
 		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 		_ = l.conn.Close(ctx)
 		cancel()
+		return nil
 	}
+	if len(lost) == 0 { // a failed connection already answered for every key
+		for _, key := range l.keep {
+			ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+			owns, err := l.ownsKey(ctx, key)
+			cancel()
+			switch {
+			case err != nil:
+				lost = append(lost, "checking "+keyName(key)+" failed: "+describe(err))
+			case !owns:
+				lost = append(lost, "the run-lock connection no longer holds "+keyName(key))
+			}
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	return &LockLostError{Details: lost}
+}
+
+func keyName(key int64) string {
+	switch key {
+	case runLockKey:
+		return "MigrationRun"
+	case schemaLockKey:
+		return "SchemaMigrate"
+	}
+	return fmt.Sprintf("advisory key %d", key)
 }
 
 func (l *lockConn) tryLock(ctx context.Context, key int64) (bool, error) {

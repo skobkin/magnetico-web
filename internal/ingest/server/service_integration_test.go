@@ -404,3 +404,35 @@ func TestServiceShutdownWithInFlightRequests(t *testing.T) {
 		t.Fatalf("%d records acknowledged but only %d present (lost acknowledged records)", len(acked), present)
 	}
 }
+
+// An import that starts after ingest's unlocked incomplete-import check but
+// before the schema migration takes MigrationRun is still seen: the guard is
+// rechecked under MigrationRun, and magneticod is not touched.
+func TestImportStartedAfterTheFirstCheckStopsTheSchemaMigration(t *testing.T) {
+	dsn := prepareDB(t, true)
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// magneticod as 0.8.0-rc2 left it: adoption (a write) is pending.
+	if _, err := pool.Exec(context.Background(), `DROP TABLE magneticod.schema_migrations`); err != nil {
+		t.Fatal(err)
+	}
+	err = Run(context.Background(), Options{Listen: "127.0.0.1:0", DatabaseURL: dsn, SchemaAutoMigrate: true,
+		beforeSchemaMigration: func() {
+			// What `migrate torrents` leaves while it imports.
+			if _, err := pool.Exec(context.Background(), `CREATE SCHEMA magnetico_migration;
+CREATE TABLE magnetico_migration.progress (phase text NOT NULL);
+INSERT INTO magnetico_migration.progress VALUES ('importing')`); err != nil {
+				t.Error(err)
+			}
+		}})
+	if !errors.Is(err, pgqueue.ErrImportIncomplete) {
+		t.Fatalf("Run: %v, want ErrImportIncomplete", err)
+	}
+	if n := countRows(t, dsn, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'magneticod' AND c.relname = 'schema_migrations'`); n != 0 {
+		t.Fatal("magneticod was adopted under an incomplete import")
+	}
+}

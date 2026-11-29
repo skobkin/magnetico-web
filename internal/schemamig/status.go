@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,8 +30,9 @@ const (
 	StateCurrent
 	// StatePending: the history is a prefix of the list; the rest is pending.
 	StatePending
-	// StateRefused: unknown or mismatched history, out of order, or a wrong
-	// generation marker. Report.Err says which.
+	// StateRefused: unknown or mismatched history, an invalid history (empty,
+	// no baseline, out of order), a wrong generation marker or a guard
+	// refusal. Report.Err says which.
 	StateRefused
 )
 
@@ -67,7 +69,8 @@ type Report struct {
 	Pending    []Migration
 	Unknown    []string // applied ids this binary does not know
 	Mismatched []string // applied ids whose checksum differs
-	OutOfOrder []string // pending ids sorting before the newest applied one
+	Invalid    string   // why an existing history is invalid, if it is
+	Missing    []string // known ids missing before the newest applied one
 	Generation string   // the marker problem, if any
 	Guard      error    // the schema's guard refusal (a legacy layout), if any
 }
@@ -112,7 +115,8 @@ func (r *Report) Err() error {
 	case len(r.Mismatched) > 0:
 		return &StatusError{Schema: r.Schema, Err: ErrChecksumMismatch, IDs: r.Mismatched}
 	default:
-		return &StatusError{Schema: r.Schema, Err: ErrOutOfOrder, IDs: r.OutOfOrder}
+		return &StatusError{Schema: r.Schema, Err: ErrInvalidHistory, Detail: r.Invalid,
+			Hint: "the history is never repaired automatically; restore the database from a backup or repair the history by hand"}
 	}
 }
 
@@ -201,12 +205,21 @@ FROM `+schema+`.schema_migrations ORDER BY id`)
 			continue
 		}
 		if m.def.ID < latest {
-			rep.OutOfOrder = append(rep.OutOfOrder, m.def.ID)
+			rep.Missing = append(rep.Missing, m.def.ID)
 		}
 		rep.Pending = append(rep.Pending, m)
 	}
+	base := set.list[0].def.ID
 	switch {
-	case rep.Generation != "" || len(rep.Unknown) > 0 || len(rep.Mismatched) > 0 || len(rep.OutOfOrder) > 0:
+	case len(applied) == 0:
+		rep.Invalid = "the history is empty"
+	case !appliedSet[base]:
+		rep.Invalid = "the baseline " + base + " is not recorded"
+	case len(rep.Missing) > 0:
+		rep.Invalid = "not a prefix of this binary's migrations: " + strings.Join(rep.Missing, ", ") + " is missing before " + latest
+	}
+	switch {
+	case rep.Generation != "" || len(rep.Unknown) > 0 || len(rep.Mismatched) > 0 || rep.Invalid != "":
 		rep.State = StateRefused
 	case len(rep.Pending) > 0:
 		rep.State = StatePending

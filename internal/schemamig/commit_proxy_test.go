@@ -23,6 +23,9 @@ const (
 	cutAfterCommit cutMode = iota
 	// cutBeforeCommit never forwards COMMIT: the server rolls back.
 	cutBeforeCommit
+	// cutAtMarker closes both sides at the first frontend message containing
+	// the marker, which the server never receives.
+	cutAtMarker
 )
 
 // commitProxy forwards PostgreSQL traffic and cuts the connection at the first
@@ -165,6 +168,12 @@ func (p *commitProxy) handle(client net.Conn) {
 		}
 		if bytes.Contains(msg, p.marker) {
 			armed = true
+			if p.mode == cutAtMarker {
+				p.once.Do(func() { close(p.cut) })
+				_ = server.Close()
+				_ = client.Close()
+				return
+			}
 		}
 		if armed && msg[0] == 'Q' && strings.EqualFold(strings.TrimRight(string(msg[5:]), "\x00"), "commit") {
 			p.once.Do(func() { close(p.cut) })

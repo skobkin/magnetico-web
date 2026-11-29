@@ -67,7 +67,7 @@ type schemaStatusJSON struct {
 	Pending    []migrationJSON `json:"pending"`
 	Unknown    []string        `json:"unknown"`
 	Mismatched []string        `json:"mismatched"`
-	OutOfOrder []string        `json:"out_of_order"`
+	Missing    []string        `json:"missing"`
 	Problem    string          `json:"problem,omitempty"`
 }
 
@@ -109,7 +109,7 @@ func runMigrateSchemaStatus(o *opflags.SchemaStatusOptions) {
 			log.Fatalf("migrate schema status: %s: %s", s.Schema(), controlledErrorDetail(err))
 		}
 		js := schemaStatusJSON{Schema: s.Schema(), State: rep.State.String(), Applied: []appliedJSON{}, Pending: []migrationJSON{},
-			Unknown: nonNil(rep.Unknown), Mismatched: nonNil(rep.Mismatched), OutOfOrder: nonNil(rep.OutOfOrder)}
+			Unknown: nonNil(rep.Unknown), Mismatched: nonNil(rep.Mismatched), Missing: nonNil(rep.Missing)}
 		for _, a := range rep.Applied {
 			js.Applied = append(js.Applied, appliedJSON{ID: a.ID, AppliedAt: a.AppliedAt.UTC().Format(time.RFC3339), DurationMS: a.DurationMS,
 				AppVersion: a.AppVersion, Adopted: a.Adopted, Checksum: hex.EncodeToString(a.Checksum)})
