@@ -76,3 +76,19 @@ func TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges(t *testing.T) {
 		}
 	})
 }
+
+// The frozen verifier also compares the exact frozen RC2 structure: objects
+// the RC2 verification never looked at are refused too (adoption and history
+// removal only; a schema with history is compared by its history).
+func TestFrozenVerifierIsStrict(t *testing.T) {
+	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
+	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
+		"check dropped":   `ALTER TABLE magnetico_web.api_tokens DROP CONSTRAINT api_tokens_label_length`,
+		"foreign key":     `ALTER TABLE magnetico_web.api_tokens DROP CONSTRAINT api_tokens_user_fkey`,
+		"index changed":   `DROP INDEX magnetico_web.api_tokens_user_id_idx; CREATE INDEX api_tokens_user_id_idx ON magnetico_web.api_tokens (user_id DESC)`,
+		"default dropped": `ALTER TABLE magnetico_web.api_tokens ALTER COLUMN created_at DROP DEFAULT`,
+		"extra column":    `ALTER TABLE magnetico_web.api_tokens ADD COLUMN note text`,
+		"function added":  `CREATE FUNCTION magnetico_web.f() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+		"sequence added":  `CREATE SEQUENCE magnetico_web.s`,
+	})
+}

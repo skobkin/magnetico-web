@@ -2,12 +2,15 @@ package migrations
 
 // The frozen 0.8.0-rc2 verifier of the magnetico_ingest schema (plan §4): a
 // copy of pgqueue's RC2 verification (internal/ingest/pgqueue/schema.go at
-// e73dfb3f) with literal expectations. RC2 checked the version row and the
-// crawler registry only, never the other relations: adoption accepts what
-// RC2 accepted.
+// e73dfb3f) with literal expectations, which checked the version row and the
+// crawler registry only, followed by the exact structural comparison with the
+// frozen RC2 catalog (queue, quarantine, quota usage, triggers and their
+// functions included). Every 0.8.0 release candidate created this schema with
+// the same DDL, so nothing RC2 created is refused.
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"sort"
@@ -22,10 +25,14 @@ const rc2SchemaVersion = 1
 
 var errMissing = errors.New("the magnetico_ingest schema is missing or has an unsupported version")
 
-// verifyRC2 accepts exactly what the 0.8.0-rc2 verification accepted. The mode
-// does not matter: RC2 never inventoried the schema's relations.
-func verifyRC2(ctx context.Context, tx pgx.Tx, _ schemamig.RC2Mode) error {
-	return verifySchema(ctx, tx)
+// verifyRC2 accepts what the 0.8.0-rc2 verification accepted and is the exact
+// frozen RC2 structure. In RC2IgnoreHistory mode schema_migrations is left
+// out; in RC2Adopt mode it must not exist.
+func verifyRC2(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
+	if err := verifySchema(ctx, tx); err != nil {
+		return err
+	}
+	return verifyStructure(ctx, tx, mode)
 }
 
 type rowQueryer interface {
@@ -194,4 +201,16 @@ WHERE tgrelid = 'magnetico_ingest.crawlers'::regclass AND NOT tgisinternal`, fun
 		return errors.New(strings.Join(details, "; "))
 	}
 	return nil
+}
+
+// rc2Catalog is the frozen catalog snapshot of the 0.8.0-rc2 structure (the
+// same file the baseline test compares the baseline with). Adoption and
+// history removal compare the schema with it exactly (VerifyStructure), on
+// top of the RC2 checks above.
+//
+//go:embed testdata/rc2_catalog_magnetico_ingest.json
+var rc2Catalog []byte
+
+func verifyStructure(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
+	return schemamig.VerifyStructure(ctx, tx, schemamig.FrozenStructure{Catalog: rc2Catalog}, mode)
 }

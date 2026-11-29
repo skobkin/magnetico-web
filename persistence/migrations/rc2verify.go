@@ -7,6 +7,7 @@ package migrations
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"strings"
@@ -48,7 +49,7 @@ func verifyRC2(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
 	if !inv.trgm {
 		return errors.New("the pg_trgm extension is not installed")
 	}
-	return nil
+	return verifyStructure(ctx, tx, mode)
 }
 
 // expectedIndexes are the standalone (non-constraint) indexes verified beyond
@@ -391,4 +392,16 @@ func guardLegacy(ctx context.Context, q schemamig.Querier) error {
 			"); no automatic migration exists, use the offline migrator")
 	}
 	return nil
+}
+
+// rc2Catalog is the frozen catalog snapshot of the 0.8.0-rc2 structure (the
+// same file the baseline test compares the baseline with). Adoption and
+// history removal compare the schema with it exactly (VerifyStructure), on
+// top of the RC2 checks above.
+//
+//go:embed testdata/rc2_catalog_magneticod.json
+var rc2Catalog []byte
+
+func verifyStructure(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
+	return schemamig.VerifyStructure(ctx, tx, schemamig.FrozenStructure{Catalog: rc2Catalog}, mode)
 }

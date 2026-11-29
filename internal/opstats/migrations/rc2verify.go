@@ -6,6 +6,7 @@ package migrations
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"sort"
@@ -45,7 +46,10 @@ func (t rc2Table) col(name string) (rc2Col, bool) {
 // verifyRC2 accepts exactly what the 0.8.0-rc2 statistics verification
 // accepted. In RC2IgnoreHistory mode schema_migrations is left out.
 func verifyRC2(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
-	return verify(ctx, tx, mode)
+	if err := verify(ctx, tx, mode); err != nil {
+		return err
+	}
+	return verifyStructure(ctx, tx, mode)
 }
 
 func queryAll(ctx context.Context, db pgx.Tx, sql string, args []any, scan func(pgx.Rows) error) error {
@@ -203,4 +207,16 @@ WHERE n.nspname = $1 AND NOT t.tgisinternal`, rc2Schema).Scan(&trigs); err != ni
 		return errors.New(strings.Join(details, "; "))
 	}
 	return nil
+}
+
+// rc2Catalog is the frozen catalog snapshot of the 0.8.0-rc2 structure (the
+// same file the baseline test compares the baseline with). Adoption and
+// history removal compare the schema with it exactly (VerifyStructure), on
+// top of the RC2 checks above.
+//
+//go:embed testdata/rc2_catalog_magnetico_stats.json
+var rc2Catalog []byte
+
+func verifyStructure(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
+	return schemamig.VerifyStructure(ctx, tx, schemamig.FrozenStructure{Catalog: rc2Catalog}, mode)
 }

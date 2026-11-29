@@ -7,6 +7,7 @@ package migrations
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"sort"
@@ -38,7 +39,7 @@ func verifyRC2(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
 	case stateNoVersion, stateBad:
 		return errors.New(strings.Join(details, "; "))
 	}
-	return nil
+	return verifyStructure(ctx, tx, mode)
 }
 
 // querier is the subset of pgx.Tx / pgx.Conn used here.
@@ -483,4 +484,16 @@ var expectedIndexes = map[string]string{ //nolint:gosec // G101: deparsed index 
 	"users.users_username_key":                     "CREATE UNIQUE INDEX users_username_key ON magnetico_web.users USING btree (username)",
 	"users.users_verified_email_key":               "CREATE UNIQUE INDEX users_verified_email_key ON magnetico_web.users USING btree (lower(email)) WHERE (email_verified_at IS NOT NULL)",
 	"web_version.web_version_pkey":                 "CREATE UNIQUE INDEX web_version_pkey ON magnetico_web.web_version USING btree (version)",
+}
+
+// rc2Catalog is the frozen catalog snapshot of the 0.8.0-rc2 structure (the
+// same file the baseline test compares the baseline with). Adoption and
+// history removal compare the schema with it exactly (VerifyStructure), on
+// top of the RC2 checks above.
+//
+//go:embed testdata/rc2_catalog_magnetico_web.json
+var rc2Catalog []byte
+
+func verifyStructure(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
+	return schemamig.VerifyStructure(ctx, tx, schemamig.FrozenStructure{Catalog: rc2Catalog}, mode)
 }

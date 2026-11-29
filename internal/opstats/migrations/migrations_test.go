@@ -76,3 +76,20 @@ func TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges(t *testing.T) {
 		}
 	})
 }
+
+// The frozen verifier also compares the exact frozen RC2 structure: objects
+// the RC2 verification never looked at are refused too (adoption and history
+// removal only; a schema with history is compared by its history).
+func TestFrozenVerifierIsStrict(t *testing.T) {
+	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
+	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
+		"check dropped":   `ALTER TABLE magnetico_stats.agg_day DROP CONSTRAINT agg_day_counters_nonneg`,
+		"default dropped": `ALTER TABLE magnetico_stats.agg_day ALTER COLUMN submit_requests DROP DEFAULT`,
+		"index added":     `CREATE INDEX extra ON magnetico_stats.agg_day (submit_requests)`,
+		"extra column":    `ALTER TABLE magnetico_stats.agg_day ADD COLUMN note bigint`,
+		"function added":  `CREATE FUNCTION magnetico_stats.f() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+		"trigger added": `CREATE FUNCTION magnetico_stats.f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+CREATE TRIGGER t BEFORE INSERT ON magnetico_stats.agg_day FOR EACH ROW EXECUTE FUNCTION magnetico_stats.f()`,
+		"sequence added": `CREATE SEQUENCE magnetico_stats.s`,
+	})
+}

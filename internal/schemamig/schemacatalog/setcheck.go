@@ -131,3 +131,60 @@ func CheckBaselineCatalog(t *testing.T, dsn string, set *schemamig.Set, snapshot
 		}
 	}
 }
+
+// Verifier is a schema's frozen RC2 verifier.
+type Verifier func(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error
+
+// CheckVerifierIsStrict creates the schema from its baseline alone in the
+// empty database dsn, checks that verify accepts it (RC2IgnoreHistory with
+// the history, RC2Adopt without it) and refuses the history table in RC2Adopt
+// mode, and that it refuses each mutation (SQL, run in a rolled-back
+// transaction) in both modes.
+func CheckVerifierIsStrict(t *testing.T, dsn string, set *schemamig.Set, verify Verifier, mutations map[string]string) {
+	t.Helper()
+	ctx := context.Background()
+	base, ok := set.Through(set.Spec().Baseline)
+	if !ok {
+		t.Fatal("no baseline")
+	}
+	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{base}, schemamig.Options{AppVersion: "test", Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	run := func(name string, mode schemamig.RC2Mode, mutation string, wantOK bool) {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if mode == schemamig.RC2Adopt && name != "history table" {
+			if _, err := tx.Exec(ctx, `DROP TABLE `+set.Schema()+`.schema_migrations`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if mutation != "" {
+			if _, err := tx.Exec(ctx, mutation); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		err = verify(ctx, tx, mode)
+		switch {
+		case wantOK && err != nil:
+			t.Errorf("%s (mode %d): the RC2 structure is refused: %v", name, mode, err)
+		case !wantOK && err == nil:
+			t.Errorf("%s (mode %d): accepted", name, mode)
+		}
+	}
+	run("baseline", schemamig.RC2IgnoreHistory, "", true)
+	run("baseline", schemamig.RC2Adopt, "", true)
+	run("history table", schemamig.RC2Adopt, "", false)
+	for name, m := range mutations {
+		run(name, schemamig.RC2IgnoreHistory, m, false)
+		run(name, schemamig.RC2Adopt, m, false)
+	}
+}

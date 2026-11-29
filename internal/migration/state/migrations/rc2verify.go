@@ -8,6 +8,7 @@ package migrations
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"sort"
@@ -62,7 +63,7 @@ func verifyRC2(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
 		return fmt.Errorf("operational_schema rows %v, want [core=2] (a legacy migration command of this release "+
 			"inserts a missing marker)", markers)
 	}
-	return nil
+	return verifyStructure(ctx, tx, mode)
 }
 
 // expectedColumn mirrors one information_schema.columns row.
@@ -569,4 +570,16 @@ func appendDefDetails(details []string, table, kind string, want, have []expecte
 		}
 	}
 	return details
+}
+
+// rc2Catalog is the frozen catalog snapshot of the 0.8.0-rc2 structure (the
+// same file the baseline test compares the baseline with). Adoption and
+// history removal compare the schema with it exactly (VerifyStructure), on
+// top of the RC2 checks above.
+//
+//go:embed testdata/rc2_catalog_magnetico_migration.json
+var rc2Catalog []byte
+
+func verifyStructure(ctx context.Context, tx pgx.Tx, mode schemamig.RC2Mode) error {
+	return schemamig.VerifyStructure(ctx, tx, schemamig.FrozenStructure{Catalog: rc2Catalog}, mode)
 }

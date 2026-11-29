@@ -105,3 +105,23 @@ func TestLegacyLayoutIsNeverTouched(t *testing.T) {
 		t.Fatalf("magneticod was created (%d, %v)", schemas, err)
 	}
 }
+
+// The frozen verifier also compares the exact frozen RC2 structure: objects
+// the RC2 verification never looked at are refused too (adoption and history
+// removal only; a schema with history is compared by its history).
+func TestFrozenVerifierIsStrict(t *testing.T) {
+	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
+	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
+		"check dropped":    `ALTER TABLE magneticod.torrents DROP CONSTRAINT torrents_total_size_check`,
+		"foreign key":      `ALTER TABLE magneticod.torrent_file_blobs DROP CONSTRAINT torrent_file_blobs_torrent_id_fkey`,
+		"extra column":     `ALTER TABLE magneticod.torrents ADD COLUMN note text`,
+		"nullable column":  `ALTER TABLE magneticod.torrents ALTER COLUMN name DROP NOT NULL`,
+		"default added":    `ALTER TABLE magneticod.torrents ALTER COLUMN discovered_on SET DEFAULT 1`,
+		"identity changed": `ALTER TABLE magneticod.torrents ALTER COLUMN id SET GENERATED ALWAYS`,
+		"index changed": `DROP INDEX magneticod.idx_torrents_total_size;
+CREATE INDEX idx_torrents_total_size ON magneticod.torrents (total_size DESC)`,
+		"function added": `CREATE FUNCTION magneticod.f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,
+		"trigger added": `CREATE FUNCTION magneticod.f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+CREATE TRIGGER t BEFORE INSERT ON magneticod.torrents FOR EACH ROW EXECUTE FUNCTION magneticod.f()`,
+	})
+}

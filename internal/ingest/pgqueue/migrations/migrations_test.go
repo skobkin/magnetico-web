@@ -1,13 +1,10 @@
 package migrations
 
 import (
-	"context"
 	"os"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
-	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/internal/schemamig/schemacatalog"
 )
 
@@ -36,44 +33,24 @@ func TestBaselineEqualsTheRC2Catalog(t *testing.T) {
 	schemacatalog.CheckBaselineCatalog(t, dsn, Set(), "testdata/rc2_catalog_"+Schema+".json", nil)
 }
 
-func TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges(t *testing.T) {
-	ctx := context.Background()
+// The frozen verifier is the exact RC2 structure, not only what RC2 itself
+// checked (the version row and the crawler registry): the queue, quarantine,
+// quota usage, triggers and trigger functions are compared too.
+func TestFrozenVerifierIsStrict(t *testing.T) {
 	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
-	base, _ := Set().Through(Baseline)
-	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{base}, schemamig.Options{Create: true}); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	inTx := func(fn func(tx pgx.Tx)) {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		fn(tx)
-	}
-	inTx(func(tx pgx.Tx) {
-		if err := verifyRC2(ctx, tx, schemamig.RC2IgnoreHistory); err != nil {
-			t.Errorf("the baseline is refused: %v", err)
-		}
-	})
-	// RC2 never inventoried this schema's relations: the history table is
-	// accepted in adoption mode too, as RC2 would have accepted it.
-	inTx(func(tx pgx.Tx) {
-		if err := verifyRC2(ctx, tx, schemamig.RC2Adopt); err != nil {
-			t.Errorf("adoption mode: %v", err)
-		}
-	})
-	inTx(func(tx pgx.Tx) {
-		if _, err := tx.Exec(ctx, `ALTER TABLE magnetico_ingest.crawlers ADD COLUMN extra integer`); err != nil {
-			t.Fatal(err)
-		}
-		if err := verifyRC2(ctx, tx, schemamig.RC2IgnoreHistory); err == nil {
-			t.Error("a changed schema was accepted")
-		}
+	schemacatalog.CheckVerifierIsStrict(t, dsn, Set(), verifyRC2, map[string]string{
+		"crawler column":           `ALTER TABLE magnetico_ingest.crawlers ADD COLUMN extra integer`,
+		"queue missing":            `DROP TABLE magnetico_ingest.queue CASCADE`,
+		"quarantine missing":       `DROP TABLE magnetico_ingest.quarantine CASCADE`,
+		"queue column nullable":    `ALTER TABLE magnetico_ingest.queue ALTER COLUMN info_hash DROP NOT NULL`,
+		"queue extra column":       `ALTER TABLE magnetico_ingest.queue ADD COLUMN note text`,
+		"queue unique missing":     `ALTER TABLE magnetico_ingest.queue DROP CONSTRAINT queue_info_hash_key`,
+		"usage check missing":      `ALTER TABLE magnetico_ingest.usage DROP CONSTRAINT usage_used_bytes_check`,
+		"quota trigger missing":    `DROP TRIGGER queue_usage_ins ON magnetico_ingest.queue`,
+		"quarantine quota trigger": `DROP TRIGGER quarantine_usage_del ON magnetico_ingest.quarantine`,
+		"truncate guard missing":   `DROP TRIGGER queue_no_truncate ON magnetico_ingest.queue`,
+		"quota function changed": `CREATE OR REPLACE FUNCTION magnetico_ingest.usage_add() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RETURN NULL; END $$`,
+		"extra trigger": `CREATE TRIGGER extra AFTER INSERT ON magnetico_ingest.usage FOR EACH ROW EXECUTE FUNCTION magnetico_ingest.reject_mutation()`,
 	})
 }
