@@ -106,6 +106,64 @@ func TestLegacyLayoutIsNeverTouched(t *testing.T) {
 	}
 }
 
+// A table named schema_version in another schema is unrelated (no legacy
+// magnetico layout has one: it records its version in magneticod.migrations):
+// the guard, initialisation, adoption and history removal all ignore it.
+func TestUnrelatedSchemaVersionTableIsIgnored(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
+	exec := func(sql string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status := func() *schemamig.Report {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		rep, err := schemamig.Status(ctx, conn, Set())
+		if err != nil {
+			t.Fatalf("status: %v", err)
+		}
+		return rep
+	}
+	exec(`CREATE TABLE public.schema_version (version text NOT NULL)`)
+	if rep := status(); rep.State != schemamig.StateAbsent {
+		t.Fatalf("status of an empty database with public.schema_version: %v %v", rep.State, rep.Err())
+	}
+	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{Set()}, schemamig.Options{Create: true}); err != nil {
+		t.Fatalf("initialisation: %v", err)
+	}
+	ro := schemamig.RollbackOptions{}
+	if out, err := schemamig.DropHistory(ctx, dsn, Set(), ro); err != nil || out != schemamig.HistoryRemoved {
+		t.Fatalf("history removal: %v %v", out, err)
+	}
+	if rep := status(); rep.State != schemamig.StateAdoptionPending {
+		t.Fatalf("status after the history removal: %v %v", rep.State, rep.Err())
+	}
+	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{Set()}, schemamig.Options{}); err != nil {
+		t.Fatalf("adoption: %v", err)
+	}
+	if rep := status(); rep.State != schemamig.StateCurrent {
+		t.Fatalf("status after the adoption: %v %v", rep.State, rep.Err())
+	}
+	// A legacy layout next to it is still refused.
+	exec(`CREATE TABLE public.files (id integer)`)
+	if rep := status(); rep.State != schemamig.StateRefused || !errors.Is(rep.Err(), schemamig.ErrGuard) ||
+		!strings.Contains(rep.Err().Error(), "public.files") {
+		t.Fatalf("status with a legacy layout: %v %v", rep.State, rep.Err())
+	}
+}
+
 // The frozen verifier also compares the exact frozen RC2 structure: objects
 // the RC2 verification never looked at are refused too (adoption and history
 // removal only; a schema with history is compared by its history).

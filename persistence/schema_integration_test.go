@@ -434,6 +434,34 @@ func TestUnrelatedSchemaCoexists(t *testing.T) {
 	}
 }
 
+// A table named schema_version in another schema (a common name, e.g. another
+// tool's bookkeeping in public) is unrelated: initialisation and the startup
+// check ignore it. A legacy layout next to it is still refused.
+func TestUnrelatedSchemaVersionTableCoexists(t *testing.T) {
+	t.Parallel()
+
+	dsn := integrationCluster(t).TestDatabase(t)
+	execSQL(t, dsn, `CREATE TABLE public.schema_version (version text NOT NULL)`)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := InitSchema(ctx, dsn); err != nil {
+		t.Fatalf("InitSchema() error = %v, want an unrelated schema_version table to be ignored", err)
+	}
+	store, err := MakeDatabase(ctx, dsn)
+	if err != nil {
+		t.Fatalf("MakeDatabase() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := integrationCluster(t).TestDatabase(t)
+	execSQL(t, legacy, `CREATE TABLE public.schema_version (version text NOT NULL); CREATE TABLE public.files (id integer)`)
+	if err := InitSchema(ctx, legacy); !errors.Is(err, ErrLegacySchema) || !strings.Contains(err.Error(), "public.files") {
+		t.Fatalf("InitSchema() over a legacy layout = %v, want ErrLegacySchema naming public.files", err)
+	}
+}
+
 // Unknown non-table relations inside magneticod — views, materialized views,
 // and foreign tables through the same guard — make the schema state
 // unverifiable exactly like unknown tables.

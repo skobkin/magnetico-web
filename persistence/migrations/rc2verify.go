@@ -76,7 +76,7 @@ type magneticoObject struct {
 // anything, so a refusal leaves the database byte-identical.
 type catalogInventory struct {
 	schemas           []string // non-system schema names
-	familyTables      []string // qualified `schema.table` for torrents/files/torrent_file_blobs/schema_version
+	familyTables      []string // qualified `schema.table` for torrents/files/torrent_file_blobs anywhere, and magneticod.schema_version
 	magneticodObjects []magneticoObject
 	partitioned       []string // qualified names of partitioned tables among the family
 	indexes           []string // index names inside magneticod
@@ -262,7 +262,7 @@ func readInventory(ctx context.Context, q queryer) (*catalogInventory, error) {
           AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%' ESCAPE '\'
           AND (n.nspname = 'magneticod'
                OR (c.relkind IN ('r','p')
-                   AND c.relname IN ('torrents','files','torrent_file_blobs','schema_version')))
+                   AND c.relname IN ('torrents','files','torrent_file_blobs')))
         ORDER BY 1, 2`)
 	if err != nil {
 		return nil, err
@@ -285,6 +285,10 @@ func readInventory(ctx context.Context, q queryer) (*catalogInventory, error) {
 				hasMagneticodTorrentsTable = true
 			}
 		}
+		// schema_version counts only inside magneticod (the query returns no
+		// other): the name is common to unrelated tools, and no legacy
+		// magnetico layout has such a table (it records its version in
+		// magneticod.migrations).
 		switch name {
 		case "torrents", "files", "torrent_file_blobs", "schema_version":
 			// Only real tables reach the family tracking: legacy layouts
