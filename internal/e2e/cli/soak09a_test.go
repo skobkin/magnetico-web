@@ -133,8 +133,15 @@ type soak struct {
 	adminCk  string
 
 	webRestarting atomic.Bool
-	ingLogs       []string // the output of ingest processes that were stopped
-	webLogs       []string
+	ingLogs       []procLog // the output of ingest processes that were stopped
+	webLogs       []procLog
+}
+
+// procLog is the output of one process of a service with the time it started, so that its gc trace
+// (seconds since the process start) can be placed on the harness clock.
+type procLog struct {
+	start time.Time
+	out   string
 }
 
 func (s *soak) event(kind string, v map[string]any) {
@@ -512,7 +519,7 @@ func (s *soak) restartWeb(label string) {
 	defer s.webRestarting.Store(false)
 	start := time.Now()
 	code := e.web.stop(60 * time.Second)
-	s.webLogs = append(s.webLogs, e.web.out.String())
+	s.webLogs = append(s.webLogs, procLog{e.web.start, e.web.out.String()})
 	e.gate(code == 0, "web exit code %d on SIGTERM (%s)", code, label)
 	e.startWeb()
 	e.samp.setProcs([]*harnessScoped{e.web, e.ingest})
@@ -570,7 +577,7 @@ func (s *soak) restartIngest() {
 	e := s.e
 	start := time.Now()
 	code := e.ingest.stop(90 * time.Second)
-	s.ingLogs = append(s.ingLogs, e.ingest.out.String())
+	s.ingLogs = append(s.ingLogs, procLog{e.ingest.start, e.ingest.out.String()})
 	e.gate(code == 0, "ingest exit code %d on SIGTERM (restart)", code)
 	down := time.Since(start)
 	env := harnessLoadEnv("MAGNETICO_INGEST_DATABASE="+e.dsn, "MAGNETICO_INGEST_LISTEN="+e.ingAddr, "GOMAXPROCS=2", "GOMEMLIMIT=256MiB", "GODEBUG=gctrace=1")
@@ -671,7 +678,7 @@ func (s *soak) finishSoak() {
 	e.samp.mu.Lock()
 	samples, queue := append([]harnessSample(nil), e.samp.samples...), append([]harnessPoint(nil), e.samp.queue...)
 	e.samp.mu.Unlock()
-	e.write("samples", map[string]any{"samples": thinS(samples, 3000), "ingest_queue": queue})
+	e.write("samples", map[string]any{"samples": thinPerProc(samples, 3000), "ingest_queue": queue})
 	for _, p := range []*harnessScoped{e.ingest, e.web} {
 		rep := map[string]any{"proc": p.name}
 		rep["cgroup_peak_mib"] = float64(readUint(p.cg+"/memory.peak")) / (1 << 20)
@@ -681,24 +688,27 @@ func (s *soak) finishSoak() {
 		code := p.stop(60 * time.Second)
 		rep["exit_code"] = code
 		e.gate(code == 0, "%s exit code %d on SIGTERM", p.name, code)
-		logs := []string{p.out.String()}
+		logs := []procLog{{p.start, p.out.String()}}
 		if p.name == "ingest" {
-			logs = append(s.ingLogs, logs...)
+			logs = append(append([]procLog(nil), s.ingLogs...), logs...)
 		} else {
-			logs = append(s.webLogs, logs...)
+			logs = append(append([]procLog(nil), s.webLogs...), logs...)
 		}
 		var live []float64
+		var heap []harnessHeapPoint
 		var pauseTotal float64
 		gcCount := 0
 		warn := map[string]int{}
-		for _, l := range logs {
-			gcs, count, pause := parseGC(l)
+		for seg, l := range logs {
+			gcs, count, pause := parseGC(l.out)
 			gcCount += count
 			pauseTotal += pause
+			offset := l.start.Sub(e.samp.start).Seconds() // gc "@Ns" counts from the process start
 			for _, g := range gcs {
 				live = append(live, g.LiveMB)
+				heap = append(heap, harnessHeapPoint{T: offset + g.T, Seg: seg, LiveMiB: g.LiveMB})
 			}
-			for _, line := range strings.Split(l, "\n") {
+			for _, line := range strings.Split(l.out, "\n") {
 				if m := msgRe09a.FindStringSubmatch(line); m != nil {
 					warn[m[1]+": "+m[2]]++
 				}
@@ -706,7 +716,9 @@ func (s *soak) finishSoak() {
 		}
 		if len(live) > 0 {
 			rep["heap_after_gc_mib_max"] = maxOf(live)
-			rep["heap_after_gc_mib_series"] = thinFloat(live, 600)
+			// Timestamped and thinned per process segment, so the trend over time can be computed
+			// and a restart is visible as a segment boundary.
+			rep["heap_after_gc_series"] = thinHeapPerSegment(heap, 600)
 		}
 		rep["gc_count"], rep["gc_pause_ms_total"], rep["warn_error_lines"] = gcCount, pauseTotal, warn
 		for k, n := range warn {
@@ -726,18 +738,6 @@ func (s *soak) finishSoak() {
 			}
 		}
 	}
-}
-
-func thinFloat(v []float64, n int) []float64 {
-	if len(v) <= n {
-		return v
-	}
-	step := len(v) / n
-	var out []float64
-	for i := 0; i < len(v); i += step {
-		out = append(out, v[i])
-	}
-	return out
 }
 
 // checkConservation reads the persisted aggregates and gates the end state.

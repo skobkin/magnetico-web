@@ -143,16 +143,6 @@ func (s *harnessScoped) stop(within time.Duration) int {
 
 // ---- sampling -----------------------------------------------------------------------
 
-type harnessSample struct {
-	T         float64 `json:"t"`
-	Proc      string  `json:"proc"`
-	RSSMiB    float64 `json:"rss_mib"`
-	CgroupMiB float64 `json:"cgroup_mib"`
-	CPUSec    float64 `json:"cpu_sec"`
-	Threads   int     `json:"threads"`
-	FDs       int     `json:"fds"`
-}
-
 func cgCPUSeconds(cg string) float64 {
 	b, _ := os.ReadFile(cg + "/cpu.stat")
 	for _, l := range strings.Split(string(b), "\n") {
@@ -205,7 +195,7 @@ func startSampler(procs []*harnessScoped, dsn string) *harnessSampler {
 			s.mu.Lock()
 			for _, p := range s.procs {
 				rss, _, th := readStatusOf(p.pid)
-				s.samples = append(s.samples, harnessSample{T: now, Proc: p.name, RSSMiB: float64(rss) / (1 << 20),
+				s.samples = append(s.samples, harnessSample{T: now, Proc: p.name, PID: p.pid, ProcStartS: p.start.Sub(s.start).Seconds(), RSSMiB: float64(rss) / (1 << 20),
 					CgroupMiB: float64(readUint(p.cg+"/memory.current")) / (1 << 20), CPUSec: cgCPUSeconds(p.cg), Threads: th, FDs: p.fds()})
 			}
 			s.mu.Unlock()
@@ -779,7 +769,7 @@ func (e *harnessEnv) finish(prefix string) {
 		}
 		e.write("process", rep)
 	}
-	e.write("samples", map[string]any{"samples": thinS(samples, 2000), "ingest_queue": queue})
+	e.write("samples", map[string]any{"samples": thinPerProc(samples, 2000), "ingest_queue": queue})
 }
 
 func maxOf(v []float64) float64 {
@@ -798,18 +788,6 @@ func thin(g []harnessGC, n int) []harnessGC {
 	var out []harnessGC
 	for i := 0; i < len(g); i += step {
 		out = append(out, g[i])
-	}
-	return out
-}
-
-func thinS(s []harnessSample, n int) []harnessSample {
-	if len(s) <= n {
-		return s
-	}
-	step := len(s) / n
-	var out []harnessSample
-	for i := 0; i < len(s); i += step {
-		out = append(out, s[i])
 	}
 	return out
 }
