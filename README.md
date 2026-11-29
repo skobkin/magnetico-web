@@ -72,6 +72,10 @@ export/import modes, and the SQLite, legacy-PostgreSQL, RabbitMQ, ZeroMQ and Bit
 - The Go code base is imported verbatim from
   [`tgragnato/magnetico`](https://github.com/tgragnato/magnetico) at commit
   [`f80660653e7d1045b95d020a60b12a08e9a3c9b3`](https://github.com/tgragnato/magnetico/tree/f80660653e7d1045b95d020a60b12a08e9a3c9b3).
+- Selected later changes from `tgragnato/magnetico` are adapted individually,
+  never merged wholesale. Credit for that work belongs to the
+  `tgragnato/magnetico` project; each adaptation names its upstream commit in
+  its commit message and, where code is copied, in a short source comment.
 - `tgragnato/magnetico` is a fork of the original
   [`boramalper/magnetico`](https://github.com/boramalper/magnetico)
   (now archived), the autonomous self-hosted BitTorrent DHT search engine suite.
