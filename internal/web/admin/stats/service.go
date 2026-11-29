@@ -233,14 +233,13 @@ func (s *Service) Crawlers(ctx context.Context, p access.Principal, after Cursor
 			ids[i] = c.ID
 		}
 		// Telemetry is read on its own bound: a failure or timeout shows the
-		// telemetry columns as unavailable and keeps the registry and activity.
+		// telemetry columns as unavailable and keeps the registry and activity,
+		// also when it is the load's own budget (ctx, detached from every
+		// caller) that ran out during the telemetry read.
 		tctx, cancel := context.WithTimeout(ctx, TelemetryReadTimeout)
 		defer cancel()
 		sums, ok, err := s.r.telemetrySummaries(tctx, ids)
 		if err != nil {
-			if ctx.Err() != nil {
-				return pg, err
-			}
 			sums, ok = nil, false
 		}
 		pg.TelemetryAvailable = ok

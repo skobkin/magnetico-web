@@ -20,11 +20,3 @@ func SatAddSQL(a, b string) string {
 func SaturatesSQL(a, b string) string {
 	return "CASE WHEN " + b + " > " + capLiteral + " - " + a + " THEN 1 ELSE 0 END"
 }
-
-// SatAdd is SatAddSQL in Go, for values in [0, Cap].
-func SatAdd(a, b int64) int64 {
-	if b > Cap-a {
-		return Cap
-	}
-	return a + b
-}

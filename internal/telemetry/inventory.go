@@ -55,21 +55,6 @@ const (
 	NumGroups
 )
 
-var groupNames = [NumGroups]string{"dht", "precheck", "retrieval", "queue", "delivery", "egress", "runtime", "telemetry"}
-
-// Name is the group's identifier (the series route's group parameter).
-func (g Group) Name() string { return groupNames[g] }
-
-// GroupByName resolves a group identifier.
-func GroupByName(s string) (Group, bool) {
-	for g := Group(0); g < NumGroups; g++ {
-		if groupNames[g] == s {
-			return g, true
-		}
-	}
-	return 0, false
-}
-
 // Sampling says when a gauge is sampled.
 type Sampling int
 

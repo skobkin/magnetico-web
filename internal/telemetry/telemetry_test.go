@@ -70,9 +70,9 @@ func TestInventoryTotalsAndNames(t *testing.T) {
 			t.Errorf("config %s bounds %d..%d", c.Key, c.Min, c.Max)
 		}
 	}
-	for g := Group(0); g < NumGroups; g++ {
-		if got, ok := GroupByName(g.Name()); !ok || got != g {
-			t.Errorf("group %d", g)
+	for _, m := range append(Counters[:], Gauges[:]...) {
+		if m.Group < 0 || m.Group >= NumGroups {
+			t.Errorf("%s: group %d", m.Key, m.Group)
 		}
 	}
 	hz := 0
@@ -390,13 +390,22 @@ func TestSessionID(t *testing.T) {
 	}
 }
 
+// satAdd is SatAddSQL in Go, for values in [0, Cap]: the oracle of the test
+// below.
+func satAdd(a, b int64) int64 {
+	if b > Cap-a {
+		return Cap
+	}
+	return a + b
+}
+
 func TestSaturatingAddition(t *testing.T) {
 	if got := SatAddSQL("a", "b"); got != "CASE WHEN b > 4611686018427387904 - a THEN 4611686018427387904 ELSE a + b END" {
 		t.Fatalf("SatAddSQL: %s", got)
 	}
 	for _, tc := range [][3]int64{{0, 0, 0}, {Cap - 1, 1, Cap}, {Cap, 1, Cap}, {Cap, Cap, Cap}, {Cap - 1, 0, Cap - 1}, {1, Cap - 2, Cap - 1}, {Cap / 2, Cap/2 + 1, Cap}} {
-		if got := SatAdd(tc[0], tc[1]); got != tc[2] {
-			t.Errorf("SatAdd(%d, %d) = %d, want %d", tc[0], tc[1], got, tc[2])
+		if got := satAdd(tc[0], tc[1]); got != tc[2] {
+			t.Errorf("satAdd(%d, %d) = %d, want %d", tc[0], tc[1], got, tc[2])
 		}
 	}
 }

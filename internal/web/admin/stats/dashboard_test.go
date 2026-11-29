@@ -139,6 +139,26 @@ func TestCachedCrawlerPageAgesItsActivity(t *testing.T) {
 	}
 }
 
+// The cached list ages the telemetry of every state, a stopped crawler's
+// "stopped · … ago" too, and a stopped crawler stays stopped (review of #72).
+func TestCachedCrawlerPageAgesItsTelemetry(t *testing.T) {
+	fetched := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
+	page := CrawlerPage{Items: []CrawlerRow{
+		{Name: "a", Telemetry: &TelemetrySummary{State: TelemetryStopped, Age: 10 * time.Second, IntervalS: 60}},
+		{Name: "b", Telemetry: &TelemetrySummary{State: TelemetryReporting, Age: 10 * time.Second, IntervalS: 60}},
+	}}
+	aged := page.aged(fetched, fetched.Add(time.Hour))
+	if got := aged.Items[0].Telemetry; got.Age != time.Hour+10*time.Second || got.State != TelemetryStopped {
+		t.Fatalf("stopped: %+v", got)
+	}
+	if got := aged.Items[1].Telemetry; got.Age != time.Hour+10*time.Second || got.State != TelemetryNotReporting {
+		t.Fatalf("reporting: %+v", got)
+	}
+	if page.Items[0].Telemetry.Age != 10*time.Second {
+		t.Fatal("aging modified the cached page")
+	}
+}
+
 // Review findings of Task 09A.
 
 // A cached overview cannot recompute "recently active" (it holds a count, not the last-seen

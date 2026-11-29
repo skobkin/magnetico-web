@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skobkin/magnetico-web/metadata"
@@ -80,6 +81,10 @@ type health struct {
 	attempts  uint64    // failed attempts in the current outage
 	reported  bool      // a failure line of the current outage was written
 	lastStart time.Time // when the first line of the last reported outage was written
+
+	// outageNow mirrors failing for a reader that must not take mu: crawler
+	// telemetry's sampler shares no lock with delivery (telemetry spec §2).
+	outageNow atomic.Bool
 }
 
 // startInterval bounds how often a new outage may be reported, across all
@@ -104,6 +109,7 @@ func (h *health) failed(now time.Time) outage {
 	defer h.mu.Unlock()
 	if !h.failing {
 		h.failing, h.since, h.attempts, h.reported = true, now, 0, false
+		h.outageNow.Store(true)
 	}
 	h.attempts++
 	may := h.reported || h.lastStart.IsZero() || now.Sub(h.lastStart) >= startInterval
@@ -130,8 +136,12 @@ func (h *health) succeeded(now time.Time) (recovered bool, attempts uint64, d ti
 	}
 	recovered, attempts, d = h.reported, h.attempts, now.Sub(h.since)
 	h.failing, h.attempts, h.reported = false, 0, false
+	h.outageNow.Store(false)
 	return recovered, attempts, d
 }
+
+// inOutage reports whether an outage is in progress without taking mu.
+func (h *health) inOutage() bool { return h.outageNow.Load() }
 
 // limiter bounds repetitive lines per key: at most one per interval, with the
 // number of suppressed lines reported on the next one. Keys come from a fixed

@@ -476,10 +476,23 @@ func Run(ctx context.Context, o Options) error {
 	if n := inflight.Load(); n > 0 {
 		stuck = append(stuck, fmt.Sprintf("%d HTTP request handler(s)", n))
 	}
+	// Housekeeping that has returned is never reported as stuck: it is checked
+	// first, because once handlersDone has passed an expired timer would be
+	// ready too and select would pick between the two at random.
 	select {
 	case <-housekeepingDone:
-	case <-time.After(time.Until(handlersDone)):
-		stuck = append(stuck, "telemetry housekeeping")
+	default:
+		if wait := time.Until(handlersDone); wait <= 0 {
+			stuck = append(stuck, "telemetry housekeeping")
+		} else {
+			t := time.NewTimer(wait)
+			select {
+			case <-housekeepingDone:
+			case <-t.C:
+				stuck = append(stuck, "telemetry housekeeping")
+			}
+			t.Stop()
+		}
 	}
 	<-summaryDone
 

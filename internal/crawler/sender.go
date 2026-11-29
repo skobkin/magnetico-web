@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skobkin/magnetico-web/internal/crawlqueue"
@@ -78,33 +79,34 @@ type Sender struct {
 // headMemory is the id and enqueue time of the queue head the sender last
 // planned. Ack or Quarantine of that id, or an empty plan, clears it. The
 // queue is FIFO by id, so a remembered head that is still queued is still the
-// oldest row, however long ago it was planned.
+// oldest row, however long ago it was planned. Only the sender goroutine
+// writes it; crawler telemetry reads it without a lock (spec §2, §7.2: the
+// telemetry path shares no lock with delivery).
 type headMemory struct {
-	mu  sync.Mutex
-	set bool
-	id  int64
-	at  time.Time
+	p atomic.Pointer[queueHead] // nil: unknown
+}
+
+type queueHead struct {
+	id int64
+	at time.Time
 }
 
 func (h *headMemory) remember(p crawlqueue.Plan) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if p.Count == 0 {
-		h.set = false
+		h.p.Store(nil)
 		return
 	}
-	h.set, h.id, h.at = true, p.HeadID, p.HeadEnqueuedAt
+	h.p.Store(&queueHead{id: p.HeadID, at: p.HeadEnqueuedAt})
 }
 
 func (h *headMemory) removed(ids []int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.set {
+	cur := h.p.Load()
+	if cur == nil {
 		return
 	}
 	for _, id := range ids {
-		if id == h.id {
-			h.set = false
+		if id == cur.id {
+			h.p.CompareAndSwap(cur, nil)
 			return
 		}
 	}
@@ -113,17 +115,15 @@ func (h *headMemory) removed(ids []int64) {
 // OldestQueued returns the enqueue time of the oldest queued record while it
 // is known, and false otherwise (never an outdated value).
 func (s *Sender) OldestQueued() (time.Time, bool) {
-	s.head.mu.Lock()
-	defer s.head.mu.Unlock()
-	return s.head.at, s.head.set
+	if h := s.head.p.Load(); h != nil {
+		return h.at, true
+	}
+	return time.Time{}, false
 }
 
-// DeliveryFailing reports whether a delivery outage is in progress.
-func (s *Sender) DeliveryFailing() bool {
-	s.health.mu.Lock()
-	defer s.health.mu.Unlock()
-	return s.health.failing
-}
+// DeliveryFailing reports whether a delivery outage is in progress, without
+// taking the delivery health lock.
+func (s *Sender) DeliveryFailing() bool { return s.health.inOutage() }
 
 // NewSender fills the defaults.
 func NewSender(q SendQueue, c Submitter, counters *Counters, log *Logger) *Sender {

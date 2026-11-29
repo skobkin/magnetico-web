@@ -109,13 +109,13 @@ func newReporter(send Sender, interval time.Duration, logf func(string, ...any))
 	r := New(Sources{
 		Counters: &crawler.Counters{}, Pipeline: p, Queue: fakeQueue{crawlqueue.Stats{QueueRecords: 3, QueueBytes: 300, WALBytes: 4096}},
 		Sink: s, DHT: fakeDHT{}, Egress: fakeEgress{},
-		DHTCounters: func() mainline.CounterSnapshot {
+		dhtCounters: func() mainline.CounterSnapshot {
 			return mainline.CounterSnapshot{MessagesReceived: 10, MessagesSent: 20}
 		},
 	}, Options{
 		Interval: interval, Send: send, Log: crawler.NewLogger(crawler.LevelDebug, logf),
 		Build: BuildOf("0.8.0", "63b2585c", "go1.27.4", "linux", "amd64"), Config: testConfig(),
-		SamplePeriod: 5 * time.Millisecond,
+		samplePeriod: 5 * time.Millisecond,
 	})
 	return r, p, s
 }
@@ -399,7 +399,7 @@ func TestBuildOf(t *testing.T) {
 // /proc) and the JSON encoding (plan C3: ≤ 1 ms median).
 func BenchmarkBuildReport(b *testing.B) {
 	r, _, _ := newReporter(&recorder{}, time.Minute, nil)
-	r.opt.Runtime = ReadRuntime
+	r.opt.readRuntime = ReadRuntime
 	b.ReportAllocs()
 	for b.Loop() {
 		r.acc.add(3, 4, 0)

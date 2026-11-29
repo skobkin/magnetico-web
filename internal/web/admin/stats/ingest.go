@@ -177,7 +177,9 @@ func (p CrawlerPage) aged(fetchedAt, now time.Time) CrawlerPage {
 			a.SeenAgo += elapsed
 			it.Activity = &a
 		}
-		if it.Telemetry != nil && it.Telemetry.State != TelemetryStopped {
+		if it.Telemetry != nil {
+			// Every state's age grows ("stopped · … ago" too); a stopped
+			// crawler stays stopped (classifyAged keeps it).
 			tl := *it.Telemetry
 			tl.Age = addAge(tl.Age, elapsed)
 			tl.State = classifyAged(tl)

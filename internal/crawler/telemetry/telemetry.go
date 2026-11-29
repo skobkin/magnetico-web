@@ -64,8 +64,8 @@ type Sources struct {
 	Egress interface {
 		Counts() (learned, udp, tcp uint64)
 	}
-	// DHTCounters defaults to mainline.Counters.
-	DHTCounters func() mainline.CounterSnapshot
+	// dhtCounters defaults to mainline.Counters (tests replace it).
+	dhtCounters func() mainline.CounterSnapshot
 }
 
 // Options configure a Reporter.
@@ -77,10 +77,10 @@ type Options struct {
 	Config   [wire.NumConfig]int64
 	Log      *crawler.Logger
 
-	// Test seams.
-	SamplePeriod time.Duration    // default 1 s
-	Now          func() time.Time // wall clock for sent_at and ages
-	Runtime      func() Runtime   // default ReadRuntime
+	// Set by the package's tests only.
+	samplePeriod time.Duration    // default 1 s
+	now          func() time.Time // wall clock for sent_at and ages
+	readRuntime  func() Runtime   // default ReadRuntime
 }
 
 // Reporter owns the sampler and reporter goroutines.
@@ -105,17 +105,17 @@ type Reporter struct {
 
 // New builds a reporter; Start runs it.
 func New(src Sources, opt Options) *Reporter {
-	if opt.SamplePeriod <= 0 {
-		opt.SamplePeriod = time.Second
+	if opt.samplePeriod <= 0 {
+		opt.samplePeriod = time.Second
 	}
-	if opt.Now == nil {
-		opt.Now = time.Now
+	if opt.now == nil {
+		opt.now = time.Now
 	}
-	if opt.Runtime == nil {
-		opt.Runtime = ReadRuntime
+	if opt.readRuntime == nil {
+		opt.readRuntime = ReadRuntime
 	}
-	if src.DHTCounters == nil {
-		src.DHTCounters = mainline.Counters
+	if src.dhtCounters == nil {
+		src.dhtCounters = mainline.Counters
 	}
 	return &Reporter{src: src, opt: opt, warned: map[string]time.Time{}}
 }
@@ -154,7 +154,7 @@ func (r *Reporter) Shutdown(final bool) {
 }
 
 func (r *Reporter) sample(ctx context.Context) {
-	t := time.NewTicker(r.opt.SamplePeriod)
+	t := time.NewTicker(r.opt.samplePeriod)
 	defer t.Stop()
 	for {
 		select {
@@ -265,13 +265,13 @@ func (r *Reporter) build(final bool) *wire.Report {
 		interval = min(max(mono.Sub(r.lastSent).Milliseconds(), 1), uptime)
 	}
 	r.lastSent = mono
-	wall := r.opt.Now()
+	wall := r.opt.now()
 	rep := &wire.Report{
 		V: wire.Version, SessionID: sessionID(), Seq: r.seq, UptimeMs: min(uptime, wire.MaxUptimeMs),
 		IntervalMs: min(interval, wire.MaxUptimeMs), SentAt: min(max(wall.UnixMilli(), wire.SentAtMin), wire.SentAtMax-1),
 		Final: final, Build: r.opt.Build, Config: r.opt.Config,
 	}
-	q, rt := r.src.Queue.Stats(), r.opt.Runtime()
+	q, rt := r.src.Queue.Stats(), r.opt.readRuntime()
 	r.fillCounters(rep, q, rt)
 	r.fillGauges(rep, wall, q, rt)
 	// A 1 Hz gauge with more samples than its interval allows (a scheduling
@@ -307,7 +307,7 @@ func clampGauge(v int64) int64 { return min(max(v, 0), wire.GaugeMax) }
 
 func (r *Reporter) fillCounters(rep *wire.Report, q crawlqueue.Stats, rt Runtime) {
 	c := r.src.Counters
-	d := r.src.DHTCounters()
+	d := r.src.dhtCounters()
 	o := r.src.Sink.Outcomes()
 	learned, udp, tcp := r.src.Egress.Counts()
 	set := func(key string, v uint64) { rep.Counters[wire.CounterIndex(key)] = clampCounter(v) }

@@ -441,6 +441,24 @@ VALUES ($1, now() - interval '1 day', now() - interval '1 minute', '192.0.2.1', 
 		})
 	})
 
+	t.Run("telemetry read cut short by the load budget", func(t *testing.T) {
+		// Less than TelemetryReadTimeout of the cache load's own budget is left
+		// when the telemetry read starts: the registry and activity already
+		// read are kept, and telemetry is unavailable (review of #72).
+		e, id := setup(t)
+		e.svc.crawler.loadTimeout = TelemetryReadTimeout / 2
+		e.svc.crawlers.loadTimeout = TelemetryReadTimeout / 2
+		e.lockTables(opstats.GroupTableNames(opstats.GroupTelemetry)...)
+		d, f, err := e.svc.Crawler(bg, admin, id)
+		if err != nil || f.Stale || d.Crawler == nil || d.Crawler.Activity == nil || d.Telemetry.State != TelemetryUnavailable {
+			t.Fatalf("page: %+v %+v %v", d, f, err)
+		}
+		pg, f, err := e.svc.Crawlers(bg, admin, Cursor{})
+		if err != nil || f.Stale || pg.TelemetryAvailable || len(pg.Items) != 1 || pg.Items[0].Activity == nil {
+			t.Fatalf("list: %+v %+v %v", pg, f, err)
+		}
+	})
+
 	t.Run("activity table locked", func(t *testing.T) {
 		e, id := setup(t)
 		e.lockTables("crawler_activity")

@@ -121,12 +121,6 @@ func (p *Pipeline) OldestQueued() (time.Time, bool) { return p.sender.OldestQueu
 // DeliveryFailing reports whether a delivery outage is in progress.
 func (p *Pipeline) DeliveryFailing() bool { return p.sender.DeliveryFailing() }
 
-// Queue is the local queue (crawler telemetry reads its statistics).
-func (p *Pipeline) Queue() QueueStore { return p.cfg.Queue }
-
-// Sink is the metadata sink (crawler telemetry reads its outcomes).
-func (p *Pipeline) Sink() *metadata.Sink { return p.cfg.Sink }
-
 // Offer is called by the DHT event loop; it never blocks.
 func (p *Pipeline) Offer(res dht.Result) bool { return p.pre.Offer(res) }
 

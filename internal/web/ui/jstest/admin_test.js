@@ -299,6 +299,23 @@ test("telemetryNotesAndUnits", () => {
   assert.strictEqual(pure.formatterFor("cores")(0.25), "0.25 cores");
 });
 
+test("telemetryLoneValuesGetAPoint", () => {
+  // A sparse series (an interval of two minutes or more): every value lies between gaps.
+  assert.deepStrictEqual(pure.isolatedPoints([null, 2.1, null, null, 2.3, null]), [1, 4]);
+  assert.deepStrictEqual(pure.isolatedPoints([1, null, 3, 4, null, 6]), [0, 5], "a run of two draws a line; the edges count");
+  assert.deepStrictEqual(pure.isolatedPoints([undefined, 0, undefined]), [1], "a measured zero is a value");
+  assert.deepStrictEqual(pure.isolatedPoints([1, 2, 3]), []);
+});
+
+test("ratioRangeGrowsBeyondTheCurrentLimit", () => {
+  assert.deepStrictEqual(pure.yRange("ratio", 0.4), [0, 1]);
+  assert.deepStrictEqual(pure.yRange("ratio", null), [0, 1]);
+  const r = pure.yRange("ratio", 2.5);
+  assert.ok(r[0] === 0 && r[1] >= 2.5, "saturation against a lowered limit stays inside the plot");
+  assert.deepStrictEqual(pure.yRange("per_s", 0), [0, 1]);
+  assert.ok(pure.yRange("bytes", 100)[1] > 100);
+});
+
 async function domTests() {
   const hostile = { chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial,
     previous: "2026-11-23", lines: [{ key: "h", label: "<img src=x onerror=alert(1)>", unit: "records", group: "<script>alert(2)</script>", values: [1, null, 2, 3] }] };

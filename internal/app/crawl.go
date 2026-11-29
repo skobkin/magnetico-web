@@ -229,7 +229,10 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		log.Printf("shutdown incomplete: %v", err)
 		exitCode = 3
 	}
-	reporter.Shutdown(true)
+	// A final report marks a graceful shutdown ("stopped" on the crawler
+	// page); a crawler that stops because its queue failed, or whose
+	// shutdown is incomplete, sends none and shows as not reporting.
+	reporter.Shutdown(exitCode == 0)
 	log.Print(pipeline.Summary() + " | " + policy.Summary())
 	return exitCode
 }

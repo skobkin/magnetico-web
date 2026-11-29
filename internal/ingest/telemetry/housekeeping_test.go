@@ -324,7 +324,7 @@ func TestLimiter(t *testing.T) {
 	for i := range LimiterEntries + 10 {
 		l.Allow("c" + strings.Repeat("x", i%3) + string(rune('A'+i%26)) + time.Duration(i).String())
 	}
-	if l.Len() != LimiterEntries {
-		t.Fatalf("%d buckets", l.Len())
+	if n := l.lru.Len(); n != LimiterEntries || len(l.entries) != LimiterEntries {
+		t.Fatalf("%d buckets, %d map entries", n, len(l.entries))
 	}
 }

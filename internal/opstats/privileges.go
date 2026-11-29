@@ -1,9 +1,6 @@
 package opstats
 
-import (
-	"context"
-	"fmt"
-)
+import "context"
 
 // Role selects the privilege set a caller needs on magnetico_stats.
 type Role int
@@ -40,35 +37,34 @@ COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'USAGE'), 
 	if !usage {
 		return []string{SchemaName + ": USAGE"}, nil
 	}
-	var missing []string
 	// The migration history and the version marker are read by every status
 	// check: SELECT on both, whatever the group.
 	names := append(GroupTableNames(group), "schema_migrations")
 	if group == GroupTelemetry {
 		names = append(names, "stats_version")
 	}
+	var rels, privs []string
 	for _, name := range names {
-		privs := role.privileges()
+		ps := role.privileges()
 		if name == "schema_migrations" || group == GroupTelemetry && name == "stats_version" {
-			privs = []string{"SELECT"}
+			ps = []string{"SELECT"}
 		}
-		qualified := SchemaName + "." + name
-		var present bool
-		if err := db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, qualified).Scan(&present); err != nil {
-			return nil, err
+		for _, p := range ps {
+			rels, privs = append(rels, SchemaName+"."+name), append(privs, p)
 		}
-		if !present {
-			continue
-		}
-		for _, p := range privs {
-			var ok bool
-			if err := db.QueryRow(ctx, `SELECT has_table_privilege(current_user, $1, $2)`, qualified, p).Scan(&ok); err != nil {
-				return nil, err
-			}
-			if !ok {
-				missing = append(missing, fmt.Sprintf("%s: %s", qualified, p))
-			}
-		}
+	}
+	// Every pair in one statement, in order: the readiness checks run under
+	// short bounds (crawler telemetry: 1 s on web, 2 s on ingest) that one
+	// round trip per relation and privilege would exceed on a remote
+	// database. A relation that does not exist is skipped.
+	var missing []string
+	if err := db.QueryRow(ctx, `SELECT COALESCE(array_agg(r || ': ' || p ORDER BY i), '{}')
+FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS x(r, p, i)
+WHERE CASE WHEN to_regclass(r) IS NULL THEN false ELSE NOT has_table_privilege(current_user, r, p) END`, rels, privs).Scan(&missing); err != nil {
+		return nil, err
+	}
+	if len(missing) == 0 {
+		return nil, nil
 	}
 	return missing, nil
 }

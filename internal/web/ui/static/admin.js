@@ -66,6 +66,26 @@
     return v === null || v === undefined ? "–" : fmt(v);
   }
 
+  // isolatedPoints: the indexes of the values whose neighbours are both missing.
+  // No line is drawn through a lone value between two gaps (gaps are never
+  // spanned), so these get a point even where points are hidden: a sparse
+  // telemetry series (an interval of two minutes or more) is all lone values.
+  function isolatedPoints(ys) {
+    var out = [], missing = function (v) { return v === null || v === undefined; };
+    for (var i = 0; i < ys.length; i++) {
+      if (!missing(ys[i]) && (i === 0 || missing(ys[i - 1])) && (i === ys.length - 1 || missing(ys[i + 1]))) out.push(i);
+    }
+    return out;
+  }
+
+  // yRange: the y range of a plot, from 0. A ratio spans at least 0 to 100 %
+  // and grows when a value exceeds it (saturation and queue fill are measured
+  // against the current limit, so older buckets can be above it).
+  function yRange(unit, max) {
+    if (unit === "ratio") return [0, max > 1 ? max * 1.08 : 1];
+    return [0, max > 0 ? max * 1.08 : 1];
+  }
+
   // summaryText is the plain-text rendering of a series (the no-JavaScript table):
   // tab-separated, one row per bucket, "–" for a gap, "(partial)" for a partial bucket.
   // A telemetry line adds the bucket's count in parentheses (also where its rate is
@@ -287,7 +307,7 @@
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
     barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
-    seriesURL: seriesURL, NO_DATA: NO_DATA };
+    seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
   if (typeof document === "undefined" || !document.querySelectorAll) return;
 
@@ -485,7 +505,11 @@
         o.paths = barPaths("stacked", starts, ends, 1, 0, function () { return bases[i]; });
       } else {
         o.fill = kind === "area" ? areaFill(i) : undefined;
-        o.points = { show: xs.length <= 40 };
+        o.points = { show: xs.length <= 40, filter: function (u, si, show) {
+          if (show) return null;
+          var idx = isolatedPoints(u.data[si] || []);
+          return idx.length ? idx : null;
+        } };
       }
       uSeries.push(o);
     });
@@ -497,7 +521,7 @@
       // the clock of every axis, tick and legend is UTC, whatever the browser's zone is
       tzDate: root.uPlot && root.uPlot.tzDate ? utcTzDate(root.uPlot) : undefined,
       scales: { x: { time: true, range: function () { return xRange; } },
-        y: { range: unit === "ratio" ? [0, 1] : function (u, min, max) { return [0, max > 0 ? max * 1.08 : 1]; } } },
+        y: { range: function (u, min, max) { return yRange(unit, max); } } },
       axes: [
         { stroke: text, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid } },
         { stroke: text, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid }, size: 70, values: function (u, vals) { return vals.map(function (v) { return fmt(v); }); } }

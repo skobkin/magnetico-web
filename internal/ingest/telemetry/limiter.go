@@ -70,10 +70,3 @@ func (l *Limiter) Allow(crawlerID string) (bool, int) {
 	}
 	return false, max(int(math.Ceil((1-b.tokens)/rate)), 1)
 }
-
-// Len is the number of buckets held.
-func (l *Limiter) Len() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.lru.Len()
-}

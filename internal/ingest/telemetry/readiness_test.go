@@ -3,16 +3,22 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	wire "github.com/skobkin/magnetico-web/internal/telemetry"
+	"github.com/skobkin/magnetico-web/persistence"
 )
 
 // roleDSN creates a login role with the given grants and returns its DSN.
@@ -178,11 +184,100 @@ func TestCancelledReportLeavesNoTransaction(t *testing.T) {
 		t.Fatalf("cancelled report: %v", err)
 	}
 	_ = lock.Rollback(bg)
-	if n := e.int(`SELECT count(*) FROM pg_stat_activity WHERE application_name = 'magnetico-telemetry' AND state LIKE 'idle in transaction%'`); n != 0 {
-		t.Fatalf("%d telemetry transactions left open", n)
+	// pgx ends the interrupted connection asynchronously (a cancel request,
+	// then Terminate), and the server bounds an abandoned transaction itself
+	// (idle_in_transaction_session_timeout): wait for the backend to go
+	// instead of sampling it once, which raced with that cleanup. Only this
+	// test's database counts (other packages run telemetry pools too).
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		n := e.int(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'magnetico-telemetry'
+AND state LIKE 'idle in transaction%'`)
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d telemetry transactions left open", n)
+		}
 	}
 	if n := e.count("crawler_telemetry_session"); n != 1 {
 		t.Fatalf("%d session rows, want only the first report's", n)
 	}
 	e.mustSubmit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1), Stored)
+}
+
+// A readiness failure is logged with its class even when opstats.CheckSchema
+// wraps it as "%w: %w" around persistence.ErrStorageIO, which errors.Unwrap
+// cannot see through (review of #72).
+func TestErrClassNamesTheCauseOfAWrappedError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: %w", persistence.ErrStorageIO, &pgconn.PgError{Code: "53300"}), "pg:53300"},
+		{fmt.Errorf("%w: %w", persistence.ErrStorageIO, &net.OpError{Op: "dial", Err: errors.New("refused")}), "*net.OpError"},
+		{fmt.Errorf("%w: %w", persistence.ErrStorageIO, context.DeadlineExceeded), "timeout"},
+	} {
+		if got := errClass(tc.err); got != tc.want {
+			t.Errorf("errClass(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+// Housekeeping skips a pass only while the last readiness verdict names a
+// configured cause (the schema not up, a privilege missing; spec §15 I13),
+// never because a check failed transiently: that verdict would otherwise stop
+// every pass until a report re-evaluates (review of #72).
+func TestHousekeepingIsNotStoppedByATransientReadinessFailure(t *testing.T) {
+	s := &Store{}
+	if !s.lastKnownReady() {
+		t.Fatal("before the first evaluation housekeeping must run")
+	}
+	s.checkedAt, s.readyErr = time.Now(), &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry readiness check failed (pg:57P01)"}
+	if !s.lastKnownReady() {
+		t.Fatal("a transient readiness failure stopped housekeeping")
+	}
+	s.readyErr = &UnavailableError{RetryAfter: RetryConfigured, Reason: "the magnetico_stats schema has pending migrations"}
+	if s.lastKnownReady() {
+		t.Fatal("a configured cause must skip housekeeping")
+	}
+}
+
+// Every telemetry session carries server-side bounds, so a transaction whose
+// client vanished (pgx closes a cancelled connection instead of rolling back)
+// cannot keep a crawler's lock row until TCP notices (review of #72).
+func TestTelemetrySessionsAreBoundedOnTheServer(t *testing.T) {
+	e := newTEnv(t)
+	for _, p := range []*pgxpool.Pool{e.s.pool, e.s.hk} {
+		for setting, want := range map[string]string{"statement_timeout": "5s", "idle_in_transaction_session_timeout": "5s"} {
+			var got string
+			if err := p.QueryRow(bg, `SELECT current_setting($1)`, setting).Scan(&got); err != nil || got != want {
+				t.Fatalf("%s = %q (%v), want %q", setting, got, err, want)
+			}
+		}
+	}
+}
+
+// A readiness check that fails transiently (here the database refuses the
+// connection) is not cached as a verdict: the store backs off as after a
+// timeout and asks again within seconds, instead of refusing every report
+// for readinessTTL (spec §6.8; review of #72).
+func TestTransientReadinessFailureIsNotCached(t *testing.T) {
+	s, err := New(Options{DSN: "postgres://telemetry@127.0.0.1:1/none?sslmode=disable&connect_timeout=1", Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var un *UnavailableError
+	if err := s.ready(bg); !errors.As(err, &un) || un.RetryAfter != RetryTransient {
+		t.Fatalf("ready = %v", err)
+	}
+	s.mu.Lock()
+	cached, backoff := !s.checkedAt.IsZero(), s.backoff
+	s.mu.Unlock()
+	if cached || backoff.IsZero() {
+		t.Fatalf("cached %v, backoff %v: a transient failure must back off, not be cached", cached, backoff)
+	}
+	if !s.lastKnownReady() {
+		t.Fatal("a transient failure must not stop housekeeping")
+	}
 }

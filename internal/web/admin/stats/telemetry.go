@@ -3,7 +3,6 @@ package stats
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -131,7 +130,6 @@ type CrawlerTelemetry struct {
 	// Rates of the newest usable minute bucket, and its start.
 	Rates     []CurrentRate
 	RatesAt   time.Time
-	ReadAt    time.Time
 	available bool
 }
 
@@ -314,12 +312,12 @@ func (s *Service) Crawler(ctx context.Context, p access.Principal, id string) (C
 			return d, err
 		}
 		d.Crawler = c
+		// A telemetry failure or timeout, also one caused by the load's own
+		// budget (ctx, detached from every caller) running out, keeps the
+		// registry and activity already read (spec §8.5).
 		tctx, cancel := context.WithTimeout(ctx, TelemetryReadTimeout)
 		defer cancel()
 		if d.Telemetry, err = s.r.crawlerTelemetry(tctx, id); err != nil {
-			if ctx.Err() != nil {
-				return CrawlerDetail{}, err
-			}
 			d.Telemetry = CrawlerTelemetry{State: TelemetryUnavailable, Problem: telemetryReadProblem}
 		}
 		return d, nil
@@ -338,7 +336,6 @@ func (s *Service) Crawler(ctx context.Context, p access.Principal, id string) (C
 		d.Crawler = &c
 	}
 	d.Telemetry = d.Telemetry.aged(at, s.now())
-	d.Telemetry.ReadAt = at
 	return d, Freshness{FetchedAt: at, Stale: stale}, nil
 }
 
@@ -467,7 +464,7 @@ var telemetryGroups = map[string][]tline{
 		{key: "precheck_unsent_hashes", label: "unsent during pause (fail-open)", unit: "per_s", plot: "hashes per second"},
 		{key: "precheck_requests", label: "requests", unit: "per_s", plot: "requests per second"},
 		{key: "precheck_errors", label: "failed requests", unit: "per_s", plot: "requests per second"},
-		{key: "precheck_dropped", label: "dropped (buffer full)", unit: "per_s", plot: "requests per second"},
+		{key: "precheck_dropped", label: "dropped (buffer full)", unit: "per_s", plot: "results per second"},
 		{key: "precheck_buffer", label: "buffered results", unit: "count", plot: "buffer", kind: lineGauge},
 	},
 	"retrieval": {
@@ -865,11 +862,6 @@ FROM magnetico_stats.crawler_telemetry_latest WHERE crawler_id = ANY($1::uuid[])
 		out[id] = TelemetrySummary{State: ClassifyTelemetry(l), Age: l.Age, IntervalS: interval, Version: version}
 	}
 	return out, true, rows.Err()
-}
-
-// String renders a summary state with its age, for the list.
-func (t TelemetrySummary) String() string {
-	return fmt.Sprintf("%s (%s)", t.State, t.Age.Round(time.Second))
 }
 
 // classifyAged re-evaluates a summary's state after its age grew.

@@ -44,6 +44,8 @@ const (
 	// Retry-After values of telemetry_unavailable.
 	RetryConfigured = 600
 	RetryTransient  = 60
+	// serverTimeoutMs is TxTimeout as a PostgreSQL setting (newPool).
+	serverTimeoutMs = "5000"
 )
 
 // Result is the informational result of a processed report (spec §3.2).
@@ -68,6 +70,9 @@ func (e *RateLimitedError) Error() string { return "telemetry: rate limited" }
 type UnavailableError struct {
 	RetryAfter int
 	Reason     string // controlled text for the log
+	// cause is set when a readiness check failed transiently (the database
+	// refused or broke it): no verdict, so it is not cached (ready).
+	cause error
 }
 
 func (e *UnavailableError) Error() string { return "telemetry unavailable: " + e.Reason }
@@ -128,6 +133,15 @@ func newPool(dsn, app string, conns int32) (*pgxpool.Pool, error) {
 	}
 	cfg.MaxConns, cfg.MinConns = conns, 0
 	cfg.ConnConfig.RuntimeParams["application_name"] = app
+	// Server-side bounds of every telemetry session, set per session so that
+	// they also hold in an aborted transaction (SET LOCAL values end with the
+	// abort). When a context ends, pgx closes the connection instead of
+	// rolling back; a backend whose cancel request and Terminate never arrive
+	// (a half-open connection) must not keep its transaction, and with it a
+	// crawler's lock row, until TCP notices: no statement outlives the
+	// transaction deadline, and an abandoned transaction ends after as long.
+	cfg.ConnConfig.RuntimeParams["statement_timeout"] = serverTimeoutMs
+	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = serverTimeoutMs
 	return pgxpool.NewWithConfig(context.Background(), cfg)
 }
 
@@ -171,6 +185,7 @@ func (s *Store) ready(ctx context.Context) error {
 	err := s.check(cctx)
 	timedOut := cctx.Err() != nil
 	cancel()
+	var un *UnavailableError
 	switch {
 	case ctx.Err() != nil:
 		return err // the client went away: nothing learned
@@ -179,6 +194,12 @@ func (s *Store) ready(ctx context.Context) error {
 		// enters the failure backoff instead of being cached as a verdict.
 		s.failed("the readiness check", context.DeadlineExceeded)
 		return &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry readiness check timed out"}
+	case errors.As(err, &un) && un.cause != nil:
+		// The check itself failed: no verdict on the schema or the
+		// privileges either, so it backs off like a timeout rather than
+		// refusing every report for readinessTTL (spec §6.8).
+		s.failed("the readiness check", un.cause)
+		return err
 	}
 	s.mu.Lock()
 	s.checkedAt, s.readyErr = now, err
@@ -195,7 +216,7 @@ func (s *Store) check(ctx context.Context) error {
 	if err := opstats.CheckSchema(ctx, s.pool); err != nil {
 		switch {
 		case errors.Is(err, persistence.ErrStorageIO):
-			return &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry readiness check failed (" + errClass(errors.Unwrap(err)) + ")"}
+			return &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry readiness check failed (" + errClass(err) + ")", cause: err}
 		case errors.Is(err, opstats.ErrSchemaMissing):
 			return &UnavailableError{RetryAfter: RetryConfigured, Reason: "the magnetico_stats schema is absent"}
 		case errors.Is(err, opstats.ErrSchemaPending):
@@ -205,7 +226,7 @@ func (s *Store) check(ctx context.Context) error {
 	}
 	missing, err := opstats.MissingPrivileges(ctx, s.pool, opstats.RoleIngest, opstats.GroupTelemetry)
 	if err != nil {
-		return &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry privilege check failed (" + errClass(err) + ")"}
+		return &UnavailableError{RetryAfter: RetryTransient, Reason: "the telemetry privilege check failed (" + errClass(err) + ")", cause: err}
 	}
 	if len(missing) > 0 {
 		return &UnavailableError{RetryAfter: RetryConfigured, Reason: fmt.Sprintf("the ingest role lacks telemetry privileges %v", missing)}
@@ -213,13 +234,18 @@ func (s *Store) check(ctx context.Context) error {
 	return nil
 }
 
-// lastKnownReady reports the readiness last evaluated by a report, without
-// querying (housekeeping uses only its own connection). Before the first
-// evaluation it is true: a pass on an unready schema fails and is logged once.
+// lastKnownReady reports, from the readiness last evaluated by a report and
+// without querying (housekeeping uses only its own connection), whether a
+// housekeeping pass may run: it is false only while that verdict names a
+// configured cause, the schema not up or a privilege missing (spec §15 I13),
+// never after a check that failed transiently, which would otherwise stop the
+// passes for as long as no report re-evaluates. Before the first evaluation
+// it is true: a pass on an unready schema fails and is logged once.
 func (s *Store) lastKnownReady() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.checkedAt.IsZero() || s.readyErr == nil
+	var un *UnavailableError
+	return s.readyErr == nil || !errors.As(s.readyErr, &un) || un.RetryAfter != RetryConfigured
 }
 
 // failed puts the store into its failure backoff (5 s doubling up to 60 s).
@@ -239,7 +265,9 @@ func (s *Store) succeeded() {
 	s.logOnce("tx", "", "telemetry: report transactions succeed again")
 }
 
-// errClass names a failure without driver text (host, user, database).
+// errClass names a failure without driver text (host, user, database). An
+// error that wraps several ("%w: %w", as opstats.CheckSchema builds around
+// persistence.ErrStorageIO) is named by its last one, the cause.
 func errClass(err error) string {
 	var pgErr *pgconn.PgError
 	switch {
@@ -249,6 +277,11 @@ func errClass(err error) string {
 		return "timeout"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	}
+	if m, ok := err.(interface{ Unwrap() []error }); ok {
+		if errs := m.Unwrap(); len(errs) > 0 {
+			return errClass(errs[len(errs)-1])
+		}
 	}
 	return fmt.Sprintf("%T", err)
 }
