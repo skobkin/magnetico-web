@@ -909,18 +909,37 @@ These tests pin it:
 
 ### 8.2 Crawler page
 
-1. **Header.** The existing registry and activity information (§6.5).
-2. **Telemetry state.**
-   - The freshness state (§8.4), with the age of the last advancing report.
-   - Uptime, the session start, and the clock skew when it exceeds 5 s.
-   - Receipt diagnostics: stored, duplicate, stale, rebaselined, after end, missing, refused sessions, rate-limited,
-     counter resets.
-   - A note when buckets of the last 24 h have `multi_session` set ("contributions from several sessions:
-     restarts, or more than one process using this crawler's credential").
-3. **Version and configuration.** The latest snapshot, labelled "as reported at …".
-4. **Current values.** Rates of the newest minute bucket that is neither suppressed nor empty, and the snapshot's
-   gauge `last` values, each labelled with its time.
-5. **Charts.** One uPlot chart per group, with a range selector and older/newer navigation.
+A summary line under the crawler's name, three views chosen by `?view=` (`overview`, the default, `charts`,
+`details`; an unknown or repeated value, or any other parameter, is `400`), and the footer. Each view is its own
+page; no view needs JavaScript for its text.
+
+1. **Summary line.** The activity state, the time of the last activity, the telemetry state (§8.4), the uptime, the
+   version and the last address (§6.5). Every state is text; a colour only accompanies it.
+2. **Overview.**
+   - The note about `multi_session` buckets of the last 24 h ("contributions from several sessions: restarts, or
+     more than one process using this crawler's credential").
+   - **Headline values** (tiles): the rates of the newest minute bucket that is neither suppressed nor empty
+     (DHT results, metadata retrieved, records appended, records acknowledged, CPU) and the last gauges (queued
+     records, oldest queued record, retrieval saturation, resident memory), each labelled with its time. A value
+     that was not measured is a dash, never zero. Each tile may show its last hour as a line drawn from the series
+     route (decoration, hidden from assistive technology).
+   - **Pipeline:** a table of the steps a hash passes (DHT results; admitted by the precheck, which is missing plus
+     the fail-open admitted; retrieval started; metadata retrieved; appended to the queue; acknowledged), each with
+     its count over the chosen range (hour, day or week, default day), its share of the step before and what left
+     the flow on the way. The counts are sums of the per-bucket counts of the series route (§8.3); a gap adds
+     nothing and a step without observations is a dash. The page says that the steps are not strictly conserved;
+     only the precheck's own counts are (§4.2).
+3. **Charts.** One uPlot chart group per §8.3, each a collapsible section (open by default; the choice is
+   remembered by the browser) with a range selector and older/newer navigation. A group's heading carries a problem
+   badge (§8.3).
+4. **Details.**
+   - Registry and activity (§6.5).
+   - Telemetry state: the freshness state with the age of the last advancing report, the uptime and session start,
+     the clock skew when it exceeds 5 s, the receipt diagnostics (stored, duplicate, stale, rebaselined, after end,
+     missing, refused sessions, rate-limited, counter resets) and the `multi_session` note.
+   - Version and configuration: the latest snapshot, labelled "as reported at …".
+   - Current values: the rates of the newest usable minute (counters without activity are left out) and the
+     snapshot's gauge `last` values, by chart group, each labelled with its time.
 
 ### 8.3 Chart groups, ranges and resolution (A9, U8)
 
@@ -952,10 +971,22 @@ unchanged from revision 1:
 - **Notes per bucket:**
   - `spans_gap`: `gap_reports > 0`;
   - `open`: the newest bucket, which can still receive reports;
+  - `session_started`: `sessions_started > 0`;
   - `multiple_sessions`: rates and gauges suppressed, counts shown;
   - `sparse_samples`: 1 Hz sample density < 0.9, or no sample;
   - `saturated`: `saturated > 0`.
 - Cached or stale data says so, with its fetch time, on every chart.
+- **Markers:** a bucket with the note `session_started` (`sessions_started > 0`: a new session's first report was
+  stored in it) is marked on every plot of the group with a solid vertical line, a bucket with `spans_gap` with a
+  dashed one (a bucket with both shows the session start). A key under the plots names the kinds that occur, and
+  the text table lists both notes, so a marker is never the only way to find one.
+- **Problem badge:** a line the inventory flags as a problem (the JSON field `alert`) is one whose non-zero count
+  is not a normal load effect: UDP read and write errors; failed and dropped precheck requests and results;
+  retrieval drops at a full local queue; invalid, too large, failed, dropped and refused records; failed
+  checkpoints; retryable, ambiguous, unauthorised and unrecognised delivery failures, guard trips and outages;
+  failed telemetry sends. A group whose flagged lines are not zero anywhere in the shown range names them in its
+  heading ("N problems in this range: …"), also while it is collapsed. A gap is neither a problem nor zero. The
+  leech limit and the egress filter doing their work are not flagged.
 
 ### 8.4 Freshness of a crawler's telemetry (precedence)
 
@@ -1219,3 +1250,4 @@ Both are measured in the implementation report:
 | I15 | Liveness with mixed intervals | Each session is live by its own `G_s = max(5 × last_interval_s, 15 min)`, from the `telemetry_interval_s` of its last accepted report (`crawler_telemetry_session.last_interval_s`), for the live count and for the reactivation of an inactive session; the decision table keeps the incoming report's own `G` for its gap. Settled in review round 2 of #72: with the incoming report's `G`, a short-interval newcomer saw long-interval sessions as dead (a fifth live session) and a long-interval one saw dead short-interval sessions as live (a wrong refusal) |
 | I16 | Report-time gauges | Exactly one sample: `n = 1` and `min = max = last = sum` (§3.1, §4); the previous check (`n = 1`, `sum = last`, `min ≤ last ≤ max`) accepted a report-time gauge with a range |
 | I17 | Unreadable telemetry on the series route | `503` with a controlled Problem, or the cached series of the query marked stale; an empty `200` only for a successful read (§8.1). The statistics series route keeps its behaviour |
+| I18 | Crawler page restructure (owner-approved 2026-11-30) | §8.2 and §8.3 replace the single column of the approved text (header, state, version, current values, charts) with the summary line and three views, and add the `session_started` note, the `alert` field of a series line, the markers, the problem badge and the pipeline table. The series route, its parameters, the chart groups and the data are unchanged: the overview's sparklines and the pipeline read the same route. Collapsed groups are remembered by `groups.js`, the one script that stores a view preference; `admin.js` keeps no storage |
