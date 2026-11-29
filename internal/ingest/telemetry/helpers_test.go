@@ -28,6 +28,9 @@ type tenv struct {
 	dsn  string
 	pool *pgxpool.Pool
 	s    *Store
+	// clock is the database clock of the store's report transactions
+	// (nil: clock_timestamp()); at sets it.
+	clock *time.Time
 }
 
 // newTEnv builds a database with the 0.8.0 and statistics schemas (the
@@ -46,7 +49,9 @@ func newTEnv(t *testing.T) *tenv {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &tenv{t: t, dsn: dsn, pool: pool, s: newStore(t, dsn)}
+	e := &tenv{t: t, dsn: dsn, pool: pool, s: newStore(t, dsn)}
+	e.s.dbClock = func() *time.Time { return e.clock }
+	return e
 }
 
 func newStore(t *testing.T, dsn string) *Store {
@@ -87,11 +92,14 @@ func (e *tenv) text(sql string, args ...any) string {
 	return s
 }
 
-// at makes the next report of the crawler receive exactly ts, which must be
-// later than the database clock: the receipt time is
-// GREATEST(clock_timestamp(), last_received_at + 1 µs) (spec §5.1).
+// at makes the next report of the crawler receive exactly ts and sets the
+// database clock to ts: the receipt time is
+// GREATEST(clock, last_received_at + 1 µs) (spec §5.1). Later reports
+// receive ts + 1 µs, + 2 µs, … with the clock still at ts, as when they
+// arrive within a microsecond of each other.
 func (e *tenv) at(crawler string, ts time.Time) {
 	e.t.Helper()
+	e.clock = &ts
 	e.exec(`INSERT INTO magnetico_stats.crawler_telemetry_state (crawler_id, last_received_at) VALUES ($1, $2)
 ON CONFLICT (crawler_id) DO UPDATE SET last_received_at = EXCLUDED.last_received_at`, crawler, ts.Add(-time.Microsecond))
 }

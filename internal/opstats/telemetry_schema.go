@@ -83,10 +83,13 @@ func telemetrySeriesChecks(table, unit string) []string {
 		fmt.Sprintf("CONSTRAINT %s_reports CHECK (reports >= 1)", table))
 	for _, g := range telemetry.Gauges {
 		n := g.Key
+		// With samples, min and max are explicitly non-NULL: a NULL operand
+		// would make the range test unknown, which a CHECK accepts.
 		checks = append(checks, fmt.Sprintf(
 			"CONSTRAINT %s_%s CHECK ((%s_n = 0 AND %s_sum = 0 AND %s_min IS NULL AND %s_max IS NULL) OR "+
-				"(%s_n BETWEEN 1 AND %s AND %s_sum BETWEEN 0 AND %s AND %s_min BETWEEN 0 AND %s_max AND %s_max <= %s))",
-			table, n, n, n, n, n, n, capSQL, n, capSQL, n, n, n, gaugeSQL))
+				"(%s_n BETWEEN 1 AND %s AND %s_sum BETWEEN 0 AND %s AND %s_min IS NOT NULL AND %s_max IS NOT NULL AND "+
+				"%s_min BETWEEN 0 AND %s_max AND %s_max <= %s))",
+			table, n, n, n, n, n, n, capSQL, n, capSQL, n, n, n, n, n, gaugeSQL))
 	}
 	return checks
 }
@@ -124,8 +127,13 @@ func telemetrySessionTable() tableSpec {
 		{"last_seq", "bigint", true, ""},
 		{"last_uptime_ms", "bigint", true, ""},
 		{"ended", "boolean", true, "false"},
+		// The telemetry_interval_s of the session's last accepted report: its
+		// own liveness horizon (spec §5.3).
+		{"last_interval_s", "bigint", true, ""},
 	}
-	parts := []string{"last_seq BETWEEN 1 AND " + capSQL, "last_uptime_ms BETWEEN 1 AND " + strconv.FormatInt(telemetry.MaxUptimeMs, 10)}
+	iv := telemetry.Config[telemetry.ConfigIndex("telemetry_interval_s")]
+	parts := []string{"last_seq BETWEEN 1 AND " + capSQL, "last_uptime_ms BETWEEN 1 AND " + strconv.FormatInt(telemetry.MaxUptimeMs, 10),
+		fmt.Sprintf("last_interval_s BETWEEN %d AND %d", iv.Min, iv.Max)}
 	for _, c := range telemetry.Counters {
 		cols = append(cols, colSpec{"c_" + c.Key, "bigint", true, ""})
 		parts = append(parts, "c_"+c.Key+" BETWEEN 0 AND "+capSQL)

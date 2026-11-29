@@ -30,15 +30,14 @@ func (m *model) submit(r *wire.Report, received time.Time) decision {
 	if ms != nil {
 		s = ms.session
 	}
-	gap := gapLimitMs(r)
-	d := decide(s, r, gap)
-	liveSince := received.Add(-time.Duration(gap) * time.Millisecond)
-	reactivates := s.known && !s.ended && s.lastReceived.Before(liveSince) && (d.result == Stored || d.result == Rebaselined)
+	d := decide(s, r, gapLimitMs(r))
+	// Each session is live by its own last accepted interval (spec §5.3).
+	reactivates := s.known && !s.ended && !isLive(s.lastReceived, s.lastIntervalS, received) && (d.result == Stored || d.result == Rebaselined)
 	if !s.known || reactivates {
 		live, total := 0, 0
 		for _, o := range m.sessions {
 			total++
-			if !o.ended && !o.lastReceived.Before(liveSince) {
+			if !o.ended && isLive(o.lastReceived, o.lastIntervalS, received) {
 				live++
 			}
 		}
@@ -53,7 +52,7 @@ func (m *model) submit(r *wire.Report, received time.Time) decision {
 		ms = &modelSession{}
 		m.sessions[r.SessionID] = ms
 	}
-	ms.known, ms.lastSeq, ms.lastUp, ms.counters, ms.lastReceived = true, r.Seq, r.UptimeMs, r.Counters, received
+	ms.known, ms.lastSeq, ms.lastUp, ms.counters, ms.lastReceived, ms.lastIntervalS = true, r.Seq, r.UptimeMs, r.Counters, received, reportIntervalS(r)
 	ms.ended = ms.ended || r.Final
 	if d.result == Stored {
 		ms.stored += d.delta[0]
@@ -67,12 +66,14 @@ func (m *model) submit(r *wire.Report, received time.Time) decision {
 type delivery struct{ r *wire.Report }
 
 // sequence generates the deliveries of one crawler: 1 to 3 processes
-// (restarts), each with 2 to 10 reports, with loss, duplication, local
-// reordering, pauses beyond the gap limit and final reports.
+// (restarts), each with 2 to 10 reports and its own reporting interval, with
+// loss, duplication, local reordering, pauses beyond the gap limit and final
+// reports.
 func sequence(rng *rand.Rand) []delivery {
 	var out []delivery
 	for range 1 + rng.IntN(3) {
 		s := wire.NewSessionID()
+		interval := []int64{15, 60, 300, 900}[rng.IntN(4)]
 		var sent []*wire.Report
 		uptime, value := int64(1000+rng.IntN(60_000)), int64(0)
 		if rng.IntN(20) == 0 {
@@ -88,7 +89,7 @@ func sequence(rng *rand.Rand) []delivery {
 				uptime += step
 			}
 			value += int64(rng.IntN(1000))
-			r := rep(s, seq, uptime, value)
+			r := withInterval(rep(s, seq, uptime, value), interval)
 			r.Final = seq == int64(n) && rng.IntN(2) == 0
 			sent = append(sent, r)
 		}

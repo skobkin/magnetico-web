@@ -172,8 +172,8 @@ func TestOneReportThroughTwoInstancesIsCountedOnce(t *testing.T) {
 func TestRetainedCapRefusesInsteadOfEvicting(t *testing.T) {
 	e := newTEnv(t)
 	// 64 ended sessions (not live, but retained).
-	e.exec(`INSERT INTO magnetico_stats.crawler_telemetry_session (crawler_id, session_id, first_received_at, last_received_at, last_seq, last_uptime_ms, ended, `+
-		joinCols()+`) SELECT $1, gen_random_uuid(), now(), now(), 1, 1, true, `+zeroList()+` FROM generate_series(1, 64)`, crawlerA)
+	e.exec(`INSERT INTO magnetico_stats.crawler_telemetry_session (crawler_id, session_id, first_received_at, last_received_at, last_seq, last_uptime_ms, ended, last_interval_s, `+
+		joinCols()+`) SELECT $1, gen_random_uuid(), now(), now(), 1, 1, true, 60, `+zeroList()+` FROM generate_series(1, 64)`, crawlerA)
 	before := e.text(`SELECT string_agg(session_id::text, ',' ORDER BY session_id) FROM magnetico_stats.crawler_telemetry_session`)
 	e.mustSubmit(crawlerA, rep(wire.NewSessionID(), 1, 10_000, 1), Refused)
 	if e.text(`SELECT string_agg(session_id::text, ',' ORDER BY session_id) FROM magnetico_stats.crawler_telemetry_session`) != before {
@@ -227,6 +227,85 @@ func TestReactivationRespectsTheLiveCap(t *testing.T) {
 	// A live session at the cap is never refused for its own reports.
 	e.at(crawlerA, future.Add(25*time.Minute))
 	e.mustSubmit(crawlerA, rep(live[1], 2, 70_000, 2), Stored)
+}
+
+// withInterval sets the report's telemetry_interval_s (G = max(5 × it, 15 min)).
+func withInterval(r *wire.Report, s int64) *wire.Report {
+	r.Config[wire.ConfigIndex("telemetry_interval_s")] = s
+	return r
+}
+
+// Each session is live by its own gap limit, from the interval of its last
+// accepted report, never by the incoming report's (review of #72). The
+// report's own G still decides its gap (covered > G) as before.
+func TestLivenessUsesEachSessionsOwnInterval(t *testing.T) {
+	t.Run("long-interval sessions stay live for a short-interval newcomer", func(t *testing.T) {
+		e := newTEnv(t)
+		for i := range MaxLiveSessions {
+			e.at(crawlerA, future.Add(time.Duration(i)*time.Second))
+			e.mustSubmit(crawlerA, withInterval(rep(wire.NewSessionID(), 1, 10_000, 1), 900), Stored) // G = 75 min
+		}
+		// 20 min later: past a 15-min G, within the four sessions' 75 min.
+		e.at(crawlerA, future.Add(20*time.Minute))
+		e.mustSubmit(crawlerA, withInterval(rep(wire.NewSessionID(), 1, 10_000, 1), 15), Refused)
+		// Past their own G they are no longer live.
+		e.at(crawlerA, future.Add(76*time.Minute))
+		e.mustSubmit(crawlerA, withInterval(rep(wire.NewSessionID(), 1, 10_000, 1), 15), Stored)
+	})
+	t.Run("short-interval sessions are not live for a long-interval newcomer", func(t *testing.T) {
+		e := newTEnv(t)
+		for i := range MaxLiveSessions {
+			e.at(crawlerA, future.Add(time.Duration(i)*time.Second))
+			e.mustSubmit(crawlerA, withInterval(rep(wire.NewSessionID(), 1, 10_000, 1), 15), Stored) // G = 15 min
+		}
+		// 20 min later the four are past their own G, within the newcomer's 75 min.
+		e.at(crawlerA, future.Add(20*time.Minute))
+		e.mustSubmit(crawlerA, withInterval(rep(wire.NewSessionID(), 1, 10_000, 1), 900), Stored)
+	})
+	t.Run("reactivation is judged by the session's own interval", func(t *testing.T) {
+		e := newTEnv(t)
+		old := wire.NewSessionID()
+		e.at(crawlerA, future)
+		e.mustSubmit(crawlerA, withInterval(rep(old, 1, 10_000, 1), 60), Stored) // G = 15 min
+		e.at(crawlerA, future.Add(20*time.Minute))
+		for range MaxLiveSessions {
+			e.mustSubmit(crawlerA, withInterval(rep(wire.NewSessionID(), 1, 10_000, 1), 900), Stored)
+		}
+		// The old session's next report carries a 900 s interval: by that G
+		// it would still look live and be stored as a fifth live session.
+		e.at(crawlerA, future.Add(21*time.Minute))
+		r := withInterval(rep(old, 2, 70_000, 5), 900)
+		e.mustSubmit(crawlerA, r, Refused)
+		if n := e.int(`SELECT last_interval_s FROM magnetico_stats.crawler_telemetry_session WHERE session_id = $1`, old.String()); n != 60 {
+			t.Fatalf("a refused reactivation changed last_interval_s to %d", n)
+		}
+	})
+	t.Run("an accepted report records its interval", func(t *testing.T) {
+		e := newTEnv(t)
+		s := wire.NewSessionID()
+		e.at(crawlerA, future)
+		e.mustSubmit(crawlerA, withInterval(rep(s, 1, 10_000, 1), 60), Stored)
+		e.at(crawlerA, future.Add(time.Minute))
+		e.mustSubmit(crawlerA, withInterval(rep(s, 2, 70_000, 2), 300), Stored)
+		if n := e.int(`SELECT last_interval_s FROM magnetico_stats.crawler_telemetry_session WHERE session_id = $1`, s.String()); n != 300 {
+			t.Fatalf("last_interval_s %d, want 300", n)
+		}
+		// A duplicate does not advance the session, nor its interval.
+		e.mustSubmit(crawlerA, withInterval(rep(s, 2, 70_000, 2), 900), Duplicate)
+		if n := e.int(`SELECT last_interval_s FROM magnetico_stats.crawler_telemetry_session WHERE session_id = $1`, s.String()); n != 300 {
+			t.Fatalf("a duplicate changed last_interval_s to %d", n)
+		}
+	})
+	t.Run("the per-report gap uses the report's own interval", func(t *testing.T) {
+		e := newTEnv(t)
+		s := wire.NewSessionID()
+		e.at(crawlerA, future)
+		e.mustSubmit(crawlerA, withInterval(rep(s, 1, 10_000, 1), 15), Stored)
+		// covered 20 min: past the session's last G (15 min), within this
+		// report's own (75 min), so it is stored.
+		e.at(crawlerA, future.Add(20*time.Minute))
+		e.mustSubmit(crawlerA, withInterval(rep(s, 2, 10_000+20*60_000, 2), 900), Stored)
+	})
 }
 
 func joinCols() string {
@@ -541,4 +620,64 @@ func TestDatabaseRateWindow(t *testing.T) {
 	// The next minute opens a new window.
 	e.at(crawlerA, ts.Add(time.Minute))
 	e.mustSubmit(crawlerA, rep(s, 17, 77_000, 17), Stored)
+}
+
+// The rate window follows the database clock, not the clamped receipt time
+// (spec §3.3, I8): after the clock steps back, receipt times continue after
+// the last one, in its minute, but a new window opens at once instead of the
+// crawler staying limited until the clock catches up (review of #72).
+func TestRateWindowAfterAClockStepBack(t *testing.T) {
+	e := newTEnv(t)
+	ts := future.Add(30 * time.Second)
+	e.at(crawlerA, ts)
+	s := wire.NewSessionID()
+	seq := int64(0)
+	next := func() *wire.Report { seq++; return rep(s, seq, 1000*seq, seq) }
+	for range RateLimit {
+		e.mustSubmit(crawlerA, next(), Stored)
+	}
+	lastReceipt := func() time.Time {
+		var at time.Time
+		if err := e.pool.QueryRow(bg, `SELECT last_received_at FROM magnetico_stats.crawler_telemetry_state WHERE crawler_id = $1`, crawlerA).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at.UTC()
+	}
+	before := lastReceipt()
+	// The database clock steps back one hour; last_received_at stays.
+	back := ts.Add(-time.Hour - 15*time.Second) // 15 s into its minute
+	e.clock = &back
+	for i := range RateLimit {
+		e.mustSubmit(crawlerA, next(), Stored)
+		if at := lastReceipt(); !at.After(before) || at.Truncate(time.Minute) != ts.Truncate(time.Minute) {
+			t.Fatalf("report %d after the step: receipt %v, want after %v in the same minute", i, at, before)
+		} else {
+			before = at
+		}
+	}
+	var start time.Time
+	var n int64
+	if err := e.pool.QueryRow(bg, `SELECT rate_window_start, rate_window_reports FROM magnetico_stats.crawler_telemetry_state WHERE crawler_id = $1`,
+		crawlerA).Scan(&start, &n); err != nil {
+		t.Fatal(err)
+	}
+	if !start.UTC().Equal(back.Truncate(time.Minute)) || n != RateLimit {
+		t.Fatalf("window %v with %d reports, want %v with %d", start.UTC(), n, back.Truncate(time.Minute), RateLimit)
+	}
+	// The window on the database clock is still enforced, Retry-After by it.
+	_, err := e.submit(crawlerA, next())
+	var rl *RateLimitedError
+	if !errors.As(err, &rl) || rl.RetryAfter != 45 {
+		t.Fatalf("17th report after the step: %v, want Retry-After 45", err)
+	}
+	// The clock returns forward: another new window.
+	fwd := ts.Add(2 * time.Minute)
+	e.clock = &fwd
+	e.mustSubmit(crawlerA, rep(s, seq, 1000*seq, seq), Stored)
+	if got := e.int(`SELECT sum(reports) FROM magnetico_stats.crawler_telemetry_minute WHERE crawler_id = $1`, crawlerA); got != 2*RateLimit+1 {
+		t.Fatalf("%d stored reports, want %d", got, 2*RateLimit+1)
+	}
+	if got := e.int(`SELECT reports_rate_limited FROM magnetico_stats.crawler_telemetry_state WHERE crawler_id = $1`, crawlerA); got != 1 {
+		t.Fatalf("reports_rate_limited %d, want 1", got)
+	}
 }

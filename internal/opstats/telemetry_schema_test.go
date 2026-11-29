@@ -43,7 +43,7 @@ func TestTelemetryTablesFollowTheInventory(t *testing.T) {
 	if n := len(series); n != 128 {
 		t.Errorf("a series row has %d columns (spec §6.6: about 130)", n)
 	}
-	session := []string{"crawler_id", "session_id", "first_received_at", "last_received_at", "last_seq", "last_uptime_ms", "ended"}
+	session := []string{"crawler_id", "session_id", "first_received_at", "last_received_at", "last_seq", "last_uptime_ms", "ended", "last_interval_s"}
 	for _, c := range telemetry.Counters {
 		session = append(session, "c_"+c.Key)
 	}
@@ -158,6 +158,13 @@ VALUES ($1, $2, 1000, 1, 0, 0, $3, false, 0, `+zeros(telemetry.NumCounters)+`)`,
 	ok("leech_active_min=1,leech_active_max=9,leech_active_sum=30,leech_active_n=4", "", "gauge")
 	bad("leech_active_min=9,leech_active_max=1,leech_active_sum=30,leech_active_n=4", "", "min > max")
 	bad("leech_active_min=1,leech_active_max=9,leech_active_sum=0,leech_active_n=0", "", "n = 0 with values")
+	// n > 0 requires both min and max: a NULL would make the range test
+	// unknown, which a CHECK alone would accept.
+	bad("leech_active_min=NULL,leech_active_max=9,leech_active_sum=30,leech_active_n=4", "", "n > 0 with a NULL min")
+	bad("leech_active_min=1,leech_active_max=NULL,leech_active_sum=30,leech_active_n=4", "", "n > 0 with a NULL max")
+	bad("leech_active_min=NULL,leech_active_max=NULL,leech_active_sum=30,leech_active_n=4", "", "n > 0 with NULL min and max")
+	bad("leech_active_min=NULL,leech_active_max=NULL,leech_active_sum=0,leech_active_n=1", "", "n = 1 with NULL min and max, sum 0")
+	ok("leech_active_min=NULL,leech_active_max=NULL,leech_active_sum=0,leech_active_n=0", "", "no sample")
 	ok("leech_active_min=0,leech_active_max=17592186044416,leech_active_sum=4611686018427387904,leech_active_n=4611686018427387904", "", "gauge at its bounds")
 	bad("leech_active_min=0,leech_active_max=17592186044417,leech_active_sum=1,leech_active_n=1", "", "gauge max at 2^44+1")
 	bad("leech_active_min=0,leech_active_max=1,leech_active_sum=4611686018427387905,leech_active_n=1", "", "gauge sum at C+1")

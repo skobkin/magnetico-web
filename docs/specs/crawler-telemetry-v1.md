@@ -146,7 +146,7 @@ The comments are explanatory and are not part of the format.
 | counter | integer, 0 ≤ c ≤ 2^62 |
 | gauge `last`, `min`, `max` | integers, 0 ≤ `min` ≤ `last` ≤ `max` ≤ 2^44 (every gauge of §4 is non-negative; 2^44 B = 16 TiB) |
 | gauge `n` | 1 Hz gauges: `null` (no sample) or 1 ≤ `n` ≤ min(⌊`interval_ms` ÷ 1000⌋ + 2, 7,200); report-time gauges: `n = 1` |
-| gauge `sum` | `min`·`n` ≤ `sum` ≤ `max`·`n`, checked in 128-bit arithmetic; therefore `sum` ≤ 2^44 · 7,200 < 2^57 |
+| gauge `sum` | 1 Hz gauges: `min`·`n` ≤ `sum` ≤ `max`·`n`, checked in 128-bit arithmetic; therefore `sum` ≤ 2^44 · 7,200 < 2^57. Report-time gauges carry one sample: `min` = `max` = `last` = `sum` |
 | `config` | within the crawler's own accepted ranges (`opflags`; §15 I2); `queue_max_bytes` ≤ 2^62; `log_level` 0–3 |
 | `build` | the grammars of §4.9 |
 
@@ -195,9 +195,13 @@ It carries `Retry-After: 600` when the cause is configured and `60` when it is t
   `429 rate_limited` with `Retry-After` set to the time until the next token (at least 1 s). The database is not
   touched.
 - **Per-crawler rate limit, across instances.** This check runs in the database, under the crawler lock (§5.2). At
-  most 16 reports per crawler are accepted per minute of the receipt clock. A further report gets `429` and changes
-  only `reports_rate_limited`. Sixteen per minute is the legitimate worst case: 4 live sessions at the minimum
-  15 s interval.
+  most 16 reports per crawler are accepted per minute of the **database clock** (`clock_timestamp()` in the report
+  transaction), not of the clamped receipt time of §5.1. A further report gets `429` and changes only
+  `reports_rate_limited`. Sixteen per minute is the legitimate worst case: 4 live sessions at the minimum 15 s
+  interval. A report in any other minute than the window's opens a new window, including an earlier minute after
+  the database clock steps back, so a backward step resets the window instead of refusing the crawler's reports
+  until the clock catches up. Around a step the database limit can therefore admit up to two windows' worth in a
+  short time; the in-process limiter above still bounds each instance.
 - **Transactions.** One transaction per report, with a 5 s deadline and `lock_timeout` 2 s, on the dedicated
   telemetry pool. The pool has at most 3 connections: 2 for handlers and 1 reserved for housekeeping (§6.7).
 - **Sessions.** At most **4 live** sessions per crawler, where a session is live if it is not ended and its last
@@ -212,7 +216,7 @@ crawler at 2^62. Ingest stores **deltas** between consecutive reports of a sessi
 samples the crawler took during the report's interval:
 
 - A gauge marked **(1 Hz)** is sampled every second by the sampler goroutine on the monotonic clock.
-- Every other gauge is sampled once when the report is built (`n = 1`).
+- Every other gauge is sampled once when the report is built: `n = 1` and `min` = `max` = `last` = `sum` (§3.1).
 
 The mean is `Σsum ÷ Σn`. A gauge is never summed across time.
 
@@ -414,7 +418,8 @@ The following are never sent:
   `received_at = GREATEST(clock_timestamp(), last_received_at + 1 µs)`, where `last_received_at` is the crawler's
   previous receipt time (any result). There is one clock for every ingest instance. Under the lock, `received_at` is
   strictly increasing per crawler even if the database clock steps back. A backward step merely puts reports into the
-  latest minute.
+  latest minute. The receipt time orders the snapshot and keys the buckets; the database rate window uses the
+  database clock itself (§3.3).
 - **Buckets.** A report is attributed to the UTC minute of `received_at`. The 5-minute and hourly buckets derive from
   that minute.
 - **The crawler clock.** `sent_at` is never a bucket key and plays no part in deduplication. It is used only for the
@@ -451,10 +456,13 @@ Different crawlers never wait on each other. The `lock_timeout` is 2 s; a lock w
 Ingest keeps one row per `(crawler_id, session_id)` (`crawler_telemetry_session`). The row holds:
 
 - `last_seq`, `last_uptime_ms` and `last_received_at`;
+- `last_interval_s`, the `telemetry_interval_s` of the last accepted (advancing) report;
 - `ended`;
 - the last cumulative value of every counter.
 
-**Gap limit:** `G = max(5 × telemetry_interval_s, 15 min)`, using the interval from the report's own `config`.
+**Gap limit:** `G = max(5 × telemetry_interval_s, 15 min)`, using the interval from the report's own `config`. The
+decision table uses the incoming report's `G` (its gap, `covered > G`, and the initial `uptime_ms ≤ G`). Liveness
+uses each session's own gap limit `G_s = max(5 × last_interval_s, 15 min)` (session admission, below).
 
 | Situation | Result | Effect |
 |---|---|---|
@@ -476,10 +484,11 @@ A `final = true` report that is `stored` or `rebaselined` sets the session's `en
 **Session admission.** This runs under the crawler lock, so it holds across ingest instances.
 
 - A new session is admitted only while the crawler has fewer than **4 live** sessions. A session is live if it is not
-  ended and its `last_received_at ≥ received_at − G`.
+  ended and its `last_received_at ≥ received_at − G_s`, by its own last accepted interval, whatever the incoming
+  report's interval: sessions with different intervals are each live for their own horizon.
 - A new session also needs fewer than **64 retained** session rows for the crawler.
-- A known session that is not ended but no longer live becomes live again only through an advancing report, and that
-  report needs the same free live slot. It needs no retained slot, because its row exists. Refused, it changes
+- A known session that is not ended but no longer live (by its own `G_s`) becomes live again only through an
+  advancing report, and that report needs the same free live slot. It needs no retained slot, because its row exists. Refused, it changes
   nothing, so the session's deduplication state is kept and the report can be decided again later. Reports that do
   not advance (`duplicate`, `stale`, `ended`) never need a slot.
 - At the cap, the new session is **refused, never evicting** a retained row, because eviction would shorten another
@@ -648,14 +657,15 @@ CREATE TABLE magnetico_stats.crawler_telemetry_minute (            -- also _5min
   -- per gauge of §4: <g>_min bigint, <g>_max bigint, <g>_sum bigint, <g>_n bigint NOT NULL DEFAULT 0
   PRIMARY KEY (crawler_id, bucket_start),
   CHECK (alignment), CHECK (0 <= every bigint <= 4611686018427387904), CHECK (reports >= 1),
-  CHECK (<g>_n = 0 OR <g>_min <= <g>_max …)
+  CHECK ((<g>_n = 0 AND <g>_sum = 0 AND <g>_min IS NULL AND <g>_max IS NULL)
+      OR (<g>_n >= 1 AND <g>_min IS NOT NULL AND <g>_max IS NOT NULL AND 0 <= <g>_min <= <g>_max <= 2^44 …))
 );
 
 -- Per-crawler lock row, rate window and receipt diagnostics (§5.2, §5.4).
 CREATE TABLE magnetico_stats.crawler_telemetry_state (
   crawler_id            uuid PRIMARY KEY,
   last_received_at      timestamptz,             -- any processed report (strict ordering, §5.1)
-  rate_window_start     timestamptz,             -- minute of the receipt clock
+  rate_window_start     timestamptz,             -- minute of the database clock (§3.3), not of the receipt time
   rate_window_reports   bigint NOT NULL DEFAULT 0,
   reports_stored, reports_duplicate, reports_stale, reports_rebaselined, reports_after_end,
   reports_missing, reports_refused_sessions, reports_rate_limited, counter_resets
@@ -671,6 +681,7 @@ CREATE TABLE magnetico_stats.crawler_telemetry_session (
   last_seq          bigint      NOT NULL,      -- CHECK 1..C
   last_uptime_ms    bigint      NOT NULL,      -- CHECK 1..315576000000
   ended             boolean     NOT NULL DEFAULT false,
+  last_interval_s   bigint      NOT NULL,      -- telemetry_interval_s of the last accepted report, CHECK 15..900
   -- one bigint per counter of §4: the last cumulative value (c_<key>), CHECK 0..C
   PRIMARY KEY (crawler_id, session_id)
 );
@@ -894,7 +905,7 @@ These tests pin it:
 |---|---|
 | `GET /admin/crawlers` | the existing list, plus the columns **Telemetry** (state of §8.4, with age) and **Version** |
 | `GET /admin/crawlers/{id}` | the crawler page (§8.2). `{id}` is a canonical UUID; anything else is `400`, and an unknown id is `404` |
-| `GET /admin/api/crawlers/{id}/series?group=&range=&end=` | JSON for one chart group (§8.3). Parameters are parsed strictly |
+| `GET /admin/api/crawlers/{id}/series?group=&range=&end=` | JSON for one chart group (§8.3). Parameters are parsed strictly. `200` is a successful read; a series without observations (every value `null`) means nothing was reported in the window. Telemetry that cannot be read (schema not up, telemetry privileges missing, a read failure or timeout) is `503` with a controlled Problem (`temporarily-unavailable`, title "Crawler telemetry unavailable", `Retry-After`), never an empty `200`, unless the cache holds a series of the same query: that last-known-good series is served with `freshness.stale = true` and its `fetched_at`. The statistics series route (`/admin/api/series`) is unchanged |
 
 ### 8.2 Crawler page
 
@@ -1193,15 +1204,18 @@ Both are measured in the implementation report:
 |---|---|---|
 | I1 | `log_level` on the wire | An integer code 0–3 (`debug`, `info`, `warn`, `error`), because the format has no string outside `build` (§3.1, §6.5). The column is `config_log_level smallint` |
 | I2 | Configuration bounds of options that `opflags` does not bound (`leech_deadline_s`, `leech_max_n`, `max_rps`, `indexer_max_neighbors`, the list counts) | 0 ≤ value ≤ C. The bounded ones follow `opflags`: `telemetry_interval_s` 15–900, `leech_max_active` 1–4096, `queue_max_bytes` 1–C, `summary_interval_s` 10–86,400 |
-| I3 | Column names | Counters keep the report key; gauges `<g>_min`, `<g>_max` (both `NULL` while `<g>_n = 0`), `<g>_sum`, `<g>_n`; the session's last values `c_<key>`; the snapshot's configuration `config_<key>` and gauges `<g>_last` |
+| I3 | Column names | Counters keep the report key; gauges `<g>_min`, `<g>_max` (both `NULL` while `<g>_n = 0`, both explicitly non-`NULL` by the CHECK when `<g>_n > 0`), `<g>_sum`, `<g>_n`; the session's last values `c_<key>`; the snapshot's configuration `config_<key>` and gauges `<g>_last` |
 | I4 | Status inputs of the telemetry privilege group | The telemetry group needs DML (ingest) or `SELECT` (web) on the six tables plus `SELECT` on `schema_migrations` and `stats_version`, which every status check reads |
 | I5 | `precheck_existing` | Counts the **requested** hashes classified as existing, each once, so the conservation identities of §4.2 hold even for a response that lists a hash twice or one that was not requested. For a conforming server it equals the previous figure; the summary line's format is unchanged |
-| I6 | `Retry-After` | `busy` and `storage_unavailable` 60 s; `telemetry_unavailable` 600 s (configured cause) or 60 s (transient); `rate_limited` the time to the next token (in process) or to the end of the receipt minute (database), at least 1 s. The crawler bounds every pause to [interval, 15 min] anyway |
+| I6 | `Retry-After` | `busy` and `storage_unavailable` 60 s; `telemetry_unavailable` 600 s (configured cause) or 60 s (transient); `rate_limited` the time to the next token (in process) or to the end of the database-clock minute (database), at least 1 s. The crawler bounds every pause to [interval, 15 min] anyway |
 | I7 | Telemetry store failure backoff | After a failed report transaction the store answers `telemetry_unavailable` (60 s) for 5 s, doubling up to 60 s, and resets on success. A lock timeout or deadline is that failed transaction's `503 storage_unavailable`. Readiness (schema up, telemetry privileges) is cached for 30 s |
-| I8 | Database rate window | Counts accepted reports per minute of the receipt clock. A rate-limited report still advances `last_received_at` (it reached the transaction) and counts `reports_rate_limited` |
+| I8 | Database rate window | Counts accepted reports per minute of the **database clock** (`clock_timestamp()`), decoupled from the clamped receipt time, which keeps ordering the snapshot and keying the buckets. A report in any other minute than the window's, later or (after a backward clock step) earlier, starts a new window. A rate-limited report still advances `last_received_at` (it reached the transaction) and counts `reports_rate_limited`. Amended in review round 2 of #72: keyed on the receipt time, a backward step pinned every report into one receipt minute and refused the crawler until the clock caught up |
 | I9 | Ranges | Rolling windows ending at `end`: hour 60 minute rows, day 1,440 minute rows, week 2,016 five-minute rows, month 720 hourly rows (30 days), year 8,760 hourly rows (365 days). `end` is an RFC 3339 UTC time aligned to the resolution; omitted, it is the end of the open bucket. Hour and day reach back 30 days, week 365 days, month and year to 2020-01-01 |
 | I10 | Crawler process start | `uptime_ms` is measured from the reporter package's initialisation, before `main`. The final report is sent after `Pipeline.Stop` returns |
 | I11 | A 1 Hz gauge with more samples than its interval allows | Sent as `null` instead of having the whole report refused (a scheduling anomaly; never observed) |
 | I12 | `clock_skew_ms` | Clamped to ±2.6·10^12 before it is stored; the clamp is reachable only with a database clock after 2102 |
 | I13 | Housekeeping and readiness | Housekeeping uses only its reserved connection and skips a pass while the last evaluated readiness says the schema is not up or a privilege is missing |
 | I14 | Catalog digest of wide tables | `schemamig`'s test catalog joins the columns of a table wider than 99 columns in nested groups (a PostgreSQL function takes at most 100 arguments); narrower tables keep the previous form and digests |
+| I15 | Liveness with mixed intervals | Each session is live by its own `G_s = max(5 × last_interval_s, 15 min)`, from the `telemetry_interval_s` of its last accepted report (`crawler_telemetry_session.last_interval_s`), for the live count and for the reactivation of an inactive session; the decision table keeps the incoming report's own `G` for its gap. Settled in review round 2 of #72: with the incoming report's `G`, a short-interval newcomer saw long-interval sessions as dead (a fifth live session) and a long-interval one saw dead short-interval sessions as live (a wrong refusal) |
+| I16 | Report-time gauges | Exactly one sample: `n = 1` and `min = max = last = sum` (§3.1, §4); the previous check (`n = 1`, `sum = last`, `min ≤ last ≤ max`) accepted a report-time gauge with a range |
+| I17 | Unreadable telemetry on the series route | `503` with a controlled Problem, or the cached series of the query marked stale; an empty `200` only for a successful read (§8.1). The statistics series route keeps its behaviour |

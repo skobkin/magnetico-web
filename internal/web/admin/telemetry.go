@@ -321,8 +321,24 @@ func (h *Handlers) telemetrySeriesJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, f, err := h.stats.TelemetrySeries(r.Context(), p, stats.TelemetryQuery{CrawlerID: id, Group: group, Range: rng, End: end})
+	var tu *stats.TelemetryUnavailableError
 	switch {
 	case err == nil:
+	case errors.As(err, &tu):
+		// Unreadable telemetry is a 503, never an empty series (an empty 200
+		// is a successful read without observations); a cached series of the
+		// query would have been returned instead, marked stale.
+		if r.Context().Err() != nil {
+			return
+		}
+		cause := "not_readable"
+		if c := tu.Unwrap(); c != nil {
+			cause = errType(c)
+		}
+		h.srv.Logger().Warn("admin telemetry unavailable", "request_id", server.RequestID(r.Context()), "error_type", cause)
+		problem.Write(w, problem.Problem{Slug: problem.TemporarilyBusy, Title: "Crawler telemetry unavailable", Status: http.StatusServiceUnavailable,
+			Detail: tu.Detail, RetryAfterSeconds: 30})
+		return
 	case errors.Is(err, stats.ErrBadQuery):
 		bad()
 		return

@@ -165,6 +165,24 @@ var TelemetryReadTimeout = time.Second
 // telemetryReadProblem is shown when the telemetry tables did not answer.
 const telemetryReadProblem = "The crawler telemetry could not be read just now (the database did not answer in time or failed); the registry and activity are not affected."
 
+// telemetryNotReadableProblem: the telemetry tables are not readable by
+// configuration (the schema not up, or a telemetry privilege missing).
+const telemetryNotReadableProblem = "The crawler telemetry tables cannot be read: the statistics schema is not up for this release or the web role lacks privileges on them; the crawler page names the cause."
+
+// TelemetryUnavailableError: a telemetry series could not be read, and no
+// last-known-good series of the query is cached. It is never an empty
+// series: an empty series is a successful read without observations.
+// Detail is controlled text (no SQL, no driver message).
+type TelemetryUnavailableError struct {
+	Detail string
+	err    error
+}
+
+func (e *TelemetryUnavailableError) Error() string {
+	return "statistics: crawler telemetry unavailable"
+}
+func (e *TelemetryUnavailableError) Unwrap() error { return e.err }
+
 var latestColumns = func() string {
 	cols := []string{"last_report_at", "EXTRACT(EPOCH FROM now() - last_report_at)", "session_started_at", "seq", "uptime_ms", "clock_skew_ms", "ended",
 		"build_version", "build_commit", "build_go", "build_os", "build_arch"}
@@ -580,7 +598,10 @@ func parseTelemetryQuery(q TelemetryQuery, now time.Time) (rangeSpec, time.Time,
 
 // TelemetrySeries returns one chart group of a crawler (cached 60 s per
 // (crawler, group, range, end)). A malformed query is ErrBadQuery, an end
-// outside the range's reach ErrPeriodOutOfRange.
+// outside the range's reach ErrPeriodOutOfRange. When the telemetry cannot be
+// read, the last-known-good series of the query is returned marked stale, or
+// else a *TelemetryUnavailableError; a series without observations is only
+// ever the result of a successful read.
 func (s *Service) TelemetrySeries(ctx context.Context, p access.Principal, q TelemetryQuery) (TelemetrySeries, Freshness, error) {
 	if err := p.Check(); err != nil {
 		return TelemetrySeries{}, Freshness{}, err
@@ -594,26 +615,28 @@ func (s *Service) TelemetrySeries(ctx context.Context, p access.Principal, q Tel
 		q.End = end.Format(time.RFC3339)
 	}
 	out, at, stale, err := s.telemetrySeries.get(ctx, q, func(ctx context.Context) (TelemetrySeries, error) {
+		readFailed := func(err error) (TelemetrySeries, error) {
+			return TelemetrySeries{}, &TelemetryUnavailableError{Detail: telemetryReadProblem, err: err}
+		}
 		ok, _, err := s.r.telemetryStatus(ctx)
 		if err != nil {
-			return TelemetrySeries{}, err
+			return readFailed(err)
+		}
+		if !ok {
+			return TelemetrySeries{}, &TelemetryUnavailableError{Detail: telemetryNotReadableProblem}
 		}
 		start := end.Add(-time.Duration(spec.n) * spec.step)
 		sr := TelemetrySeries{Query: q, Resolution: resolutionName(spec.step)}
 		for i := 0; i < spec.n; i++ {
 			sr.Buckets = append(sr.Buckets, start.Add(time.Duration(i)*spec.step))
 		}
-		var rows map[time.Time]*telemetryRow
-		var cfg *TelemetryLatest
-		if ok {
-			if rows, err = s.r.telemetryRows(ctx, spec.table, q.CrawlerID, q.Group, start, end); err != nil {
-				return TelemetrySeries{}, err
-			}
-			l, err := scanLatest(s.r.db.QueryRow(ctx, `SELECT `+latestColumns+` FROM magnetico_stats.crawler_telemetry_latest WHERE crawler_id = $1`, q.CrawlerID))
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return TelemetrySeries{}, err
-			}
-			cfg = l
+		rows, err := s.r.telemetryRows(ctx, spec.table, q.CrawlerID, q.Group, start, end)
+		if err != nil {
+			return readFailed(err)
+		}
+		cfg, err := scanLatest(s.r.db.QueryRow(ctx, `SELECT `+latestColumns+` FROM magnetico_stats.crawler_telemetry_latest WHERE crawler_id = $1`, q.CrawlerID))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return readFailed(err)
 		}
 		buildTelemetrySeries(&sr, rows, cfg, end.Equal(latest))
 		earliest := telemetryEpoch

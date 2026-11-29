@@ -92,6 +92,10 @@ test("errorStateShown", () => {
     assert.ok(!/sql|pgx|select|stack|error:/i.test(m), "no internals in the message for " + s);
   }
   assert.ok(pure.problemMessage(403).includes("administrator"));
+  assert.strictEqual(pure.problemMessage(503, true), pure.TELEMETRY_UNAVAILABLE);
+  assert.notStrictEqual(pure.problemMessage(503, true), pure.NO_DATA, "unavailable telemetry never reads as no data");
+  assert.strictEqual(pure.problemMessage(503), "The statistics are temporarily unavailable.", "the statistics charts keep their message");
+  assert.strictEqual(pure.problemMessage(404, true), pure.NO_DATA);
 });
 
 test("summaryTableMatchesSeries", () => {
@@ -220,10 +224,11 @@ class FakeElement {
   querySelector(sel) { return this.found[sel] || null; }
 }
 
-function runDom(responder) {
+function runDom(responder, attrs) {
   const created = [];
   const card = new FakeElement("article");
   card.attrs["data-chart"] = "throughput";
+  Object.assign(card.attrs, attrs || {});
   card.found = { ".chart-status": new FakeElement("p"), ".chart-plots": new FakeElement("div"), ".chart-text": new FakeElement("pre"), ".chart-controls": new FakeElement("div"), ".chart-asof": new FakeElement("p"), ".chart-notes": new FakeElement("p") };
   const plots = [];
   const sandbox = {
@@ -338,6 +343,41 @@ async function domTests() {
     assert.strictEqual(st.textContent, "The statistics are temporarily unavailable.");
     assert.ok(st.className.includes("error"));
     assert.strictEqual(env.plots.length, 0);
+  });
+
+  // The crawler telemetry chart: 503 (unreadable) and an empty 200 (read,
+  // nothing observed) render differently; a stale cached series is labelled.
+  const telAttrs = { "data-chart": "dht", "data-query": "telemetry", "data-series-url": "/admin/api/crawlers/00000000-0000-4000-8000-000000000001/series" };
+  let urls = [];
+  env = runDom((url) => { urls.push(url); return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }); }, telAttrs);
+  await tick(); await tick();
+  test("telemetryUnavailableIsAnErrorNotNoData", () => {
+    const st = env.card.found[".chart-status"];
+    assert.ok(urls.length === 1 && urls[0].startsWith("/admin/api/crawlers/"), "the telemetry series route was asked: " + urls);
+    assert.strictEqual(st.textContent, pure.TELEMETRY_UNAVAILABLE);
+    assert.ok(st.className.includes("error"));
+    assert.strictEqual(env.plots.length, 0);
+    assert.strictEqual(env.card.found[".chart-text"].textContent, "", "no table of empty buckets");
+  });
+  const telEmpty = { chart: "dht", granularity: "day", resolution: "5min", period: "latest", buckets: series.buckets, partial: series.partial,
+    freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: false },
+    lines: [{ key: "dht_results", label: "Results", unit: "per_s", group: "DHT", values: [null, null, null, null] }] };
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telEmpty) }), telAttrs);
+  await tick(); await tick();
+  test("telemetryEmptySeriesIsNoDataNotAnError", () => {
+    const st = env.card.found[".chart-status"];
+    assert.strictEqual(st.textContent, pure.NO_DATA);
+    assert.ok(!st.className.includes("error"));
+    assert.ok(!env.card.found[".chart-asof"].className.includes("stale"));
+  });
+  const telStale = Object.assign({}, telEmpty, { freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: true },
+    lines: [{ key: "dht_results", label: "Results", unit: "per_s", group: "DHT", values: [1, 2, 3, null] }] });
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telStale) }), telAttrs);
+  await tick(); await tick();
+  test("telemetryStaleSeriesIsDrawnAndLabelled", () => {
+    assert.strictEqual(env.plots.length, 1);
+    assert.ok(env.card.found[".chart-asof"].textContent.startsWith("The database could not be read just now: last known data"));
+    assert.ok(env.card.found[".chart-asof"].className.includes("stale"));
   });
 
   env = runDom(() => Promise.reject(new Error("network")));

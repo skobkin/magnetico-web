@@ -32,7 +32,7 @@ const (
 	LockTimeout     = "2s"
 	MaxLiveSessions = 4
 	MaxSessions     = 64
-	RateLimit       = 16 // accepted reports per crawler per minute of the receipt clock
+	RateLimit       = 16 // accepted reports per crawler per minute of the database clock
 	readinessTTL    = 30 * time.Second
 	// ReadinessTimeout bounds one readiness evaluation (#73 status and the
 	// privilege check); CleanupTimeout bounds a rollback, which runs on a
@@ -104,6 +104,10 @@ type Store struct {
 	failures  int
 	backoff   time.Time // the store answers unavailable until then
 	logged    map[string]string
+
+	// dbClock is a test seam: a non-nil result replaces clock_timestamp()
+	// as the database clock of a report transaction. Nil in production.
+	dbClock func() *time.Time
 }
 
 // New builds the store's pools (they connect lazily).
@@ -312,9 +316,13 @@ func (s *Store) Submit(ctx context.Context, crawlerID string, r *wire.Report) (R
 
 // state is the crawler's lock row.
 type state struct {
-	received    time.Time
-	windowStart *time.Time
-	window      int64
+	// received is the strictly increasing receipt time (§5.1): the series
+	// buckets and the snapshot order. clock is the database clock itself,
+	// which the rate window uses (§3.3): a backward step of the clock pins
+	// received to the previous receipt, never the rate window.
+	received, clock time.Time
+	windowStart     *time.Time
+	window          int64
 }
 
 // receipt increments of crawler_telemetry_state, in TelemetryReceiptCounters order.
@@ -337,9 +345,12 @@ type session struct {
 	lastSeq int64
 	lastUp  int64
 	ended   bool
-	// lastReceived is the receipt time of the last advancing report.
-	lastReceived time.Time
-	counters     [wire.NumCounters]int64
+	// lastReceived is the receipt time of the last advancing report and
+	// lastIntervalS the telemetry_interval_s it carried: the session's own
+	// liveness horizon (§5.3).
+	lastReceived  time.Time
+	lastIntervalS int64
+	counters      [wire.NumCounters]int64
 }
 
 func (s *Store) submit(ctx context.Context, crawlerID string, r *wire.Report) (res Result, err error) {
@@ -360,15 +371,20 @@ func (s *Store) submit(ctx context.Context, crawlerID string, r *wire.Report) (r
 		return "", err
 	}
 	var st state
-	if err = tx.QueryRow(ctx, `SELECT GREATEST(clock_timestamp(), last_received_at + interval '1 microsecond'), rate_window_start, rate_window_reports
-FROM `+schema+opstats.TelemetryState+` WHERE crawler_id = $1 FOR UPDATE`, crawlerID).Scan(&st.received, &st.windowStart, &st.window); err != nil {
+	var clockAt *time.Time
+	if s.dbClock != nil {
+		clockAt = s.dbClock()
+	}
+	if err = tx.QueryRow(ctx, selectStateSQL, crawlerID, clockAt).Scan(&st.received, &st.clock, &st.windowStart, &st.window); err != nil {
 		return "", err
 	}
-	st.received = st.received.UTC()
+	st.received, st.clock = st.received.UTC(), st.clock.UTC()
 	var inc receipt
 
-	// 3. The database rate window (§3.3).
-	minute := st.received.Truncate(time.Minute)
+	// 3. The database rate window (§3.3), on the database clock rather than
+	// the receipt time: any other minute than the window's, a later one or an
+	// earlier one after a backward step of the clock, starts a new window.
+	minute := st.clock.Truncate(time.Minute)
 	if st.windowStart != nil && st.windowStart.Equal(minute) {
 		if st.window >= RateLimit {
 			inc[rRateLimited] = 1
@@ -378,7 +394,7 @@ FROM `+schema+opstats.TelemetryState+` WHERE crawler_id = $1 FOR UPDATE`, crawle
 			if err = tx.Commit(ctx); err != nil {
 				return "", err
 			}
-			return "", &RateLimitedError{RetryAfter: max(60-st.received.Second(), 1)}
+			return "", &RateLimitedError{RetryAfter: max(60-st.clock.Second(), 1)}
 		}
 		st.window++
 	} else {
@@ -395,13 +411,13 @@ FROM `+schema+opstats.TelemetryState+` WHERE crawler_id = $1 FOR UPDATE`, crawle
 	// Admission (§5.3): a new session, or a known inactive one that an
 	// advancing report would make live again, needs a free live slot. A
 	// refused reactivation leaves the session row, and so its deduplication
-	// state, unchanged.
-	liveSince := st.received.Add(-time.Duration(gapMs) * time.Millisecond)
-	reactivates := sess.known && !sess.ended && sess.lastReceived.Before(liveSince) && (d.result == Stored || d.result == Rebaselined)
+	// state, unchanged. Each session is live by its own gap limit, from the
+	// interval of its last accepted report, whatever the incoming report's.
+	reactivates := sess.known && !sess.ended && !isLive(sess.lastReceived, sess.lastIntervalS, st.received) &&
+		(d.result == Stored || d.result == Rebaselined)
 	if (!sess.known && d.result != Refused) || reactivates {
 		var live, total int64
-		if err = tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE NOT ended AND last_received_at >= $2), count(*)
-FROM `+schema+opstats.TelemetrySession+` WHERE crawler_id = $1`, crawlerID, liveSince).Scan(&live, &total); err != nil {
+		if err = tx.QueryRow(ctx, countSessionsSQL, crawlerID, st.received).Scan(&live, &total); err != nil {
 			return "", err
 		}
 		if live >= MaxLiveSessions || (!sess.known && total >= MaxSessions) {
@@ -450,13 +466,22 @@ func rollback(ctx context.Context, tx pgx.Tx) {
 
 // gapLimitMs is G = max(5 × telemetry_interval_s, 15 min), from the report's
 // own configuration (spec §5.3).
-func gapLimitMs(r *wire.Report) int64 {
-	return max(5*r.Config[wire.ConfigIndex("telemetry_interval_s")]*1000, 15*60*1000)
+func gapLimitMs(r *wire.Report) int64 { return gapMsOf(reportIntervalS(r)) }
+
+func reportIntervalS(r *wire.Report) int64 { return r.Config[wire.ConfigIndex("telemetry_interval_s")] }
+
+// gapMsOf is G for an interval in seconds (countSessionsSQL computes the same).
+func gapMsOf(intervalS int64) int64 { return max(5*intervalS*1000, 15*60*1000) }
+
+// isLive: a session that is not ended is live while its last advancing
+// report is within its own gap limit of received (spec §5.3).
+func isLive(lastReceived time.Time, intervalS int64, received time.Time) bool {
+	return !lastReceived.Before(received.Add(-time.Duration(gapMsOf(intervalS)) * time.Millisecond))
 }
 
 func (s *Store) loadSession(ctx context.Context, tx pgx.Tx, crawlerID, sessionID string) (session, error) {
 	var sess session
-	dest := []any{&sess.lastSeq, &sess.lastUp, &sess.ended, &sess.lastReceived}
+	dest := []any{&sess.lastSeq, &sess.lastUp, &sess.ended, &sess.lastReceived, &sess.lastIntervalS}
 	for i := range sess.counters {
 		dest = append(dest, &sess.counters[i])
 	}
@@ -593,7 +618,7 @@ func (s *Store) writeLatest(ctx context.Context, tx pgx.Tx, crawlerID string, re
 }
 
 func (s *Store) writeSession(ctx context.Context, tx pgx.Tx, crawlerID string, received time.Time, r *wire.Report, known bool) error {
-	args := []any{crawlerID, r.SessionID.String(), received, r.Seq, r.UptimeMs, r.Final}
+	args := []any{crawlerID, r.SessionID.String(), received, r.Seq, r.UptimeMs, r.Final, reportIntervalS(r)}
 	for _, v := range r.Counters {
 		args = append(args, v)
 	}

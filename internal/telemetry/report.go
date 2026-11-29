@@ -211,7 +211,8 @@ func (r *Report) Validate() error {
 			return ErrInvalid
 		}
 		if m.Sampling == AtReport {
-			if g.N != 1 || g.Sum != g.Last {
+			// One sample: n = 1 and min = max = last = sum (spec §3.1).
+			if g.N != 1 || g.Min != g.Last || g.Max != g.Last || g.Sum != g.Last {
 				return ErrInvalid
 			}
 			continue

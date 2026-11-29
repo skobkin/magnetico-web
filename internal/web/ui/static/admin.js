@@ -9,6 +9,9 @@
   // ---- pure logic -------------------------------------------------------------
 
   var NO_DATA = "No data for this period.";
+  // TELEMETRY_UNAVAILABLE: the telemetry series route answered 503, which is
+  // never an empty chart (an empty series is a read without observations).
+  var TELEMETRY_UNAVAILABLE = "The crawler telemetry cannot be read just now.";
 
   // hasData: at least one value is present (a gap is null, a measured zero is 0).
   function hasData(series) {
@@ -146,11 +149,12 @@
     return fmtNumber;
   }
 
-  // problemMessage maps a failed answer to text that carries no server detail.
-  function problemMessage(status) {
+  // problemMessage maps a failed answer to text that carries no server detail;
+  // telemetry is true for a crawler telemetry chart.
+  function problemMessage(status, telemetry) {
     if (status === 404) return NO_DATA;
     if (status === 401 || status === 403) return "You are not signed in as an administrator.";
-    if (status === 503) return "The statistics are temporarily unavailable.";
+    if (status === 503) return telemetry ? TELEMETRY_UNAVAILABLE : "The statistics are temporarily unavailable.";
     if (status === 400) return "That period or chart is not valid.";
     return "Could not load the data (HTTP " + status + ").";
   }
@@ -307,7 +311,7 @@
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
     barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
-    seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA };
+    seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA, TELEMETRY_UNAVAILABLE: TELEMETRY_UNAVAILABLE };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
   if (typeof document === "undefined" || !document.querySelectorAll) return;
 
@@ -428,7 +432,7 @@
     this.text.textContent = "";
     if (this.asof) { this.asof.textContent = ""; this.asof.hidden = true; }
     if (this.notes) { this.notes.textContent = ""; this.notes.hidden = true; }
-    var msg = status === 0 ? "Could not reach the server." : problemMessage(status);
+    var msg = status === 0 ? "Could not reach the server." : problemMessage(status, this.query === "telemetry");
     this.setStatus(msg, status !== 404);
   };
 

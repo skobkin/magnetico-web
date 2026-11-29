@@ -22,27 +22,41 @@ var sessionCounterColumns = func() []string {
 	return out
 }()
 
-var selectSessionSQL = `SELECT last_seq, last_uptime_ms, ended, last_received_at, ` + strings.Join(sessionCounterColumns, ", ") +
+var selectSessionSQL = `SELECT last_seq, last_uptime_ms, ended, last_received_at, last_interval_s, ` + strings.Join(sessionCounterColumns, ", ") +
 	` FROM ` + schema + opstats.TelemetrySession + ` WHERE crawler_id = $1 AND session_id = $2 FOR UPDATE`
 
+// selectStateSQL locks the crawler's state row and reads the receipt time
+// GREATEST(clock, last_received_at + 1 µs) (spec §5.1), the database clock
+// itself for the rate window (§3.3), and the window. $1 crawler; $2 is NULL
+// (the clock is clock_timestamp()) except in tests.
+var selectStateSQL = `SELECT GREATEST(COALESCE($2::timestamptz, clock_timestamp()), last_received_at + interval '1 microsecond'),
+COALESCE($2::timestamptz, clock_timestamp()), rate_window_start, rate_window_reports
+FROM ` + schema + opstats.TelemetryState + ` WHERE crawler_id = $1 FOR UPDATE`
+
+// countSessionsSQL counts, for $1 crawler at receipt time $2, the live
+// session rows, each by its own gap limit max(5 × last_interval_s, 15 min)
+// (gapMsOf), and all retained rows (spec §5.3).
+var countSessionsSQL = `SELECT count(*) FILTER (WHERE NOT ended AND last_received_at >= $2::timestamptz - GREATEST(5 * last_interval_s, 900) * interval '1 second'), count(*)
+FROM ` + schema + opstats.TelemetrySession + ` WHERE crawler_id = $1`
+
 // insertSessionSQL: $1 crawler, $2 session, $3 received_at, $4 seq, $5 uptime,
-// $6 ended, $7.. counters.
+// $6 ended, $7 telemetry_interval_s, $8.. counters.
 var insertSessionSQL = func() string {
 	ph := make([]string, wire.NumCounters)
 	for i := range ph {
-		ph[i] = fmt.Sprintf("$%d", i+7)
+		ph[i] = fmt.Sprintf("$%d", i+8)
 	}
-	return `INSERT INTO ` + schema + opstats.TelemetrySession + ` (crawler_id, session_id, first_received_at, last_received_at, last_seq, last_uptime_ms, ended, ` +
-		strings.Join(sessionCounterColumns, ", ") + `) VALUES ($1, $2, $3, $3, $4, $5, $6, ` + strings.Join(ph, ", ") + `)`
+	return `INSERT INTO ` + schema + opstats.TelemetrySession + ` (crawler_id, session_id, first_received_at, last_received_at, last_seq, last_uptime_ms, ended, last_interval_s, ` +
+		strings.Join(sessionCounterColumns, ", ") + `) VALUES ($1, $2, $3, $3, $4, $5, $6, $7, ` + strings.Join(ph, ", ") + `)`
 }()
 
 // updateSessionSQL: same parameters as insertSessionSQL.
 var updateSessionSQL = func() string {
 	set := make([]string, wire.NumCounters)
 	for i, c := range sessionCounterColumns {
-		set[i] = fmt.Sprintf("%s = $%d", c, i+7)
+		set[i] = fmt.Sprintf("%s = $%d", c, i+8)
 	}
-	return `UPDATE ` + schema + opstats.TelemetrySession + ` SET last_received_at = $3, last_seq = $4, last_uptime_ms = $5, ended = ended OR $6, ` +
+	return `UPDATE ` + schema + opstats.TelemetrySession + ` SET last_received_at = $3, last_seq = $4, last_uptime_ms = $5, ended = ended OR $6, last_interval_s = $7, ` +
 		strings.Join(set, ", ") + ` WHERE crawler_id = $1 AND session_id = $2`
 }()
 

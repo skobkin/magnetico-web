@@ -510,3 +510,41 @@ VALUES ($1, now() - interval '1 day', now() - interval '1 minute', '192.0.2.1', 
 		}
 	})
 }
+
+// A telemetry series that cannot be read is a *TelemetryUnavailableError or
+// the cached series of the query marked stale, never an empty series; an
+// empty series is a successful read without observations (review of #72).
+func TestTelemetrySeriesUnavailableIsNotEmpty(t *testing.T) {
+	e, id := telEnv(t)
+	e.svc.telemetrySeries.loadTimeout = TelemetryReadTimeout / 2
+	q := TelemetryQuery{CrawlerID: id, Group: "dht", Range: RangeHour}
+	s, f, err := e.svc.TelemetrySeries(bg, admin, q)
+	if err != nil || f.Stale || len(s.Buckets) == 0 || line(s, "dht_results").Values == nil {
+		t.Fatalf("empty read: %+v %+v %v", s, f, err)
+	}
+	for _, v := range line(s, "dht_results").Values {
+		if v != nil {
+			t.Fatal("a value without observations")
+		}
+	}
+	// The telemetry tables do not answer.
+	e.lockTables(opstats.GroupTableNames(opstats.GroupTelemetry)...)
+	e.clk.t = e.clk.t.Add(2 * time.Minute) // past the cache TTL
+	s2, f, err := e.svc.TelemetrySeries(bg, admin, q)
+	if err != nil || !f.Stale || !f.FetchedAt.Equal(e.clk.t.Add(-2*time.Minute)) || len(s2.Buckets) != len(s.Buckets) {
+		t.Fatalf("last known good: %+v %v", f, err)
+	}
+	_, _, err = e.svc.TelemetrySeries(bg, admin, TelemetryQuery{CrawlerID: id, Group: "dht", Range: RangeDay})
+	var tu *TelemetryUnavailableError
+	if !errors.As(err, &tu) || tu.Detail != telemetryReadProblem {
+		t.Fatalf("uncached query: %v", err)
+	}
+	// Not readable by configuration: the role lacks the telemetry grants.
+	pool := e.webRolePool(`GRANT USAGE ON SCHEMA magnetico_stats, magnetico_ingest TO $ROLE`,
+		`GRANT SELECT ON magnetico_stats.schema_migrations, magnetico_stats.stats_version TO $ROLE`,
+		`GRANT SELECT ON ALL TABLES IN SCHEMA magnetico_ingest TO $ROLE`)
+	_, _, err = NewService(pool).TelemetrySeries(bg, admin, q)
+	if !errors.As(err, &tu) || tu.Detail != telemetryNotReadableProblem {
+		t.Fatalf("not readable: %v", err)
+	}
+}
