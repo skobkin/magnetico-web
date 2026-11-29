@@ -55,6 +55,12 @@ All of this happens on the main server, with a database you have already initial
    | `MAGNETICO_INGEST_CACHE_MAX_BYTES` / `_CACHE_DISABLED` | existence cache | 8 MiB / off |
    | `MAGNETICO_INGEST_TRUSTED_PROXIES` | CIDR list of reverse proxies whose `X-Forwarded-For` is believed; decides the client address recorded as a crawler's last address (the TCP peer when empty) | empty |
    | `MAGNETICO_INGEST_STATS_DISABLED` | `true` turns the statistics off (no writer, no extra database connections); authentication and ingestion are unaffected | off |
+   | `MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE` | apply the pending schema migrations of `magneticod`, `magnetico_ingest` and `magnetico_stats` at start (and adopt an 0.8.0-rc2 schema once), with the main URL; `false` for restricted roles, which run `magnetico migrate schema up` with the owning role instead (`UPGRADE.md`) | `true` |
+   | `MAGNETICO_INGEST_SCHEMA_MIGRATE_LOCK_TIMEOUT` / `_SCHEMA_MIGRATE_WAIT` | `lock_timeout` of each migration transaction (retried 3 times) / longest wait for another instance's schema migration, then exit 1 | `5s` / `10m` |
+
+   At start ingest refuses an incomplete torrent import first, then applies the schema migrations (a failure of the optional
+   statistics schema disables statistics and ingestion continues), then checks the schemas read-only. With a separate queue role,
+   that role also needs `SELECT` on `magnetico_ingest.schema_migrations` and `magnetico_stats.schema_migrations`.
 
    Set `GOMEMLIMIT=256MiB` and give the container a 1 GiB memory limit. Measured on synthetic load (40 records/s for two hours plus bursts), `GOMEMLIMIT=256MiB` lowered mean RSS from 459 to 304 MiB and the peak from 621 to 354 MiB, with no measurable throughput or backlog cost; with it, a 1 GiB container survived every tested case, including eight simultaneous near-limit (16 MiB) submissions (peak 518 MiB). 512 MiB is not recommended: without `GOMEMLIMIT` the worst case was OOM-killed there (`docs/wip/06-crawler-ingest-results.md`). `GOMEMLIMIT` is a target for the Go runtime, not a hard limit, and these numbers are from synthetic data. When ingest runs in a container behind Traefik, listen on `0.0.0.0:8080` **inside the container network only** and publish no host port. Any variable starting with `MAGNETICO_INGEST_` that is not in the table above is rejected at startup. `MAGNETICO_INGEST_TOKEN` (the former shared secret) is refused with a message: crawler credentials are per crawler and live in PostgreSQL (§3).
 
@@ -296,7 +302,7 @@ At `debug` the crawler adds lines such as `debug: leech: attempt 1 failed: categ
 
 ## 8. Upgrades and token rotation
 
-Upgrade with `docker compose pull` and `docker compose up -d` (change the image tag first if you use a version tag). Deploy ingest first when a release changes the ingest API (check `UPGRADE.md`), then the crawlers; a newer crawler that the server rejects stops quarantining after a run of consecutive rejections and keeps the records (`guard_trips` in the summary). For token rotation (`magnetico ingest crawler rotate-token`, effective on a running ingest within 60 seconds) see §3.
+Upgrade with `docker compose pull` and `docker compose up -d` (change the image tag first if you use a version tag). Ingest applies the release's schema migrations at start (`UPGRADE.md`, "automatic schema migrations"); update ingest before the web service. Deploy ingest first when a release changes the ingest API (check `UPGRADE.md`), then the crawlers; a newer crawler that the server rejects stops quarantining after a run of consecutive rejections and keeps the records (`guard_trips` in the summary). For token rotation (`magnetico ingest crawler rotate-token`, effective on a running ingest within 60 seconds) see §3.
 
 ## 9. Troubleshooting
 

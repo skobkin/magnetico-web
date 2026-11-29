@@ -10,6 +10,7 @@ documented, not re-run there (the heavy ones are manual by design).
 |---|---|---|---|
 | **Regular CI** | unit tests; PostgreSQL integration tests; real-binary end-to-end tests; short regression, security-regression and fault-injection tests; fuzz **seed corpora**; `govulncheck`, the native archive snapshot and its smoke test, the front-end self-tests | every pull request, push to `master`, tag and manual run (`.woodpecker/ci.yaml`) | blocks merge and release |
 | **Migration end-to-end** | the offline migrator's crash-and-resume, fault-injection and binary smoke tests in `internal/e2e/cli` | inside `test` for a push to `master`, tag and manual run; for a pull request skipped there and run by the `migration-e2e` step only when it changes migration paths | blocks the release; for a pull request, the merge when it runs |
+| **Schema migrations on PostgreSQL 16** | the schema migration runner, the frozen RC2 baselines and the end-to-end RC2 adoption, upgrade, container-order, CLI, rollback, verify-only and read-only tests again, on PostgreSQL 16 (step `schema-migrations-pg16`); everything also runs on PostgreSQL 17 in `test` | every event | blocks merge and release |
 | **Race** | the whole suite under `-race` (step `race`) | push to `master`, tag and manual run; never a pull request (owner decision) | blocks the release |
 | **Scheduled security check** | `govulncheck` and a Trivy scan of the published release image (`.woodpecker/security.yaml`) | the cron job `security-check` | reports; a finding calls for a forced rebuild or a new release |
 | **Explicit manual only** | large synthetic dataset generation; load, capacity and memory-floor benchmarks; long soak and stress tests; extended fuzzing; the diagnostic build; live-DHT acceptance | by an operator, on a disposable database or host | never in CI |
@@ -239,3 +240,25 @@ Persisted benchmark-dataset identifiers were deliberately **not** renamed, so da
 | test | `TestSchemaDiagnostics` | `TestSchemaDiagnostics` | `./internal/e2e/cli`; the old name is a `-run` prefix: it selects every test whose name starts with the new name |
 | tag | `w9diag` | `diag` | `go build -tags w9diag .` becomes `go build -tags diag -o magnetico-diag ./cmd/magnetico`; the listener is configured with `MAGNETICO_DIAG_ADDR` |
 | command | `go test .` | `go test ./internal/e2e/cli` (add `-tags loadtest` for the heavy harness) | the root package no longer exists; the five message-formatting unit tests are in `./internal/app`. Historical commands also run verbatim at commit `35b457dd` |
+
+## Schema migrations (#73)
+
+- `internal/schemamig`: the runner, status, locks and rollback against synthetic sets (creation, adoption, verify-only,
+  repeated runs, skipped versions, refusals, failure, concurrency, lock release on every exit path, lock waits and timeouts,
+  legacy run-lock coordination, rollback decisions and convergence, history removal, ambiguous COMMIT through a TCP proxy at
+  both cut points for a forward and a rollback step).
+- Each migrations package (`persistence/migrations`, …): the pinned `checksums.txt`, the pinned RC2 DDL digest, the baseline
+  alone against the pinned RC2 catalog snapshot (`testdata/rc2_catalog_<schema>.json`), and the frozen adoption verifier.
+- The drift oracles: the old exact verifiers, kept as test helpers (`*_test.go`), accept the schemas the migrations create.
+- `internal/repocheck`: migration files refer only to themselves, the standard library, pgx and the frozen helpers;
+  migration file names build on every platform; production code calls no exact RC2 verifier.
+- `internal/e2e/cli/schema_migrations_test.go`: the real binary, with "the next release" built with the test-only tag
+  `schemamig_synthetic` (one additive migration per schema; release builds never set it).
+- CI: `migration-checksums` (append-only against the merge target) and `schema-migrations-pg16`. Locally on PostgreSQL 16:
+
+  ```sh
+  docker run -d --rm --name m-pg16 -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55416:5432 postgres:16-alpine
+  MAGNETICO_TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:55416/postgres?sslmode=disable' MAGNETICO_TEST_REQUIRE_POSTGRES=1 \
+    go test -count=1 ./internal/schemamig/... ./persistence/migrations ./internal/ingest/pgqueue/migrations \
+    ./internal/opstats/migrations ./internal/web/webschema/migrations ./internal/migration/state/migrations
+  ```

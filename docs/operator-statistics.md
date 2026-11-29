@@ -80,6 +80,8 @@ The crawler receives its token in `MAGNETICO_CRAWL_INGEST_TOKEN`. Names are 1–
 | Symptom | Likely cause |
 |---|---|
 | "statistics schema not initialised" | run `migrate stats-schema-init`; ingestion is unaffected meanwhile |
+| statistics **pending** ("being upgraded by ingest") | the statistics schema has schema migrations that ingest of this release applies at start (or awaits its one-time adoption after an upgrade from 0.8.0-rc2): start or update ingest; the page shows the data again within a minute, without a web restart. With `MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE=false`, run `magnetico migrate schema up --schema magnetico_stats` |
+| "cannot be read by this version" | the statistics schema was migrated by a newer release (or a published migration was changed): update the web service; a schema is never downgraded |
 | Overview shows the instance **stale** or **unavailable** | the `ingest` process stopped or cannot reach PostgreSQL; check its log (one line per state change) |
 | Crawlers page: "ingest schema … not compatible" | an older development `magnetico_ingest` without the registry: reinitialise it as in `UPGRADE.md` (only that schema is dropped) |
 | Crawlers page: privileges named | the `web` role lacks the column grants in `docs/web-deployment.md` |
@@ -87,4 +89,4 @@ The crawler receives its token in `MAGNETICO_CRAWL_INGEST_TOKEN`. Names are 1–
 | Queue and storage figures frozen as "up" or shown unavailable after a clock correction on the `ingest` host | an `ingest` clock that was far ahead for a while: since this version a shared sample from a clock ahead of the writer is refused and a pinned marker heals by itself; keep the host clock synchronised (the dashboard shows a source far in the future as unavailable) |
 | `ingest` refuses to start naming a missing table or privilege | the ingest schema is incomplete or the role lacks `SELECT` on the registry; nothing is repaired automatically |
 
-The statistics never repair, upgrade or delete anything on their own, and nothing removes old aggregates in 0.8.0: the measured growth is about 8 MiB per year.
+The statistics never repair, downgrade or delete anything on their own (the schema is upgraded only by its versioned schema migrations, which ingest applies at start), and nothing removes old aggregates in 0.8.0: the measured growth is about 8 MiB per year.

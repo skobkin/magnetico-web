@@ -77,11 +77,13 @@ GoReleaser's changelog.
 | Step | What it checks |
 |---|---|
 | `merge-target` | a pull request is tested **merged** into its target branch (a conflict fails) |
+| `migration-checksums` | pull requests only: published schema migrations are immutable; every line of a `migrations/checksums.txt` at the merge target must still be there, in order (`ci/migration-checksums.sh`; lines may only be appended) |
 | `fmt`, `lint` | `golangci-lint fmt --diff` and `golangci-lint run` (0 issues) |
 | `vet`, `build` | `go vet` for both tag sets (`loadtest,diag` must stay compilable), a static build, `--version` |
 | `dockerfile-lint` | `hadolint` |
 | `frontend-selftest` | the Node self-tests of the administrator charts under three time zones; plain Node in an image pinned by version and digest, **only here**, never in a build of the product |
 | `test` | the whole suite (unit, PostgreSQL integration, real-binary end-to-end, security regression, fault injection) against a disposable PostgreSQL 17 with `MAGNETICO_TEST_REQUIRE_POSTGRES=1`, `-p 3`, `-timeout 20m`, and the skip census (a test skipped for a reason not on `ci/skip-allowlist.txt` fails the run); a pull request skips the migration end-to-end tests here |
+| `schema-migrations-pg16` | the schema migration tests against a `postgres:16-alpine` service (the production version): the `internal/schemamig` runner tests (locks, ambiguous COMMIT, rollback), the frozen RC2 baselines against their pinned catalogs, and the end-to-end RC2 adoption, upgrade, container-order, CLI, rollback, verify-only and read-only tests; after the lighter checks, before `migration-e2e` and `race` |
 | `migration-e2e` | pull requests only: the offline migrator's end-to-end tests (`TestFault*`, the `TestMigrate*BinarySmoke` tests, `TestImportWithReadOnlySourceRole`; the pattern `test` skips for a pull request), when the pull request touches `internal/migration`, `internal/app`, `cmd/magnetico`, `opflags`, `persistence`, `codec`, the test harness, `go.mod`/`go.sum` or `ci.yaml` |
 | `race` | the whole suite with `-race`, never for a pull request |
 | `govulncheck` | pinned v1.10.0 on the step's Go 1.27.4 toolchain, both tag sets |
@@ -90,7 +92,7 @@ GoReleaser's changelog.
 | `workflow-invariants` | `internal/repocheck` and the CI tools' tests: the workflow files' own security properties (no secret or privilege in `ci.yaml`, tag-only release, the release tag plus `latest`, the Go floor, ...) |
 
 Timing-sensitive suites run alone: `-p 3` is verified for a quiet agent and failures are never rerun, so `test` waits for
-lint, vet, build and the Dockerfile check, the lighter checks run after `test`, and `migration-e2e` (pull requests)
+lint, vet, build, the Dockerfile and checksum checks, the lighter checks run after `test`, then `schema-migrations-pg16`, and `migration-e2e` (pull requests)
 or `race` (everything else) last. No step depends on either: Woodpecker does not document what a required dependency
 on a step left out by its `when` does.
 

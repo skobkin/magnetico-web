@@ -131,7 +131,7 @@ Three independent freshness clocks decide what the web shows: instances (`snapsh
 
 ## 6. Schema `magnetico_stats` version 1
 
-Created by `magnetico migrate stats-schema-init` (idempotent, advisory lock, requires a verified `magneticod` v1, structural verification, fail closed, never repaired or upgraded). `ingest` and `web` start without it. The columns are fixed-width numerics and timestamps: **no `bytea`, no `text`, no JSON, no label, no foreign key** (the only `inet` is the last client address of a crawler).
+Created by `magnetico migrate stats-schema-init` (idempotent, advisory lock, requires an up-to-date `magneticod`, fail closed, never repaired or downgraded). *Amendment (#73, D9):* the schema is upgraded only by its versioned schema migrations (`internal/opstats/migrations`, history in `magnetico_stats.schema_migrations`), which ingest applies at startup when the schema exists (a failure disables statistics and ingestion continues); an existing 0.8.0-rc2 schema is adopted once after an exact structural verification. `ingest` and `web` start without it; while its migrations are pending, ingest keeps statistics disabled and the web pages say *pending*. The statistics columns are fixed-width numerics and timestamps: **no `bytea`, no `text`, no JSON, no label, no foreign key** (the only `inet` is the last client address of a crawler). The one exception is the migration bookkeeping table `schema_migrations` that every 0.8.0 schema has: migration identifiers, source-file checksums and release versions, never statistics; its columns are pinned by a test.
 
 | Table | Key | Content |
 |---|---|---|
@@ -191,7 +191,7 @@ Per-instance data (events, windows, cache, consumer statistics) is **summed** ac
 
 ## 10. Privacy rules
 
-1. No `bytea` or `text` column exists in `magnetico_stats`; no column holds a payload, info hash, name, path, credential or digest.
+1. No `bytea` or `text` column exists in the statistics tables of `magnetico_stats` (the migration bookkeeping table `schema_migrations` is the one pinned exception: identifiers, source-file checksums and versions only); no column holds a payload, info hash, name, path, credential or digest.
 2. A crawler is identified by its UUID; its `crawler_activity` row holds counts, byte totals, one address and timestamps, never a reference to a torrent.
 3. Only the last client address per crawler is stored, resolved by the right-most-untrusted rule of `MAGNETICO_INGEST_TRUSTED_PROXIES` (the TCP peer when none is configured), never a raw header.
 4. The administrator pages show crawler names, never tokens or digests; invitation codes and quarantine payloads and hashes are never shown (§ web-v1.md).

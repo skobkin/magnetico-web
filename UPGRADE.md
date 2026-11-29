@@ -54,6 +54,64 @@ before upgrading.
 entry is only an overview. `0.8.0-rc1` was rehearsed on a copy of a real 0.7.x installation
 ([report](docs/wip/real-data-migration-report-0.8.0-rc1.md)).
 
+### Upgrading an 0.8.0 installation (from 0.8.0-rc2 on): automatic schema migrations
+
+From the release after 0.8.0-rc2 on, an 0.8.0 installation upgrades by **pulling the new image and restarting the
+containers**, with Docker Compose or Watchtower. Nothing manual is needed with the default setup (both services connect
+as the owner of the database, [`docs/container.md`](docs/container.md)):
+
+- **ingest** applies the pending schema migrations of `magneticod`, `magnetico_ingest` and, when it exists,
+  `magnetico_stats` at start, before it serves; **web** applies those of `magnetico_web`. Each migration is one
+  transaction recorded in the schema's own `schema_migrations` table; `[ok]` is logged only after it committed.
+- **The first start on an 0.8.0-rc2 database adopts each schema once**: after an exact check of the 0.8.0-rc2 structure
+  it creates `schema_migrations` and records the RC2 baseline (`adopted`). Nothing else is created, altered or dropped,
+  and no row changes. A schema that is not exactly what 0.8.0-rc2 created is refused with its findings, never repaired.
+- **Update ingest first.** On the first upgrade from 0.8.0-rc2 only ingest adopts `magneticod`, so a new web that starts
+  first exits with `magneticod belongs to ingest …` and its restart policy (`restart: unless-stopped`) retries until the
+  new ingest has run. Either order converges once both run the new release; Watchtower needs no special configuration.
+  In later releases the web waits for ingest the same way only when the release changes `magneticod`; until ingest has
+  migrated `magnetico_stats`, the administrator section shows statistics as *pending*.
+- An old container that restarts after the database was migrated refuses it (a history written by a newer release):
+  update it. A schema is never downgraded automatically.
+- With several ingest instances, the first to take the schema migration lock migrates; the others wait (at most
+  `MAGNETICO_INGEST_SCHEMA_MIGRATE_WAIT`, default 10 minutes) and then find the schemas up to date.
+
+Check the result with `magnetico migrate schema status` (read-only; `--json` for scripts).
+
+**Restricted database roles.** Applying a migration needs `CREATE` on the schema and ownership of its tables. If your
+services connect with restricted roles:
+
+1. stop the services, then run `magnetico migrate schema up` with the owning role (`MAGNETICO_MIGRATE_DATABASE`);
+2. grant `SELECT` on the new history tables to the runtime roles — the web role on `magneticod.schema_migrations`,
+   `magnetico_web.schema_migrations` and (for the administrator section) `magnetico_stats.schema_migrations`; a
+   separate ingest queue role (`MAGNETICO_INGEST_QUEUE_DATABASE`) on `magnetico_ingest.schema_migrations` and
+   `magnetico_stats.schema_migrations` ([`docs/web-deployment.md`](docs/web-deployment.md) §4 has the updated block);
+3. start the services with `MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE=false` / `MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE=false`.
+   With automatic migration off, a schema that is not up to date (or awaits adoption) stops the service with the
+   command to run; statistics are disabled instead.
+
+**Rolling back.** A rollback is an explicit operator action, one named migration per command, newest first, always with
+the **newer** binary, **before** the older version is deployed:
+
+1. Stop both services **and any automated container updates** (Watchtower or similar) for the whole rollback. The
+   command refuses while other client sessions are connected (`--allow-other-sessions` overrides this best-effort check;
+   it cannot stop a service that connects a moment later).
+2. `magnetico migrate schema status` lists the applied migrations; `magnetico migrate schema down <migration-id>
+   --dry-run` shows what one rollback would do and what it destroys.
+3. `magnetico migrate schema down <migration-id>` reverses exactly that migration, which must be the latest applied one
+   of its schema. Repeating the same command is a harmless no-op; reversing the next migration needs a new command naming
+   it. If a service re-applied the migration in the meantime, the same command reverses it again.
+4. Deploy the older version.
+
+The 0.8.0-rc2 baselines are irreversible. **To return to 0.8.0-rc2 itself**, roll back every later migration, then remove
+each schema's history: `magnetico migrate schema down --drop-history --schema <schema>` (one schema per command; the
+exact RC2 structure is checked in the same transaction). 0.8.0-rc2 refuses any schema that still has `schema_migrations`.
+
+**Interrupted legacy imports.** An interrupted `migrate torrents` resumes with the new release; `magneticod` must be up to
+date first (`magnetico migrate schema up --schema magneticod`; it refuses while an import or another legacy command is
+running). An import interrupted under 0.8.0-rc2 **with deferred secondary indexes** cannot be adopted while its
+indexes are missing: finish it with 0.8.0-rc2, then upgrade.
+
 ### Only for installations of 0.8.0 development builds
 
 Skip this part when you upgrade from 0.7.x. It is for installations that ran a pre-release development build of 0.8.0,

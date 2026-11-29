@@ -1,8 +1,9 @@
 # Task 10 — automatic versioned schema migrations: implementation plan
 
-**Status:** revision 3, for owner review. Nothing here is implemented. Issue: #73 (release blocker for RC3). The
-crawler telemetry (#72) is the first intended user of the mechanism and starts only after this mechanism is
-implemented and validated.
+**Status:** revision 3, approved by the owner; **implemented**, awaiting the owner's review of the implementation
+([report](10-automatic-schema-migrations-report.md), which lists the rulings that deviate from this text). Issue: #73
+(release blocker for RC3). The crawler telemetry (#72) is the first intended user of the mechanism and starts only
+after the owner has accepted it.
 
 **Revision 3** applies the owner's review of revision 2. D10–D12 are approved, and the rollback CLI and
 identifier rules are owner decisions D13 and D14 (§16). Changes from revision 2:

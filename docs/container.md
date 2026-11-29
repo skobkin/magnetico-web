@@ -64,6 +64,10 @@ docker run --rm --network db --env-file ./migrate.env docker.io/skobkin/magnetic
 docker run --rm --network db --env-file ./migrate.env docker.io/skobkin/magnetico-web:0.8.0 migrate stats-schema-init   # optional: statistics for the administrator section
 ```
 
+Later upgrades need none of these: the services apply the schema migrations of a new release at start.
+`migrate schema status` (read-only), `migrate schema up` and `migrate schema down <migration-id>` are the manual
+path (restricted roles, rollback; `UPGRADE.md`).
+
 An older **development** `magnetico_ingest` schema without the `crawlers` table is refused, never repaired; see
 `UPGRADE.md` ("Reinitialising an older development ingest schema").
 
@@ -130,8 +134,15 @@ networks:
   db: { external: true }
 ```
 
-Both services verify their schema read-only at start and **fail closed** when it is missing, unsupported or the role
-lacks privileges (exit 1, a fixed message, no credentials). An unknown `MAGNETICO_WEB_*` / `MAGNETICO_INGEST_*` variable
+At start, ingest applies the pending schema migrations of `magneticod`, `magnetico_ingest` and `magnetico_stats`, and web
+those of `magnetico_web` (automatic schema migration, on by default; the first start on an 0.8.0-rc2 database adopts
+each schema once). Both then check their schemas read-only and **fail closed** when one is missing, behind (the web while
+ingest has not migrated `magneticod` yet), from a newer release, or the role lacks privileges (exit 1, a fixed message,
+no credentials); `restart: unless-stopped` retries, so an upgrade converges in either container order (ingest first is
+the documented order, `UPGRADE.md`). `MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE=false` / `MAGNETICO_WEB_SCHEMA_AUTO_MIGRATE=false`
+turn the migration off for restricted roles, which then run `migrate schema up` with the owning role;
+`…_SCHEMA_MIGRATE_LOCK_TIMEOUT` (default `5s`, each migration transaction, retried 3 times) and `…_SCHEMA_MIGRATE_WAIT`
+(default `10m`, the wait for another instance's migration) bound the waits. An unknown `MAGNETICO_WEB_*` / `MAGNETICO_INGEST_*` variable
 stops the service at start with the list of known ones. By default both connect with the same account, the owner of
 the database ([`web-deployment.md`](web-deployment.md) §4).
 

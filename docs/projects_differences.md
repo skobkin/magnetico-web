@@ -1,6 +1,6 @@
 # How Magnetico Web 0.8.0 differs from `boramalper/magnetico` and `tgragnato/magnetico`
 
-**Last updated: 2026-11-25.**
+**Last updated: 2026-11-29.**
 
 This page explains what the unified Go implementation in this repository (Magnetico Web **0.8.0**, still unreleased at the date above) does differently from the two projects it descends from, and why. It describes **implemented behaviour only**. Things that are planned, researched or deliberately refused are listed separately in [§9](#9-non-goals-and-deferred-topics) and are not promises.
 
@@ -77,7 +77,7 @@ The lineage above is the history of the *code*. The system the maintainer runs i
 | File browsing | whole list on one page | whole list on one page | backend-selected **complete tree** or **paginated directories**, positional directory paths |
 | API | REST (SwaggerHub-documented) | upstream `/api/v0.1` | REST **API v2** (bearer tokens, embedded OpenAPI 3.2); legacy JSON API **not** restored |
 | Feeds | none | RSS | RSS **v2** (own token) and **v1** kept for existing clients |
-| Schema changes | automatic migration in the crawler | automatic migration v0→v1 | **never automatic**: explicit `schema-init` commands; fail closed |
+| Schema changes | automatic migration in the crawler | automatic migration v0→v1 | explicit `schema-init` for new schemas; then **automatic versioned schema migrations** of existing 0.8.0 schemas at service start (immutable, checksummed migrations with a per-schema history, advisory locks, one transaction each; opt-out; explicit single-step rollback); never applied to a legacy layout, never repairing, never downgrading |
 | Moving old data | — | — | offline `migrate torrents` (checkpointed, resumable) and `migrate users` (one transaction: all or nothing, not resumable), two verifications, forensic export |
 | Deployment | binaries, Docker images | OCI image on GHCR | native Linux (amd64, arm64) binaries on Forgejo releases and **one universal multi-platform OCI image** (`docker.io/skobkin/magnetico-web`, `ghcr.io/skobkin/magnetico-web`, user `10001:10001`, every subcommand); build and publication **configured and verified locally, nothing published yet** |
 
@@ -240,6 +240,38 @@ flowchart LR
 **Why.** The data (millions of rows, found over years) cannot be re-crawled quickly, and the user accounts must keep working.
 
 **Trade-offs.** The migration is **offline** (the legacy application must stop writing), it needs a fresh target, and the destructive options are guarded by plan digests and confirmation flags. After ingest has stored its first new torrent, the migration's own cleanup is no longer possible (a documented gate), and re-verifying against the source is no longer meaningful.
+
+### Versioned schema migrations (from the release after 0.8.0-rc2)
+
+**What changed.** The legacy data migration above is separate from upgrading the 0.8.0 schemas themselves. Each schema
+(`magneticod`, `magnetico_ingest`, `magnetico_stats`, `magnetico_web`, the temporary `magnetico_migration`) has an ordered
+list of migrations compiled into the binary, whose first entry is a frozen copy of the 0.8.0-rc2 structure, and a
+`schema_migrations` history table. The owning service applies the pending migrations at start (ingest the first three, web its
+own, the legacy commands that write their state the operational schema), each in one transaction with its history row, under
+a session advisory lock on a dedicated connection; an existing 0.8.0-rc2 schema is adopted once after an exact structural
+check. `migrate schema status|up|down` is the manual path; a rollback reverses exactly one named migration.
+
+```mermaid
+flowchart LR
+  BIN["magnetico binary<br/>embedded migrations<br/>(RC2 baseline + later ones)"] --> ING["ingest start"]
+  BIN --> WEBS["web start"]
+  BIN --> CLI2["migrate schema up / down<br/>legacy commands (magnetico_migration)"]
+  ING -->|"SchemaMigrate lock,<br/>one transaction per migration"| H1[("magneticod / magnetico_ingest /<br/>magnetico_stats .schema_migrations")]
+  WEBS -->|"SchemaMigrate lock"| H2[("magnetico_web.schema_migrations")]
+  CLI2 --> H1
+  CLI2 --> H2
+  WEBS -. "checks only (exits while behind)" .-> H1
+```
+
+**Why.** Watchtower-style deployments update containers without an operator at the console; an upgrade must not need
+manual DDL or recreating a schema that holds production data. Upstream's automatic migrations, by contrast, rewrote legacy
+layouts in place at crawler start, which this project refuses for legacy data.
+
+**Trade-offs.** The services' database role needs `CREATE` on and ownership of their schemas for the automatic path
+(restricted roles turn it off and run `migrate schema up` by hand). After the one-time adoption, startup compares the
+history, not the full structure, so a manual change to a migrated schema is no longer detected at startup. Mixed versions
+are not supported: during a staggered update a container can restart-loop until all run the same release. Every migration
+of a shared schema must be additive (expand first, contract later), a rule checked in review, not by the code.
 
 ---
 

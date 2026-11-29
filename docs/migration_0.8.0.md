@@ -88,6 +88,24 @@ must not change underneath them:
   complete**: do not start it, and do not register or start crawlers, before §10. Never run `magnetico dev
   seed-torrents` against this database. `web`, the `web user …` commands and the user migration never write torrents.
 
+**Legacy data migration and schema migrations are different things.** This guide is the *legacy data migration*: the
+one-time, explicit, offline transfer from the PHP version (`migrate torrents`, `verify-decode`, `verify-content`,
+`users`, `errors export`, `cleanup`). *Schema initialisation* (`migrate *-schema-init`) creates the 0.8.0 schemas.
+*Schema migrations* upgrade existing 0.8.0 schemas between releases: the services apply them at start and
+`migrate schema up` applies them by hand; a *schema rollback* (`migrate schema down <migration-id>`) reverses one named
+migration (`UPGRADE.md`). How they meet:
+
+- A legacy command holds the migration run lock for its whole run. A schema migration of `magneticod` or
+  `magnetico_migration` is postponed while one runs (the service exits and its restart policy retries; `migrate schema
+  up` refuses), and a legacy command started during such a schema migration refuses with `another migration run or a
+  schema migration holds the lock`.
+- The legacy commands that write their own state (`torrents`, `torrents retry-errors`, `verify-decode`, `verify-content`)
+  apply the pending schema migrations of `magnetico_migration` themselves, under their own lock; `errors export`, the
+  `cleanup` preview, `users --dry-run`, `users verify` and `migrate schema status` never write, adopt or migrate.
+- `ingest` refuses an incomplete import before it migrates anything. Between an interruption and a resume you may run
+  `migrate schema up --schema magneticod` with the newer release and resume with it; an older binary refuses a schema
+  migrated by a newer one.
+
 ## 3. Prerequisites and decisions
 
 ### 3.1 Inventory
