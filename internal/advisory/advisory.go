@@ -40,6 +40,11 @@ const (
 	StatsSchemaInit int64 = 7881644658832750191
 	// WebSchemaInit serialises `migrate web-schema-init` (transaction).
 	WebSchemaInit int64 = 7881644658832750192
+	// SchemaMigrate serialises every schema migration, schema rollback and
+	// schema initialisation (internal/schemamig, session), held on a dedicated
+	// connection for the whole run. Lock order: MigrationRun → SchemaMigrate →
+	// the transaction keys above.
+	SchemaMigrate int64 = 7881644658832750193
 )
 
 // MigrationRun is the torrent migrator's run lock, held on a dedicated
