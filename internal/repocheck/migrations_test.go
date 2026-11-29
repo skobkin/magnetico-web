@@ -1,0 +1,168 @@
+package repocheck
+
+import (
+	"go/ast"
+	"go/build"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/skobkin/magnetico-web/internal/testkit"
+)
+
+// migrationPackages finds every schema migrations package: a directory named
+// migrations holding migrations.go.
+func migrationPackages(t *testing.T) []string {
+	t.Helper()
+	root := testkit.ModuleRoot(t)
+	var dirs []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".superpowers", ".claude", "third_party", "dist", "node_modules":
+				return filepath.SkipDir
+			}
+			if d.Name() == "migrations" {
+				if _, err := os.Stat(filepath.Join(path, "migrations.go")); err == nil {
+					dirs = append(dirs, path)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) != 5 {
+		t.Fatalf("found %d migrations packages, expected 5 (one per schema): %v", len(dirs), dirs)
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+func migrationFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "2*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatalf("%s has no migration file", dir)
+	}
+	return files
+}
+
+// allowedImports are what a migration file may import besides the standard
+// library.
+var allowedImports = map[string]bool{
+	"github.com/jackc/pgx/v5":                             true,
+	"github.com/jackc/pgx/v5/pgconn":                      true,
+	"github.com/skobkin/magnetico-web/internal/schemamig": true,
+}
+
+// allowedHelpers are the frozen schemamig helpers (D12) and the fields of Def.
+var allowedHelpers = map[string]bool{
+	"Def": true, "SQL": true, "Irreversible": true, "Func": true,
+	"ID": true, "Description": true, "Up": true, "Down": true, "DataLoss": true,
+}
+
+// TestMigrationFilesReferOnlyToThemselves type-checks every migrations package
+// and proves that each migration file refers only to its own declarations,
+// the standard library, pgx/pgconn and the frozen schemamig helpers (plus the
+// package's register function). A migration that read another package's
+// definitions (opstats.WindowMetricNames, a DDL list) could change behaviour
+// without changing its file, and so without changing its checksum.
+func TestMigrationFilesReferOnlyToThemselves(t *testing.T) {
+	for _, dir := range migrationPackages(t) {
+		fset := token.NewFileSet()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var files []*ast.File
+		for _, e := range entries {
+			n := e.Name()
+			if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, filepath.Join(dir, n), nil, parser.ParseComments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, f)
+		}
+		info := &types.Info{Uses: map[*ast.Ident]types.Object{}}
+		conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+		pkg, err := conf.Check(dir, fset, files, info)
+		if err != nil {
+			t.Fatalf("type-checking %s: %v", dir, err)
+		}
+		for _, f := range files {
+			name := filepath.Base(fset.Position(f.Pos()).Filename)
+			if !strings.HasPrefix(name, "2") {
+				continue
+			}
+			for _, imp := range f.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				if !allowedImports[p] && strings.Contains(strings.SplitN(p, "/", 2)[0], ".") {
+					t.Errorf("%s imports %s", name, p)
+				}
+			}
+			for id, obj := range info.Uses {
+				if fset.Position(id.Pos()).Filename != fset.Position(f.Pos()).Filename || obj.Pkg() == nil {
+					continue // another file, or a predeclared identifier
+				}
+				switch {
+				case obj.Pkg() == pkg:
+					if obj.Parent() == pkg.Scope() && fset.Position(obj.Pos()).Filename != fset.Position(f.Pos()).Filename && obj.Name() != "register" {
+						t.Errorf("%s refers to %s, declared in another file of its package", name, obj.Name())
+					}
+				case obj.Pkg().Path() == "github.com/skobkin/magnetico-web/internal/schemamig":
+					if !allowedHelpers[obj.Name()] {
+						t.Errorf("%s uses schemamig.%s; only Def, SQL, Irreversible and Func are frozen helpers", name, obj.Name())
+					}
+				case allowedImports[obj.Pkg().Path()] || !strings.Contains(strings.SplitN(obj.Pkg().Path(), "/", 2)[0], "."):
+				default:
+					t.Errorf("%s refers to %s.%s", name, obj.Pkg().Path(), obj.Name())
+				}
+			}
+		}
+	}
+}
+
+// TestMigrationFilesBuildOnEveryPlatform: a description ending in a GOOS or
+// GOARCH word (_linux, _arm64) or in _test would turn the file name into a
+// build constraint, and a //go:build line would do the same.
+func TestMigrationFilesBuildOnEveryPlatform(t *testing.T) {
+	platforms := [][2]string{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}, {"windows", "amd64"}, {"freebsd", "amd64"}, {"linux", "riscv64"}}
+	for _, dir := range migrationPackages(t) {
+		for _, path := range migrationFiles(t, dir) {
+			name := filepath.Base(path)
+			if strings.HasSuffix(name, "_test.go") {
+				t.Errorf("%s is a test file name", name)
+			}
+			for _, p := range platforms {
+				ctx := build.Default
+				ctx.GOOS, ctx.GOARCH = p[0], p[1]
+				ctx.BuildTags = nil
+				ok, err := ctx.MatchFile(dir, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !ok {
+					t.Errorf("%s is not built on %s/%s", name, p[0], p[1])
+				}
+			}
+		}
+	}
+}

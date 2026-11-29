@@ -1,0 +1,51 @@
+{
+  "schema": "magneticod",
+  "relations": [
+    "schema_version kind=r persistence=p rls=false options=",
+    "torrent_file_blobs kind=r persistence=p rls=false options=",
+    "torrents kind=r persistence=p rls=false options="
+  ],
+  "columns": [
+    "schema_version.001 version integer not null",
+    "schema_version.002 applied_on timestamp with time zone not null default now()",
+    "torrent_file_blobs.001 torrent_id integer not null",
+    "torrent_file_blobs.002 data bytea not null",
+    "torrents.001 id integer not null identity=d",
+    "torrents.002 info_hash bytea not null",
+    "torrents.003 name text not null",
+    "torrents.004 total_size bigint not null",
+    "torrents.005 discovered_on bigint not null",
+    "torrents.006 file_count integer not null"
+  ],
+  "constraints": [
+    "schema_version.schema_version_pkey p deferrable=false validated=true PRIMARY KEY (version)",
+    "torrent_file_blobs.torrent_file_blobs_data_check c deferrable=false validated=true CHECK ((octet_length(data) \u003e= 2))",
+    "torrent_file_blobs.torrent_file_blobs_pkey p deferrable=false validated=true PRIMARY KEY (torrent_id)",
+    "torrent_file_blobs.torrent_file_blobs_torrent_id_fkey f deferrable=false validated=true FOREIGN KEY (torrent_id) REFERENCES magneticod.torrents(id) ON DELETE CASCADE",
+    "torrents.torrents_discovered_on_check c deferrable=false validated=true CHECK ((discovered_on \u003e 0))",
+    "torrents.torrents_file_count_check c deferrable=false validated=true CHECK ((file_count \u003e 0))",
+    "torrents.torrents_info_hash_key u deferrable=false validated=true UNIQUE (info_hash)",
+    "torrents.torrents_pkey p deferrable=false validated=true PRIMARY KEY (id)",
+    "torrents.torrents_total_size_check c deferrable=false validated=true CHECK ((total_size \u003e 0))"
+  ],
+  "indexes": [
+    "schema_version.schema_version_pkey valid=true CREATE UNIQUE INDEX schema_version_pkey ON magneticod.schema_version USING btree (version)",
+    "torrent_file_blobs.torrent_file_blobs_pkey valid=true CREATE UNIQUE INDEX torrent_file_blobs_pkey ON magneticod.torrent_file_blobs USING btree (torrent_id)",
+    "torrents.idx_torrents_discovered_on valid=true CREATE INDEX idx_torrents_discovered_on ON magneticod.torrents USING btree (discovered_on)",
+    "torrents.idx_torrents_name_gin_trgm valid=true CREATE INDEX idx_torrents_name_gin_trgm ON magneticod.torrents USING gin (name public.gin_trgm_ops)",
+    "torrents.idx_torrents_total_size valid=true CREATE INDEX idx_torrents_total_size ON magneticod.torrents USING btree (total_size)",
+    "torrents.torrents_info_hash_key valid=true CREATE UNIQUE INDEX torrents_info_hash_key ON magneticod.torrents USING btree (info_hash)",
+    "torrents.torrents_pkey valid=true CREATE UNIQUE INDEX torrents_pkey ON magneticod.torrents USING btree (id)"
+  ],
+  "triggers": null,
+  "functions": null,
+  "sequences": [
+    "torrents_id_seq integer start=1 inc=1 min=1 max=2147483647 cycle=false owned_by=torrents.id"
+  ],
+  "comments": null,
+  "rows": [
+    "schema_version rows=1 md5=c4ca4238a0b923820dcc509a6f75849b",
+    "torrent_file_blobs rows=0 md5=",
+    "torrents rows=0 md5="
+  ]
+}

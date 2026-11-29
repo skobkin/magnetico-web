@@ -1,0 +1,93 @@
+{
+  "schema": "magnetico_ingest",
+  "relations": [
+    "crawlers kind=r persistence=p rls=false options=",
+    "ingest_version kind=r persistence=p rls=false options=",
+    "quarantine kind=r persistence=p rls=false options=",
+    "queue kind=r persistence=p rls=false options=autovacuum_vacuum_scale_factor=0.02,autovacuum_vacuum_threshold=200,autovacuum_vacuum_cost_delay=2",
+    "usage kind=r persistence=p rls=false options="
+  ],
+  "columns": [
+    "crawlers.001 crawler_id uuid not null",
+    "crawlers.002 name text not null",
+    "crawlers.003 token_hash bytea not null",
+    "crawlers.004 enabled boolean not null default true",
+    "crawlers.005 created_at timestamp with time zone not null default now()",
+    "crawlers.006 token_rotated_at timestamp with time zone",
+    "crawlers.007 disabled_at timestamp with time zone",
+    "ingest_version.001 version integer not null",
+    "quarantine.001 id bigint not null identity=a",
+    "quarantine.002 info_hash bytea not null",
+    "quarantine.003 format smallint not null",
+    "quarantine.004 payload bytea not null",
+    "quarantine.005 payload_bytes integer not null",
+    "quarantine.006 reason_code text not null",
+    "quarantine.007 detail text",
+    "quarantine.008 attempts integer not null",
+    "quarantine.009 received_at timestamp with time zone not null",
+    "quarantine.010 quarantined_at timestamp with time zone not null default now()",
+    "queue.001 id bigint not null identity=a",
+    "queue.002 info_hash bytea not null",
+    "queue.003 format smallint not null",
+    "queue.004 payload bytea not null",
+    "queue.005 payload_bytes integer not null",
+    "queue.006 received_at timestamp with time zone not null default now()",
+    "queue.007 attempts integer not null default 0",
+    "queue.008 next_attempt_at timestamp with time zone not null default now()",
+    "queue.009 last_error_code text",
+    "usage.001 id smallint not null",
+    "usage.002 used_bytes bigint not null"
+  ],
+  "constraints": [
+    "crawlers.crawlers_name_format c deferrable=false validated=true CHECK ((((char_length(name) \u003e= 1) AND (char_length(name) \u003c= 64)) AND (name ~ '^[A-Za-z0-9][A-Za-z0-9._-]*$'::text)))",
+    "crawlers.crawlers_pkey p deferrable=false validated=true PRIMARY KEY (crawler_id)",
+    "crawlers.crawlers_token_hash_key u deferrable=false validated=true UNIQUE (token_hash)",
+    "crawlers.crawlers_token_hash_len c deferrable=false validated=true CHECK ((octet_length(token_hash) = 32))",
+    "ingest_version.ingest_version_pkey p deferrable=false validated=true PRIMARY KEY (version)",
+    "quarantine.quarantine_payload_bytes_check c deferrable=false validated=true CHECK ((payload_bytes \u003e= 0))",
+    "quarantine.quarantine_pkey p deferrable=false validated=true PRIMARY KEY (id)",
+    "queue.queue_info_hash_key u deferrable=false validated=true UNIQUE (info_hash)",
+    "queue.queue_payload_bytes_check c deferrable=false validated=true CHECK ((payload_bytes \u003e= 0))",
+    "queue.queue_pkey p deferrable=false validated=true PRIMARY KEY (id)",
+    "usage.usage_id_check c deferrable=false validated=true CHECK ((id = 1))",
+    "usage.usage_pkey p deferrable=false validated=true PRIMARY KEY (id)",
+    "usage.usage_used_bytes_check c deferrable=false validated=true CHECK ((used_bytes \u003e= 0))"
+  ],
+  "indexes": [
+    "crawlers.crawlers_name_lower valid=true CREATE UNIQUE INDEX crawlers_name_lower ON magnetico_ingest.crawlers USING btree (lower(name))",
+    "crawlers.crawlers_pkey valid=true CREATE UNIQUE INDEX crawlers_pkey ON magnetico_ingest.crawlers USING btree (crawler_id)",
+    "crawlers.crawlers_token_hash_key valid=true CREATE UNIQUE INDEX crawlers_token_hash_key ON magnetico_ingest.crawlers USING btree (token_hash)",
+    "ingest_version.ingest_version_pkey valid=true CREATE UNIQUE INDEX ingest_version_pkey ON magnetico_ingest.ingest_version USING btree (version)",
+    "quarantine.quarantine_pkey valid=true CREATE UNIQUE INDEX quarantine_pkey ON magnetico_ingest.quarantine USING btree (id)",
+    "queue.queue_info_hash_key valid=true CREATE UNIQUE INDEX queue_info_hash_key ON magnetico_ingest.queue USING btree (info_hash)",
+    "queue.queue_pkey valid=true CREATE UNIQUE INDEX queue_pkey ON magnetico_ingest.queue USING btree (id)",
+    "usage.usage_pkey valid=true CREATE UNIQUE INDEX usage_pkey ON magnetico_ingest.usage USING btree (id)"
+  ],
+  "triggers": [
+    "quarantine.quarantine_no_payload_update CREATE TRIGGER quarantine_no_payload_update BEFORE UPDATE OF payload_bytes, payload ON magnetico_ingest.quarantine FOR EACH ROW EXECUTE FUNCTION magnetico_ingest.reject_mutation()",
+    "quarantine.quarantine_no_truncate CREATE TRIGGER quarantine_no_truncate BEFORE TRUNCATE ON magnetico_ingest.quarantine FOR EACH STATEMENT EXECUTE FUNCTION magnetico_ingest.reject_mutation()",
+    "quarantine.quarantine_usage_del CREATE TRIGGER quarantine_usage_del AFTER DELETE ON magnetico_ingest.quarantine REFERENCING OLD TABLE AS oldtab FOR EACH STATEMENT EXECUTE FUNCTION magnetico_ingest.usage_sub()",
+    "quarantine.quarantine_usage_ins CREATE TRIGGER quarantine_usage_ins AFTER INSERT ON magnetico_ingest.quarantine REFERENCING NEW TABLE AS newtab FOR EACH STATEMENT EXECUTE FUNCTION magnetico_ingest.usage_add()",
+    "queue.queue_no_payload_update CREATE TRIGGER queue_no_payload_update BEFORE UPDATE OF payload_bytes, payload ON magnetico_ingest.queue FOR EACH ROW EXECUTE FUNCTION magnetico_ingest.reject_mutation()",
+    "queue.queue_no_truncate CREATE TRIGGER queue_no_truncate BEFORE TRUNCATE ON magnetico_ingest.queue FOR EACH STATEMENT EXECUTE FUNCTION magnetico_ingest.reject_mutation()",
+    "queue.queue_usage_del CREATE TRIGGER queue_usage_del AFTER DELETE ON magnetico_ingest.queue REFERENCING OLD TABLE AS oldtab FOR EACH STATEMENT EXECUTE FUNCTION magnetico_ingest.usage_sub()",
+    "queue.queue_usage_ins CREATE TRIGGER queue_usage_ins AFTER INSERT ON magnetico_ingest.queue REFERENCING NEW TABLE AS newtab FOR EACH STATEMENT EXECUTE FUNCTION magnetico_ingest.usage_add()"
+  ],
+  "functions": [
+    "reject_mutation CREATE OR REPLACE FUNCTION magnetico_ingest.reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN RAISE EXCEPTION 'magnetico_ingest: % on %.% is not allowed (it would desynchronise usage accounting)', TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME; END $function$",
+    "usage_add CREATE OR REPLACE FUNCTION magnetico_ingest.usage_add() RETURNS trigger LANGUAGE plpgsql AS $function$ DECLARE d BIGINT; BEGIN SELECT COALESCE(SUM(payload_bytes), 0) INTO d FROM newtab; IF d \u003c\u003e 0 THEN UPDATE magnetico_ingest.usage SET used_bytes = used_bytes + d WHERE id = 1; END IF; RETURN NULL; END $function$",
+    "usage_sub CREATE OR REPLACE FUNCTION magnetico_ingest.usage_sub() RETURNS trigger LANGUAGE plpgsql AS $function$ DECLARE d BIGINT; BEGIN SELECT COALESCE(SUM(payload_bytes), 0) INTO d FROM oldtab; IF d \u003c\u003e 0 THEN UPDATE magnetico_ingest.usage SET used_bytes = used_bytes - d WHERE id = 1; END IF; RETURN NULL; END $function$"
+  ],
+  "sequences": [
+    "quarantine_id_seq bigint start=1 inc=1 min=1 max=9223372036854775807 cycle=false owned_by=quarantine.id",
+    "queue_id_seq bigint start=1 inc=1 min=1 max=9223372036854775807 cycle=false owned_by=queue.id"
+  ],
+  "comments": null,
+  "rows": [
+    "crawlers rows=0 md5=",
+    "ingest_version rows=1 md5=c4ca4238a0b923820dcc509a6f75849b",
+    "quarantine rows=0 md5=",
+    "queue rows=0 md5=",
+    "usage rows=1 md5=3baf8cec88b311ae39cfdace853cee96"
+  ]
+}
