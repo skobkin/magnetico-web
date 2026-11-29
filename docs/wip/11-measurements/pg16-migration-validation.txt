@@ -1,21 +1,30 @@
-# PostgreSQL 16 focused validation of the telemetry migration (PostgreSQL 16.16 on x86_64-pc-linux-musl), head b11bc673, 2026-11-29T05:10:21Z
---- PASS: TestInitSchemaIsIdempotentAndNonDestructive (0.32s)
---- PASS: TestNoColumnCanHoldPayloadHashTokenOrCode (0.25s)
---- PASS: TestLivingDefinitionsMatchTheMigrations (0.47s)
---- PASS: TestRC2StatisticsAreAdoptedWithTheirRows (0.49s)
+# PostgreSQL 16 focused validation of the telemetry migration (PostgreSQL 16.16 on x86_64-pc-linux-musl), head 385e2886, 2026-11-29T15:25:31Z
+# go test -count=1 -v -run '<the tests below>' ./internal/opstats/ ./internal/opstats/migrations/ ./internal/ingest/telemetry/ ./internal/e2e/cli/ (supersedes the record at b11bc673: the migration was regenerated in review round 2)
+--- PASS: TestInitSchemaIsIdempotentAndNonDestructive (0.51s)
+--- PASS: TestNoColumnCanHoldPayloadHashTokenOrCode (0.30s)
+--- PASS: TestLivingDefinitionsMatchTheMigrations (0.54s)
+--- PASS: TestRC2StatisticsAreAdoptedWithTheirRows (0.60s)
 --- PASS: TestTelemetryTablesFollowTheInventory (0.00s)
---- PASS: TestTelemetryColumnTypePin (0.22s)
---- PASS: TestTelemetryChecksRefuseOutOfRangeRows (0.24s)
---- PASS: TestTelemetryMigrationUpDownUp (0.36s)
---- PASS: TestPrivilegeGroupsAreIndependent (0.27s)
-ok  	github.com/skobkin/magnetico-web/internal/opstats	2.621s
+--- PASS: TestTelemetryColumnTypePin (0.26s)
+--- PASS: TestTelemetryChecksRefuseOutOfRangeRows (0.35s)
+--- PASS: TestTelemetryMigrationUpDownUp (0.49s)
+--- PASS: TestPrivilegeGroupsAreIndependent (0.29s)
+ok  	github.com/skobkin/magnetico-web/internal/opstats	3.370s
 --- PASS: TestSetIsValidAndPinned (0.00s)
 --- PASS: TestBaselineDDLDigestIsPinned (0.00s)
---- PASS: TestBaselineEqualsTheRC2Catalog (0.18s)
---- PASS: TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges (0.15s)
---- PASS: TestFrozenVerifierIsStrict (0.35s)
-ok  	github.com/skobkin/magnetico-web/internal/opstats/migrations	0.684s
---- PASS: TestRC2DatabaseUpgradesWithEveryRowKept (2.34s)
---- PASS: TestRollbackLetsThePreviousVersionStart (2.17s)
---- PASS: TestMigrateStatsSchemaInitBinary (0.42s)
-ok  	github.com/skobkin/magnetico-web/internal/e2e/cli	4.948s
+--- PASS: TestBaselineEqualsTheRC2Catalog (0.32s)
+--- PASS: TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges (0.25s)
+--- PASS: TestFrozenVerifierIsStrict (0.42s)
+ok  	github.com/skobkin/magnetico-web/internal/opstats/migrations	1.001s
+--- PASS: TestStoreMatchesTheModel (8.66s)
+--- PASS: TestReactivationRespectsTheLiveCap (0.32s)
+--- PASS: TestLivenessUsesEachSessionsOwnInterval (1.49s)
+--- PASS: TestDatabaseRateWindow (0.41s)
+--- PASS: TestRateWindowAfterAClockStepBack (0.43s)
+ok  	github.com/skobkin/magnetico-web/internal/ingest/telemetry	11.318s
+--- PASS: TestRC2DatabaseUpgradesWithEveryRowKept (3.06s)
+--- PASS: TestSchemaMigrationCLI (2.03s)
+--- PASS: TestRollbackLetsThePreviousVersionStart (1.25s)
+--- PASS: TestVerifyOnlyAndRestrictedRoles (1.27s)
+--- PASS: TestMigrateStatsSchemaInitBinary (0.41s)
+ok  	github.com/skobkin/magnetico-web/internal/e2e/cli	8.060s

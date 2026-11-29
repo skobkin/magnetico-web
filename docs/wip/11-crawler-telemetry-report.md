@@ -5,8 +5,9 @@ specification and plan revision 3 ([spec](11-crawler-telemetry-spec.md), [plan](
 The normative contract is [`docs/specs/crawler-telemetry-v1.md`](../specs/crawler-telemetry-v1.md). The owner's
 first implementation review accepted rulings R-1 to R-7 and deviations D2 and D4–D7, accepted D1 and D3 as
 **partial qualification only** (active-crawler throughput and resource use are deferred to the RC3 production soak),
-and required four corrections; they are applied (§7). No tag, no image, no publication; no production database was
-used.
+and required four corrections; they are applied (§7). The second review accepted the independent code-review fixes
+of `d2c92ca9` and required five more corrections; they are applied (§8). No tag, no image, no publication; no
+production database was used.
 
 ## 1. What was built, step by step
 
@@ -21,7 +22,10 @@ used.
 | 7 | `b11bc673` | The normative contract, the amendments of spec §13 and a documentation test (contract names = inventory) |
 | 8 | `1f23c2d4` | Local validation per the owner's policy (§4); one test scope fix found by it |
 | 9 | `05f0ecc2` | Qualification C1–C8 (§3), measurement harnesses (build tag `loadtest`), this report |
-| 10 | this commit | The four review corrections (§7) |
+| 10 | `de374b26` | The four review corrections of round 1 (§7) |
+| 11 | `d2c92ca9` | The independent code-review fixes (accepted in round 2) |
+| 12 | `385e2886` | The five review corrections of round 2 (§8), including the regenerated telemetry migration |
+| 13 | this commit | The PostgreSQL 16 and 17 migration validation records of the regenerated migration; this report |
 
 ## 2. Rulings for the owner
 
@@ -76,8 +80,8 @@ No synthetic DHT harness is built for this PR (owner's decision).
 
 ## 4. Validation (owner policy: PostgreSQL 17 in CI, focused PostgreSQL 16 locally, full and race suites in CI)
 
-Run locally before the review corrections of §7, every one green (§7 lists what was run again on the final head after
-them; the PostgreSQL 16 record names head `b11bc673`):
+Run locally before the review corrections of §7, every one green (§7 and §8 list what was run again after them; the
+PostgreSQL 16 and 17 migration records now name head `385e2886`, after the migration was regenerated):
 
 - `go build ./...`, `go vet ./...`, `go vet -tags loadtest,diag ./...`, `go vet -tags telemetrygen ./internal/opstats/`;
 - `golangci-lint fmt --diff ./...` and `golangci-lint run ./...` (0 issues);
@@ -89,7 +93,8 @@ them; the PostgreSQL 16 record names head `b11bc673`):
   `TestVerifyOnlyAndRestrictedRoles`, `TestSchemaUpDiagnostics`, `TestMigrateStatsSchemaInitBinary`);
 - the front-end self-tests (`node:22-alpine`, 32 tests, 4 of them new);
 - the focused PostgreSQL 16.16 validation: up, down, up; RC2 adoption followed by the telemetry migration; the
-  end-to-end upgrade and rollback ([`11-measurements/pg16-migration-validation.txt`](11-measurements/pg16-migration-validation.txt));
+  end-to-end upgrade and rollback ([`11-measurements/pg16-migration-validation.txt`](11-measurements/pg16-migration-validation.txt)),
+  repeated on 16.16 and 17.12 for the regenerated migration in round 2 (§8);
 - `govulncheck ./...` with Go 1.27.4: no vulnerabilities; `go.mod` and `go.sum` are unchanged.
 
 Not run locally, by the policy: the full suite, the race suite and the whole migration end-to-end group. CI runs
@@ -107,7 +112,8 @@ them on PostgreSQL 17.
 
 1. Rulings R-1 to R-7: accepted in review.
 2. Deviations: D2 and D4–D7 accepted; D1 and D3 accepted as partial qualification only.
-3. Remaining: review of the corrections in §7, then the merge of PR #77. There is still no RC3 tag.
+3. Round 2: the code-review fixes of `d2c92ca9` accepted; five corrections required and applied (§8).
+4. Remaining: review of the corrections in §8, then the merge of PR #77. There is still no RC3 tag.
 
 ## 7. Review corrections (round 1)
 
@@ -126,3 +132,23 @@ and need no change: rates and means are `float64` divisions guarded by a positiv
 Validation of the corrections, by the owner's policy: `go build ./...`, both `go vet` tag sets, the lint gate
 (0 issues) and the affected packages on PostgreSQL 17.12 (`internal/ingest/...`, `internal/web/...`,
 `internal/opstats/...`, `internal/telemetry/...`, `internal/crawler/...`). The full and race suites are left to CI.
+
+## 8. Review corrections (round 2)
+
+| # | Required | Change | Tests |
+|---|---|---|---|
+| 1 | Decouple the database rate window from the clamped receipt time; reset it on a backward clock step; keep the in-process limiter; amend I8 | The report transaction reads the receipt time `GREATEST(clock, last_received_at + 1 µs)` and the database clock itself in one statement (`selectStateSQL`). The receipt time still orders the snapshot and keys the buckets; the rate window keys on the minute of the database clock, and any other minute than the window's, an earlier one after a backward step included, starts a new window. `Retry-After` counts to the end of the database-clock minute. The in-process token bucket is unchanged. Spec §3.3, §5.1, the DDL comment, I6 and I8 | `TestRateWindowAfterAClockStepBack` (fails on the previous code): 16 reports, a one-hour step back, 16 more accepted with receipt times still strictly increasing in the old minute, the 17th limited with `Retry-After` by the database clock, the clock forward again opens another window; `TestDatabaseRateWindow` unchanged. A test-only clock parameter (`$2`, `NULL` in production) lets the tests move the database clock with the receipt time |
+| 2 | Gauge CHECKs: when n > 0, min and max explicitly non-NULL; regenerate the unpublished migration and its checksum; keep every published migration; repeat the PostgreSQL 16 and 17 validation | The living definition adds `<g>_min IS NOT NULL AND <g>_max IS NOT NULL` to the `n ≥ 1` branch of every gauge CHECK of the three series tables. `2026_11_29_043454__add_crawler_telemetry` was regenerated with the `telemetrygen` generator under the same id and its line in `checksums.txt` updated; the RC2 baseline and its checksum are unchanged (diff verified). Spec §6 DDL and I3 | `TestTelemetryChecksRefuseOutOfRangeRows`: NULL min, NULL max, both NULL with sum 30 and with sum 0, against `n = 0` with both NULL still accepted. Focused validation on PostgreSQL 16.16 and 17.12, 24 tests each, all green ([pg16](11-measurements/pg16-migration-validation.txt), [pg17](11-measurements/pg17-migration-validation.txt)): up, down, up; the CHECKs; RC2 adoption followed by the migration; the frozen baseline; the end-to-end upgrade, rollback, schema CLI and restricted roles; the round-2 store tests |
+| 3 | Report-time gauges: n = 1 and min = max = last = sum; amend the specification and validation tests | `Report.Validate` requires all four equalities for a report-time gauge; the crawler already sends one sample that way. Spec §3.1 (the `sum` row), §4 and I16 | `TestBounds`: `n = 0`, `min < last`, `max > last`, `sum < last` refused; a measured 0 accepted; the earlier cases kept |
+| 4 | Distinguish unavailable telemetry from empty series: 503 with controlled Problem JSON, last-known-good kept and labelled, an empty 200 only for a successful read; test the API and the front end; leave the statistics series route unchanged | The series load fails with `*TelemetryUnavailableError` (a fixed detail for a read failure or timeout, another for a schema not up or missing telemetry grants) instead of building an empty series. The cache then serves the query's last-known-good series with `freshness.stale = true` and its `fetched_at`, or the handler answers `503` (`temporarily-unavailable`, "Crawler telemetry unavailable", `Retry-After: 30`, no driver text). `admin.js` shows "The crawler telemetry cannot be read just now." for a 503 on a telemetry chart; statistics charts keep their message. `/admin/api/series` is untouched. Spec §8.1, I17; web-v1 §6.1 | `TestTelemetrySeriesRouteDistinguishesUnavailableFromEmpty` (HTTP, database-backed: empty 200 with null values and fresh; grants revoked: the cached query 200 stale, an uncached query 503 with the Problem and no internals; the statistics route still 200); `TestTelemetrySeriesUnavailableIsNotEmpty` (tables locked: stale last-known-good, then the read-failure error; a role without telemetry grants: the not-readable error); front-end `telemetryUnavailableIsAnErrorNotNoData`, `telemetryEmptySeriesIsNoDataNotAnError`, `telemetryStaleSeriesIsDrawnAndLabelled` |
+| 5 | Live-session admission with mixed reporting intervals: each session's liveness by its own last accepted interval; keep the per-report gap semantics | The session row stores `last_interval_s` (the `telemetry_interval_s` of its last advancing report, CHECK 15–900; part of the regenerated migration). The live count computes each row's `G_s = max(5 × last_interval_s, 15 min)` in SQL, and the reactivation check uses the session's own `G_s`; the decision table still uses the incoming report's `G` for `covered > G` and the initial `uptime_ms ≤ G`. Spec §5.3, the DDL, I15 | `TestLivenessUsesEachSessionsOwnInterval` (three of its cases fail on the previous code): long-interval sessions stay live for a short-interval newcomer (refused, then admitted past their own G); short-interval sessions past their G do not block a long-interval newcomer; reactivation judged by the session's own interval (refused, `last_interval_s` unchanged); the interval recorded by advancing reports only; a report's own G still decides its gap. The property model and its random sequences now give each process one of 15, 60, 300 or 900 s |
+
+The qualification figures of §3 are unaffected: C6 and C7 measure the series tables, whose columns did not change
+(only their CHECKs), and the session table gains one `bigint` per row (at most 64 rows per crawler).
+
+Validation of the round-2 corrections, by the owner's policy: `go build ./...`, `go vet` with the default,
+`loadtest,diag` and `telemetrygen` tags, the lint gate (0 issues), the affected packages on PostgreSQL 17.12
+(`internal/web/...`, `internal/ingest/...`, `internal/opstats/...`, `internal/telemetry/...`, `internal/crawler/...`,
+`internal/app/...`, `internal/repocheck/...`, `internal/schemamig/...`), the telemetry, migration and schema tests of
+`internal/e2e/cli`, the front-end self-tests, and the focused PostgreSQL 16 and 17 migration validation above. The
+full and race suites are left to CI.

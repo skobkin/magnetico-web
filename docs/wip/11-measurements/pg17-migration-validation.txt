@@ -1,0 +1,30 @@
+# PostgreSQL 17 focused validation of the telemetry migration (PostgreSQL 17.12 on x86_64-pc-linux-musl), head 385e2886, 2026-11-29T15:25:43Z
+# go test -count=1 -v -run '<the tests below>' ./internal/opstats/ ./internal/opstats/migrations/ ./internal/ingest/telemetry/ ./internal/e2e/cli/ (supersedes the record at b11bc673: the migration was regenerated in review round 2)
+--- PASS: TestInitSchemaIsIdempotentAndNonDestructive (0.39s)
+--- PASS: TestNoColumnCanHoldPayloadHashTokenOrCode (0.27s)
+--- PASS: TestLivingDefinitionsMatchTheMigrations (0.58s)
+--- PASS: TestRC2StatisticsAreAdoptedWithTheirRows (0.59s)
+--- PASS: TestTelemetryTablesFollowTheInventory (0.00s)
+--- PASS: TestTelemetryColumnTypePin (0.25s)
+--- PASS: TestTelemetryChecksRefuseOutOfRangeRows (0.26s)
+--- PASS: TestTelemetryMigrationUpDownUp (0.42s)
+--- PASS: TestPrivilegeGroupsAreIndependent (0.30s)
+ok  	github.com/skobkin/magnetico-web/internal/opstats	3.062s
+--- PASS: TestSetIsValidAndPinned (0.00s)
+--- PASS: TestBaselineDDLDigestIsPinned (0.00s)
+--- PASS: TestBaselineEqualsTheRC2Catalog (0.28s)
+--- PASS: TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges (0.19s)
+--- PASS: TestFrozenVerifierIsStrict (0.46s)
+ok  	github.com/skobkin/magnetico-web/internal/opstats/migrations	0.929s
+--- PASS: TestStoreMatchesTheModel (8.43s)
+--- PASS: TestReactivationRespectsTheLiveCap (0.31s)
+--- PASS: TestLivenessUsesEachSessionsOwnInterval (1.40s)
+--- PASS: TestDatabaseRateWindow (0.38s)
+--- PASS: TestRateWindowAfterAClockStepBack (0.42s)
+ok  	github.com/skobkin/magnetico-web/internal/ingest/telemetry	10.959s
+--- PASS: TestRC2DatabaseUpgradesWithEveryRowKept (2.52s)
+--- PASS: TestSchemaMigrationCLI (2.12s)
+--- PASS: TestRollbackLetsThePreviousVersionStart (1.25s)
+--- PASS: TestVerifyOnlyAndRestrictedRoles (1.23s)
+--- PASS: TestMigrateStatsSchemaInitBinary (0.40s)
+ok  	github.com/skobkin/magnetico-web/internal/e2e/cli	7.564s
