@@ -1,5 +1,6 @@
 # Verification workflow: every gate of the project runs here: format, lint, vet, build, the
-# test suite against a disposable PostgreSQL 17, govulncheck, OpenAPI consistency, the
+# append-only check of published schema migrations, the test suite against a disposable
+# PostgreSQL 17 (and the schema migration tests against PostgreSQL 16), govulncheck, OpenAPI consistency, the
 # Dockerfile lint, a snapshot build of the native archives with their smoke test and the
 # frontend self-tests for every pull request; the migration end-to-end tests and the
 # race-enabled suite where they matter (see the steps' when).
@@ -21,9 +22,9 @@
 # Scheduled checks live in security.yaml (govulncheck and a scan of the published image).
 #
 # What a pull request runs, and what only master, tags and manual runs add:
-#   every event       merge-target, fmt, lint, vet, build, dockerfile-lint, frontend-selftest,
-#                     test, govulncheck, openapi, native-snapshot, native-smoke,
-#                     workflow-invariants
+#   every event       merge-target, migration-checksums, fmt, lint, vet, build, dockerfile-lint,
+#                     frontend-selftest, test, schema-migrations-pg16, govulncheck, openapi,
+#                     native-snapshot, native-smoke, workflow-invariants
 #   + race            master, tags and manual runs only (it repeats the whole suite under -race)
 # The migration end-to-end tests run inside test outside pull requests; a pull request
 # skips them there and runs them in migration-e2e only when it changes the migration code
@@ -51,6 +52,13 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
+  # PostgreSQL 16, the production version, for the schema-migrations-pg16 step only
+  # (the RC2 adoption, upgrade, rollback, verify-only, lock and ambiguous-COMMIT tests
+  # depend on catalog and locking behaviour).
+  - name: postgres16
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
 
 steps:
   # Pull requests: test the merged state (target branch + the pull request), not the
@@ -75,6 +83,21 @@ steps:
         git fetch --no-tags origin "$CI_COMMIT_TARGET_BRANCH"
         git merge --no-edit FETCH_HEAD
         git log -1 --oneline
+
+  # Published schema migrations are immutable: every line of a migrations/checksums.txt
+  # at the merge target must still be there, in order (lines may only be appended).
+  # Pull requests only (the merge target is what merge-target fetched).
+  - name: migration-checksums
+    image: alpine/git:v2.54.1
+    depends_on: [merge-target]
+    commands:
+      - |
+        if [ "$CI_PIPELINE_EVENT" != "pull_request" ]; then
+          echo "not a pull request: nothing to compare"
+          exit 0
+        fi
+        git config --global --add safe.directory "$CI_WORKSPACE"
+        sh ci/migration-checksums.sh FETCH_HEAD
 
   - name: fmt
     image: golangci/golangci-lint:v2.15-alpine
@@ -123,6 +146,12 @@ steps:
     commands:
       - sh ci/wait-postgres.sh postgres 5432 60
 
+  - name: wait-postgres16
+    image: postgres:16-alpine
+    depends_on: [merge-target]
+    commands:
+      - sh ci/wait-postgres.sh postgres16 5432 60
+
   # The whole suite (unit, PostgreSQL integration, real-binary end-to-end, security
   # regression, fault injection, fuzz seed corpora). A pull request skips the migration
   # end-to-end tests here; migration-e2e runs them when the pull request needs them (the
@@ -137,7 +166,7 @@ steps:
     image: golang:1.27.4-alpine
     # Runs alone on the agent: -p 3 is verified for that condition, and failures are
     # never rerun, so lint, vet, build and the Dockerfile check finish first.
-    depends_on: [wait-postgres, fmt, lint, vet, build, dockerfile-lint]
+    depends_on: [wait-postgres, fmt, lint, vet, build, dockerfile-lint, migration-checksums]
     environment:
       GOCACHE: /tmp/.gocache
       GOFLAGS: -buildvcs=false
@@ -154,6 +183,24 @@ steps:
         fi
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/test.json
 
+  # The schema migration tests on PostgreSQL 16, the owner's production version (plan
+  # §15): the runner, the frozen RC2 baselines against their pinned catalogs, and the
+  # end-to-end RC2 adoption, upgrade, rollback, verify-only and read-only scenarios. The
+  # rest of the suite runs on PostgreSQL 17 in test. After everything else, alone.
+  - name: schema-migrations-pg16
+    image: golang:1.27.4-alpine
+    depends_on: [wait-postgres16, test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest]
+    environment:
+      GOCACHE: /tmp/.gocache
+      GOFLAGS: -buildvcs=false
+      MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres16:5432/postgres?sslmode=disable
+      MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
+    commands:
+      - sh ci/go-test.sh pg16unit -p 3 -count=1 -timeout 20m ./internal/schemamig/... ./persistence/migrations ./internal/ingest/pgqueue/migrations ./internal/opstats/migrations ./internal/web/webschema/migrations ./internal/migration/state/migrations
+      - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/pg16unit.json
+      - sh ci/go-test.sh pg16e2e -p 3 -count=1 -timeout 20m -run '^(TestRC2DatabaseUpgradesWithEveryRowKept|TestContainerUpgradeOrdersConverge|TestSchemaMigrationCLI|TestRollbackLetsThePreviousVersionStart|TestVerifyOnlyAndRestrictedRoles|TestReadOnlyCommandsWriteNothing)$' ./internal/e2e/cli
+      - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/pg16e2e.json
+
   # The end-to-end tests of the offline migrator (crash and resume, lost commits, source
   # drift, lock exclusion, the binary smoke tests): the slowest tests of the suite, and
   # only migration code and what it is built on can change their outcome. A pull request
@@ -163,7 +210,7 @@ steps:
   # is the test step's -skip pattern.
   - name: migration-e2e
     image: golang:1.27.4-alpine
-    depends_on: [test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest]
+    depends_on: [test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest, schema-migrations-pg16]
     when:
       - event: pull_request
         path:
@@ -197,7 +244,7 @@ steps:
   # leaves no step waiting. Failures are never rerun.
   - name: race
     image: golang:1.27.4-trixie
-    depends_on: [test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest]
+    depends_on: [test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest, schema-migrations-pg16]
     when:
       - event: [push, tag, manual]
     environment:
