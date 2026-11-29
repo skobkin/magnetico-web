@@ -678,7 +678,7 @@ func (s *soak) finishSoak() {
 	e.samp.mu.Lock()
 	samples, queue := append([]harnessSample(nil), e.samp.samples...), append([]harnessPoint(nil), e.samp.queue...)
 	e.samp.mu.Unlock()
-	e.write("samples", map[string]any{"samples": thinPerProc(samples, 3000), "ingest_queue": queue})
+	e.write("samples", map[string]any{"samples": thinPerSegment(samples, 3000), "ingest_queue": queue})
 	for _, p := range []*harnessScoped{e.ingest, e.web} {
 		rep := map[string]any{"proc": p.name}
 		rep["cgroup_peak_mib"] = float64(readUint(p.cg+"/memory.peak")) / (1 << 20)

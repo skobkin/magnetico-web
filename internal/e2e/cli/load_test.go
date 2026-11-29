@@ -769,7 +769,7 @@ func (e *harnessEnv) finish(prefix string) {
 		}
 		e.write("process", rep)
 	}
-	e.write("samples", map[string]any{"samples": thinPerProc(samples, 2000), "ingest_queue": queue})
+	e.write("samples", map[string]any{"samples": thinPerSegment(samples, 2000), "ingest_queue": queue})
 }
 
 func maxOf(v []float64) float64 {

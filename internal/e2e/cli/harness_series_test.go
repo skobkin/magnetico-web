@@ -49,25 +49,36 @@ func thinEvenly[E any](s []E, n int) []E {
 	return out
 }
 
-// thinPerProc thins the samples of every process on its own, so each keeps up to n of them
-// (first and last included), whatever the interleaving, and returns them in time order. Thinning
-// the mixed list instead would keep every step-th entry of it, which with an even step and two
-// processes sampled in turn keeps only one of them.
-func thinPerProc(samples []harnessSample, n int) []harnessSample {
-	var order []string
-	by := map[string][]harnessSample{}
+// segmentKey identifies one process segment: a service's process from its start to its stop. A
+// restarted service is a new segment of the same process name.
+type segmentKey struct {
+	proc  string
+	pid   int
+	start float64
+}
+
+// thinPerSegment thins every process segment on its own, so each keeps up to n samples, first and
+// last included, whatever the interleaving, and returns them in time order. Two failures of the
+// plain thinning are avoided. Thinning the mixed list keeps every step-th entry of it, which with
+// an even step and two processes sampled in turn keeps only one of them. Thinning a process's
+// series as a whole lets a long segment's step skip a short intermediate one (a restart that lived
+// for a few ticks), and drops the last sample before every restart and the first after it.
+func thinPerSegment(samples []harnessSample, n int) []harnessSample {
+	var order []segmentKey
+	by := map[segmentKey][]harnessSample{}
 	for _, s := range samples {
-		if _, ok := by[s.Proc]; !ok {
-			order = append(order, s.Proc)
+		k := segmentKey{s.Proc, s.PID, s.ProcStartS}
+		if _, ok := by[k]; !ok {
+			order = append(order, k)
 		}
-		by[s.Proc] = append(by[s.Proc], s)
+		by[k] = append(by[k], s)
 	}
 	var out []harnessSample
-	for _, p := range order {
-		out = append(out, thinEvenly(by[p], n)...)
+	for _, k := range order {
+		out = append(out, thinEvenly(by[k], n)...)
 	}
-	// Each process's samples are in time order already; a stable sort merges them and leaves ties
-	// in the order the processes were first seen.
+	// Each segment's samples are in time order already; a stable sort merges them and leaves ties
+	// in the order the segments were first seen.
 	slices.SortStableFunc(out, func(a, b harnessSample) int { return cmp.Compare(a.T, b.T) })
 	return out
 }

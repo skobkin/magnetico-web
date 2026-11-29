@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -25,7 +26,7 @@ func interleave(procs []string, counts []int) []harnessSample {
 	return out
 }
 
-func TestThinPerProcKeepsEveryProcessInTimeOrder(t *testing.T) {
+func TestThinPerSegmentKeepsEveryProcessInTimeOrder(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name   string
@@ -48,7 +49,7 @@ func TestThinPerProcKeepsEveryProcessInTimeOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			in := interleave(tc.procs, tc.counts)
-			out := thinPerProc(in, tc.n)
+			out := thinPerSegment(in, tc.n)
 
 			byProc := map[string][]harnessSample{}
 			for _, s := range out {
@@ -91,7 +92,7 @@ func TestThinPerProcKeepsEveryProcessInTimeOrder(t *testing.T) {
 }
 
 // The failure the issue describes, stated directly: with an even step the mixed list kept one process.
-func TestThinPerProcWouldHaveLostAProcessWithAnEvenStep(t *testing.T) {
+func TestThinPerSegmentWouldHaveLostAProcessWithAnEvenStep(t *testing.T) {
 	t.Parallel()
 	in := interleave([]string{"web", "ingest"}, []int{28000, 28000}) // 56,000 samples, n 3000: step 18
 	step := len(in) / 3000
@@ -106,7 +107,7 @@ func TestThinPerProcWouldHaveLostAProcessWithAnEvenStep(t *testing.T) {
 		t.Fatalf("the old thinning kept %v; the test no longer reproduces the defect", seen)
 	}
 	got := map[string]int{}
-	for _, s := range thinPerProc(in, 3000) {
+	for _, s := range thinPerSegment(in, 3000) {
 		got[s.Proc]++
 	}
 	if got["web"] != 3000 || got["ingest"] != 3000 {
@@ -117,7 +118,7 @@ func TestThinPerProcWouldHaveLostAProcessWithAnEvenStep(t *testing.T) {
 func TestThinHeapPerSegmentKeepsEverySegmentWithItsTime(t *testing.T) {
 	t.Parallel()
 	var in []harnessHeapPoint
-	segLens := []int{9000, 40, 2500} // a long process, a short restart, a medium one
+	segLens := []int{9000, 1, 2, 40, 2500} // a long process, restarts that lived for one, two and forty reports, a medium one
 	clock := 0.0
 	for seg, n := range segLens {
 		for i := 0; i < n; i++ {
@@ -168,5 +169,102 @@ func TestThinEvenlyBounds(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// interleaveRestarts builds the sampler's output for `ticks` ticks with restarts: restarts[proc]
+// lists the ticks at which that service was restarted (a new pid and start time from that tick on).
+func interleaveRestarts(procs []string, ticks int, restarts map[string][]int) []harnessSample {
+	var out []harnessSample
+	pid := map[string]int{}
+	start := map[string]float64{}
+	for i, p := range procs {
+		pid[p] = 1000*(i+1) + 1
+	}
+	for tick := 0; tick < ticks; tick++ {
+		for _, p := range procs {
+			if slices.Contains(restarts[p], tick) {
+				pid[p]++
+				start[p] = float64(tick) * 10
+			}
+			out = append(out, harnessSample{T: float64(tick) * 10, Proc: p, PID: pid[p], ProcStartS: start[p], RSSMiB: float64(tick)})
+		}
+	}
+	return out
+}
+
+// Issue #61 review: the first and the last sample of every process segment survive, including the
+// segments of intermediate restarts that lived for one or two ticks, which a thinning of the whole
+// process series steps over.
+func TestThinPerSegmentKeepsTheFirstAndLastSampleOfEverySegment(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		ticks    int
+		restarts map[string][]int
+		n        int
+	}{
+		{"short-lived restarts between long runs", 20000, map[string][]int{"web": {9000, 9001, 9003}, "ingest": {15000, 15002}}, 500},
+		{"a restart in the last tick", 6000, map[string][]int{"web": {5999}, "ingest": {5999}}, 300},
+		{"a restart in the second tick", 6000, map[string][]int{"web": {1}}, 300},
+		{"many restarts, each shorter than n", 4000, map[string][]int{"web": {100, 200, 300, 400, 500, 3000}, "ingest": {250, 251}}, 1000},
+		{"restarts of both services at once", 9000, map[string][]int{"web": {4000, 4001}, "ingest": {4000, 4001}}, 400},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := interleaveRestarts([]string{"web", "ingest"}, tc.ticks, tc.restarts)
+			out := thinPerSegment(in, tc.n)
+
+			type key = segmentKey
+			inBy, outBy := map[key][]harnessSample{}, map[key][]harnessSample{}
+			for _, s := range in {
+				k := key{s.Proc, s.PID, s.ProcStartS}
+				inBy[k] = append(inBy[k], s)
+			}
+			for _, s := range out {
+				k := key{s.Proc, s.PID, s.ProcStartS}
+				outBy[k] = append(outBy[k], s)
+			}
+			segments := 0
+			for k, all := range inBy {
+				segments++
+				got := outBy[k]
+				if len(got) == 0 {
+					t.Fatalf("segment %+v (%d samples) is missing", k, len(all))
+				}
+				if got[0] != all[0] {
+					t.Errorf("segment %+v: the first sample (t=%v) was not kept, got t=%v", k, all[0].T, got[0].T)
+				}
+				if got[len(got)-1] != all[len(all)-1] {
+					t.Errorf("segment %+v: the last sample (t=%v) was not kept, got t=%v", k, all[len(all)-1].T, got[len(got)-1].T)
+				}
+				if len(got) > tc.n || (len(all) <= tc.n && len(got) != len(all)) {
+					t.Errorf("segment %+v: %d of %d samples kept with n=%d", k, len(got), len(all), tc.n)
+				}
+			}
+			if want := 2 + len(tc.restarts["web"]) + len(tc.restarts["ingest"]); segments != want {
+				t.Fatalf("the fixture has %d segments, want %d", segments, want)
+			}
+			for i := 1; i < len(out); i++ {
+				if out[i].T < out[i-1].T {
+					t.Fatalf("not in time order at %d", i)
+				}
+			}
+		})
+	}
+}
+
+// The same fixture through the old whole-process thinning loses the short segments: the test above
+// is not vacuous.
+func TestWholeProcessThinningLosesShortSegments(t *testing.T) {
+	t.Parallel()
+	in := interleaveRestarts([]string{"web"}, 20000, map[string][]int{"web": {9000, 9001, 9003}})
+	kept := map[segmentKey]bool{}
+	for _, s := range thinEvenly(in, 500) {
+		kept[segmentKey{s.Proc, s.PID, s.ProcStartS}] = true
+	}
+	if len(kept) == 4 {
+		t.Fatalf("whole-series thinning kept all four segments; the fixture no longer shows the defect")
 	}
 }
