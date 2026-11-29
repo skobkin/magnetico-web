@@ -1,12 +1,19 @@
 # Task 11: crawler telemetry (#72), implementation plan
 
-**Status:** DRAFT revision 2 for owner review, together with the specification
-[`11-crawler-telemetry-spec.md`](11-crawler-telemetry-spec.md) revision 2. Nothing is implemented.
+**Status:** DRAFT revision 3 for owner review, together with the specification
+[`11-crawler-telemetry-spec.md`](11-crawler-telemetry-spec.md) revision 3. Nothing is implemented.
 
 - Revision 1: U1–U8 and U10–U14 are approved, and U9 is approved with corrections.
 - Revision 2 applies those corrections (spec §5.2–§5.7, §6.3, §6.7, §6.8, §7.3, §8.4) and the review's other
   requirements. It records the resulting choices R1–R10 with their costs (spec §14.2).
-- The work starts after the owner approves revision 2.
+- Revision 2 is accepted, including R1–R4, R6, R9 and R10. Revision 3 applies the owner's final simplifications:
+  - R5: an explicit 48 h deduplication guarantee, with no clock window;
+  - R7: no `observed_ms` and no retrospective coverage `UPDATE`s;
+  - R8: `multi_session` per bucket at each resolution, with conservative suppression;
+  - housekeeping uses a transaction-scoped advisory lock per batch;
+  - 1 Hz gauges may be `null`;
+  - `clock_skew_ms` is signed, with its own `CHECK`.
+- The work starts after the owner approves revision 3.
 
 **Prerequisite.** #73 is merged (`master` `63b2585c`). Telemetry is the first real migration of `magnetico_stats`.
 
@@ -34,10 +41,10 @@
 | C2 | Telemetry never changes ingestion or the ingest statistics | The Task 09A sabotage with the **telemetry** tables locked for 5 min, while 200 records/s are admitted and 4 crawlers report every 15 s. Admission latency and throughput do not differ from the run without telemetry beyond noise, submit and exists never answer `503` because of telemetry, and the statistics flush keeps committing |
 | C3 | Bounded crawler cost | Crawler RSS and goroutine count with telemetry on and off differ by a constant at two traffic levels. CPU per report is ≤ 1 ms median |
 | C4 | Bounded ingest cost | 50 simulated crawlers at a 15 s interval, through 2 ingest instances. The telemetry transaction p99 is ≤ 50 ms. No submit or exists slot or connection is used. Telemetry never has more than 2 requests inside the authenticator |
-| C5 | Deduplication and no fabrication | The property test of spec §12 (≥ 10,000 sequences, including pruning) and the concurrent tests (5 sessions through 2 instances → 4 admitted; one report through 2 instances → counted once): exact |
+| C5 | Deduplication within the 48 h horizon and no fabrication | The property test of spec §12 (≥ 10,000 sequences, every delivery inside the horizon), the documented-limit test for replays after pruning and the concurrent tests (5 sessions through 2 instances → 4 admitted; one report through 2 instances → counted once): exact |
 | C6 | Storage matches the estimate | Row width and table sizes after 30 days of minute rows, 365 days of 5-minute rows and 1 year of hourly rows for 1 crawler, against spec §6.6 (±30 %) |
 | C7 | Housekeeping is bounded and isolated | Pruning a 1-day backlog for 10 crawlers completes in passes under the 10 s deadline, with the statistics flush blocked and with report transactions holding rows. `EXPLAIN` of the prune is recorded, and a `bucket_start` index is added before publication if a pass misses its deadline |
-| C8 | UI | Every chart renders in headless Chrome with gaps, notes, suppressed concurrent buckets, stale data and each freshness state (Task 09B method). Telemetry data contains no address, URL or path |
+| C8 | UI | Every chart renders in headless Chrome with gaps, notes, suppressed `multiple_sessions` buckets, stale data and each freshness state (Task 09B method). Telemetry data contains no address, URL or path |
 
 ## Steps
 
@@ -119,18 +126,18 @@
   2. the strictly increasing database receipt time;
   3. the database rate window;
   4. session admission (4 live, 64 retained, refuse at the cap);
-  5. the decision table, with the initial-report gap limit and the 24 h clock window;
+  5. the decision table, with the initial-report gap limit (`sent_at` takes no part);
   6. deltas;
-  7. the concurrent flag;
+  7. `session_id` / `multi_session` per bucket at each resolution;
   8. saturating upserts of the three resolutions;
-  9. `observed_ms` for the receipt bucket and the range `UPDATE` of existing earlier rows;
-  10. the latest snapshot from advancing reports only;
-  11. the session row and receipt diagnostics.
+  9. the latest snapshot from advancing reports only;
+  10. the session row and receipt diagnostics.
 - **Readiness**: schema up (#73 status, unchanged), the telemetry privilege group, the kill switch and the store
   backoff, independent of the statistics writer's readiness.
 - **Recorder attribution (U12)**: telemetry requests change only the authentication counters.
-- **Housekeeping**: its own goroutine and timer (10 min ± 1 min), the reserved connection, the advisory try-lock,
-  1,000-row `FOR UPDATE SKIP LOCKED` batches (≤ 20 per table per pass, 10 s deadline), and minute, 5-minute and
+- **Housekeeping**: its own goroutine and timer (10 min ± 1 min), the reserved connection, and 1,000-row
+  `FOR UPDATE SKIP LOCKED` batches, each one transaction that starts with the transaction-scoped
+  `pg_try_advisory_xact_lock` (a failed try ends the pass) (≤ 20 per table per pass, 10 s deadline), and minute, 5-minute and
   session pruning.
 - **Tests:**
   - every decision-table row and every `202` result;
@@ -139,18 +146,27 @@
   - **stale snapshot overwrites** (duplicate, stale, ended, refused and rate-limited reports change nothing in the
     snapshot or freshness);
   - snapshot order across sessions and a simulated database clock step back;
-  - **replay after pruning** (`seq > 1`; `seq = 1` with an old `sent_at`);
+  - **deduplication horizon**:
+    - every duplicate or stale delivery within 48 h is a no-op;
+    - a lone replayed `seq > 1` report after pruning gives `rebaselined`;
+    - a documented-limit test shows that consecutive replays after pruning are counted again;
+    - `sent_at` never changes a decision;
   - an initial report beyond `G`;
   - the conservation property (C5);
   - one report through two instances counted once;
   - an ambiguous commit (the #73 commit-proxy pattern);
-  - **multi-session rates** (`concurrent` flagged, crash restart not flagged);
-  - temporal coverage (steady state complete after the next report; no rows for missing minutes);
+  - **multi-session buckets** at each resolution (the same minute, 5-minute bucket and hour; different minutes of
+    one hour → only the hour; a restart flagged conservatively);
+  - gap-spanning reports (counts and `counter_ms` in the receipt bucket only, no rows for missing minutes,
+    `gap_reports`);
+  - 1 Hz gauges `null` in a short final report;
+  - `clock_skew_ms` negative and at its bounds;
   - **overflow boundaries** in every resolution, with the `saturated` counter;
   - the rate limit at both levels;
   - `503 busy` before authentication;
   - **housekeeping isolation** (with the statistics tables locked; with report transactions holding rows; two
-    instances; backlog; kept tables);
+    instances never running batches at once; the lock released at `COMMIT`, at `ROLLBACK` and on connection loss;
+    backlog; kept tables);
   - **readiness isolation** (telemetry privilege missing or store failing leaves the statistics writer running, and
     the reverse);
   - pending migration disabling both, per #73.
@@ -161,9 +177,9 @@
   - telemetry status inside an up schema;
   - per-group queries;
   - rates over observed intervals;
-  - coverage and gauge coverage;
-  - suppression of concurrent buckets;
-  - the notes `spans_gap`, `partial`, `concurrent_sessions`, `sparse_samples` and `saturated`;
+  - gauge sample counts;
+  - suppression of `multi_session` buckets;
+  - the notes `spans_gap`, `open`, `multiple_sessions`, `sparse_samples` and `saturated`;
   - freshness with the precedence of spec §8.4, using database time;
   - the cache per `(crawler, group, range, end)`.
 - `internal/web/admin`:
@@ -212,7 +228,7 @@
 | Risk | Mitigation |
 |---|---|
 | Six tables of about 130 typed columns make long, error-prone DDL | Generated once from one inventory, frozen as literals, and checked against it by a test |
-| The store transaction grows complex (admission, decision, coverage, snapshot) | Each part is a separate function under one transaction. Every decision-table row and every review case has a named test, and the property test covers combinations |
+| The store transaction grows complex (admission, decision, snapshot) | Each part is a separate function under one transaction. Every decision-table row and every review case has a named test, and the property test covers combinations |
 | The 5-minute table dominates storage | Measured in C6. If it is far off the estimate, the owner decides before the migration is published (published migrations are immutable) |
 | The retention scan without a time index is slow | C7, with an index added in the same migration before publication if needed |
 | A crash loop exhausts the 64-session cap | Refused sessions are counted and shown, and delivery is unaffected. The cap and the refuse-not-evict choice are R4 in spec §14.2 |
