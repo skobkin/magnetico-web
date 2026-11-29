@@ -71,7 +71,7 @@ func TestNewSetSortsValidatesAndChecksums(t *testing.T) {
 	}
 	// CRLF is normalised before hashing: the checksum is the LF form's.
 	want := sha256.Sum256([]byte("package migrations // " + m2 + "\n"))
-	if got := s.Checksum(m2); string(got) != string(want[:]) {
+	if got := s.checksumOf(m2); string(got) != string(want[:]) {
 		t.Fatalf("checksum %x, want %x", got, want)
 	}
 	if s.Schema() != "test_schema" {
@@ -194,4 +194,12 @@ func TestBuildConstrainedFileIsIgnoredWhenUnregistered(t *testing.T) {
 	if _, err := NewSet(spec(), fs, []Def{baseline()}); err == nil {
 		t.Fatal("an unconstrained orphan was accepted")
 	}
+}
+
+// checksumOf is the recorded checksum of a migration of s (nil if unknown).
+func (s *Set) checksumOf(id string) []byte {
+	if m, ok := s.byID[id]; ok {
+		return m.checksum
+	}
+	return nil
 }

@@ -43,7 +43,7 @@ func TestCreateAppliesBaselineAndEveryMigration(t *testing.T) {
 	if err := conn.QueryRow(context.Background(), `SELECT checksum, app_version FROM synth.schema_migrations WHERE id = $1`, synthM2).Scan(&sum, &app); err != nil {
 		t.Fatal(err)
 	}
-	if string(sum) != string(set.Checksum(synthM2)) || app != "test" {
+	if string(sum) != string(set.checksumOf(synthM2)) || app != "test" {
 		t.Fatalf("checksum %x app %q", sum, app)
 	}
 }

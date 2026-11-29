@@ -172,31 +172,6 @@ func (s *Set) Lookup(id string) (Migration, bool) {
 	return m, true
 }
 
-// Through returns the set truncated after id: the list an older binary had
-// (status, tests). false when id is not in the set.
-func (s *Set) Through(id string) (*Set, bool) {
-	if _, ok := s.byID[id]; !ok {
-		return nil, false
-	}
-	t := &Set{spec: s.spec, byID: map[string]*migration{}}
-	for _, m := range s.list {
-		t.list = append(t.list, m)
-		t.byID[m.def.ID] = m
-		if m.def.ID == id {
-			break
-		}
-	}
-	return t, true
-}
-
-// Checksum returns the SHA-256 of the migration's source file (nil if unknown).
-func (s *Set) Checksum(id string) []byte {
-	if m, ok := s.byID[id]; ok {
-		return append([]byte(nil), m.checksum...)
-	}
-	return nil
-}
-
 // Registry maps every migration identifier of this binary to its schema
 // (D14: identifiers are unique across all schemas).
 type Registry struct {
@@ -224,9 +199,6 @@ func NewRegistry(sets ...*Set) (*Registry, error) {
 	}
 	return r, nil
 }
-
-// Sets returns the registered sets in registration order.
-func (r *Registry) Sets() []*Set { return append([]*Set(nil), r.sets...) }
 
 // Set returns the set of the named schema, or nil.
 func (r *Registry) Set(schema string) *Set {

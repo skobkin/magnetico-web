@@ -39,7 +39,7 @@ func TestBaselineEqualsTheRC2Catalog(t *testing.T) {
 func TestFrozenVerifierAcceptsTheBaselineAndRefusesChanges(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
-	base, _ := Set().Through(Baseline)
+	base := schemacatalog.BaselineSet(t, Set(), ".")
 	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{base}, schemamig.Options{Create: true}); err != nil {
 		t.Fatal(err)
 	}
