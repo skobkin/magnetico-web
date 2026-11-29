@@ -2,7 +2,8 @@ package cli
 
 // Real-binary tests of `magnetico web` and `magnetico migrate web-schema-init`. They use only
 // disposable PostgreSQL databases from the shared harness and bind loopback
-// ports; no BitTorrent or DHT code runs in the `web` command.
+// ports; no DHT code runs in the `web` command, and the tracker availability
+// check meets only loopback trackers (the scheduled check is off, webEnv).
 
 import (
 	"bytes"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -26,6 +28,10 @@ import (
 )
 
 // webEnv is a clean MAGNETICO_* environment plus the given variables.
+// webEnv is the environment of a test binary: no MAGNETICO_* variable of the
+// caller, the scheduled tracker check off (a test web service must never probe
+// the seeded public trackers, web-v1 §12.13), then extra; a later duplicate in
+// extra wins (os/exec keeps the last value of a key).
 func webEnv(extra ...string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -33,6 +39,7 @@ func webEnv(extra ...string) []string {
 			env = append(env, kv)
 		}
 	}
+	env = append(env, "MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false")
 	return append(env, extra...)
 }
 
@@ -706,5 +713,46 @@ func TestWebAdminBinaryWithDocumentedRoles(t *testing.T) {
 	stdout, stderr, code := runWebAdminBinary(t, bin, asRole(rt), "", nil, "tracker", "add", "udp://rt.example.org:1/announce")
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "privileges") || strings.Contains(stderr, "role-secret-pw") {
 		t.Fatalf("runtime role must be refused for the operator CLI: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	// `tracker check` as the documented operator role, over a list that holds
+	// only loopback trackers (never the seeded public list, web-v1 §12.13): the
+	// built-in egress policy refuses them without a datagram, and the results
+	// are recorded through the documented grants.
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	var datagrams atomic.Int32
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			if _, _, err := pc.ReadFrom(buf); err != nil {
+				return
+			}
+			datagrams.Add(1)
+		}
+	}()
+	loopback := "udp://" + pc.LocalAddr().String() + "/announce"
+	if _, err := dbConn.Exec(context.Background(), `DELETE FROM magnetico_web.trackers`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbConn.Exec(context.Background(), `INSERT INTO magnetico_web.trackers (url, position) VALUES ($1, 1), ('ws://127.0.0.1:9/announce', 2)`, loopback); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code = runWebAdminBinary(t, bin, opDSN, "", nil, "tracker", "check", "--attempts", "1")
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if code != 0 || len(lines) != 2 || !strings.HasPrefix(lines[0], "1\t") || !strings.Contains(lines[0], "\trefused\t1\t-\t"+loopback+"\t") ||
+		!strings.Contains(lines[1], "\tunsupported\t") || !strings.Contains(stderr, "results recorded") {
+		t.Fatalf("tracker check as the operator role: exit %d\n%s%s", code, stdout, stderr)
+	}
+	var recorded int
+	if err := dbConn.QueryRow(context.Background(), `SELECT count(*) FROM magnetico_web.tracker_status`).Scan(&recorded); err != nil || recorded != 2 {
+		t.Fatalf("recorded %d results: %v", recorded, err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := datagrams.Load(); n != 0 {
+		t.Fatalf("the loopback tracker received %d datagrams", n)
 	}
 }

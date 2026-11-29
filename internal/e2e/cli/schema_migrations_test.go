@@ -344,7 +344,7 @@ func TestContainerUpgradeOrdersConverge(t *testing.T) {
 		if code == 0 || !strings.Contains(out, "magneticod belongs to ingest") || !strings.Contains(out, "adoption pending") {
 			t.Fatalf("web before ingest: exit %d\n%s", code, out)
 		}
-		if historyOf(t, dsn, "magnetico_web") != baselineID("magnetico_web")+" adopted" {
+		if historyOf(t, dsn, "magnetico_web") != baselineID("magnetico_web")+" adopted"+laterIDs("magnetico_web") {
 			t.Fatalf("web adopted its own schema first: %s", historyOf(t, dsn, "magnetico_web"))
 		}
 		stopIngest(t, startIngest(t, current, dsn, "MAGNETICO_INGEST_SCHEMA_AUTO_MIGRATE=true"))
@@ -443,7 +443,7 @@ func TestSchemaMigrationCLI(t *testing.T) {
 	if out, code = migrateCmd(t, next, dsn, "schema", "up", "--dry-run"); code != 0 || !strings.Contains(out, "would apply "+syntheticID("magnetico_web")) {
 		t.Fatalf("up --dry-run: %d\n%s", code, out)
 	}
-	if historyOf(t, dsn, "magnetico_web") != baselineID("magnetico_web") {
+	if historyOf(t, dsn, "magnetico_web") != baselineID("magnetico_web")+laterIDs("magnetico_web") {
 		t.Fatal("the dry run wrote")
 	}
 	if out, code = migrateCmd(t, next, dsn, "schema", "up"); code != 0 {
@@ -472,6 +472,16 @@ func TestSchemaMigrationCLI(t *testing.T) {
 	}
 	if out, code = migrateCmd(t, next, dsn, "schema", "down", id); code != 0 || !strings.Contains(out, id+" is not applied; nothing to roll back") {
 		t.Fatalf("repeated down: %d\n%s", code, out)
+	}
+	// This release's own migrations, newest first, then the baseline.
+	later := strings.Split(strings.TrimPrefix(laterIDs("magnetico_web"), ","), ",")
+	for i := len(later) - 1; i >= 0; i-- {
+		if later[i] == "" {
+			continue
+		}
+		if out, code = migrateCmd(t, next, dsn, "schema", "down", later[i]); code != 0 {
+			t.Fatalf("down %s: %d\n%s", later[i], code, out)
+		}
 	}
 	if out, code = migrateCmd(t, next, dsn, "schema", "down", baselineID("magnetico_web")); code == 0 || !strings.Contains(out, "irreversible") {
 		t.Fatalf("down of the baseline: %d\n%s", code, out)

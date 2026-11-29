@@ -29,7 +29,7 @@ func TestTelemetryRoutesRefuseWithoutAPrincipal(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil))
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
 	for _, p := range []string{"/admin/crawlers/" + crawlerUUID, "/admin/api/crawlers/" + crawlerUUID + "/series?group=dht&range=day"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org"+p, nil)
 		req.RemoteAddr = "203.0.113.9:1"
@@ -47,7 +47,7 @@ func TestTelemetryRoutesParseStrictly(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
-	Install(srv, stats.NewService(nil), data.New(nil))
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
 	for _, p := range []string{
 		"/admin/crawlers/not-a-uuid",
 		"/admin/crawlers/11111111-2222-4333-8444-55555555555A",

@@ -43,7 +43,8 @@ func TestWebDefaults(t *testing.T) {
 		w.SearchTimeout != 60*time.Second || w.RequestTimeout != 30*time.Second ||
 		w.SessionIdleTimeout != 12*time.Hour || w.SessionAbsoluteLifetime != 168*time.Hour ||
 		w.SessionRememberLifetime != 2160*time.Hour || w.TrackerCacheTTL != 60*time.Second ||
-		w.InviteQuota != 0 || w.LogLevel != "info" || w.LogFormat != "text" || w.ShutdownTimeout != 30*time.Second {
+		w.InviteQuota != 0 || w.LogLevel != "info" || w.LogFormat != "text" || w.ShutdownTimeout != 30*time.Second ||
+		!w.TrackerCheckOn || w.TrackerCheckInterval != 24*time.Hour {
 		t.Fatalf("defaults = %+v", w)
 	}
 	if w.DevMode || w.PublicBaseURL.String() != webPublic || len(w.TrustedProxyPrefixes) != 0 || w.SMTPConfigured() {
@@ -330,6 +331,8 @@ func TestWebLimitValidation(t *testing.T) {
 		"negative quota":          {"--invite-quota", "-1"},
 		"tracker ttl low":         {"--tracker-cache-ttl", "1s"},
 		"tracker ttl high":        {"--tracker-cache-ttl", "2h"},
+		"check interval low":      {"--tracker-check-interval", "59m"},
+		"check interval high":     {"--tracker-check-interval", "169h"},
 		"bad log level":           {"--log-level", "trace"},
 		"bad log format":          {"--log-format", "xml"},
 		"empty site title":        {"--site-title", "   "},
@@ -346,6 +349,50 @@ func TestWebLimitValidation(t *testing.T) {
 	// Boundaries that must pass.
 	if _, err := parseWeb(t, "--public-url", webPublic, "--pool-max-conns", "4", "--search-concurrency", "2"); err != nil {
 		t.Fatal(err)
+	}
+	for _, d := range []string{"1h", "168h"} {
+		if _, err := parseWeb(t, "--public-url", webPublic, "--tracker-check-interval", d); err != nil {
+			t.Fatalf("tracker-check-interval %s: %v", d, err)
+		}
+	}
+}
+
+// The scheduled tracker check is on by default; the switch is a boolean
+// string in every source, and the zero value of an options literal runs no
+// check (tests that skip check() never probe the public list).
+func TestWebTrackerCheckSwitch(t *testing.T) {
+	webEnvClean(t)
+	if (&WebOptions{}).TrackerCheckOn {
+		t.Fatal("the zero value must not run the scheduled check")
+	}
+	t.Setenv("MAGNETICO_WEB_TRACKER_CHECK_ENABLED", "false")
+	t.Setenv("MAGNETICO_WEB_TRACKER_CHECK_INTERVAL", "12h")
+	o, err := parseWeb(t, "--public-url", webPublic)
+	if err != nil || o.Web.TrackerCheckOn || o.Web.TrackerCheckInterval != 12*time.Hour {
+		t.Fatalf("env: %v on=%v interval=%v", err, o.Web.TrackerCheckOn, o.Web.TrackerCheckInterval)
+	}
+	if o, err := parseWeb(t, "--public-url", webPublic, "--tracker-check-enabled=true"); err != nil || !o.Web.TrackerCheckOn {
+		t.Fatalf("CLI must beat ENV: %v on=%v", err, o.Web.TrackerCheckOn)
+	}
+	t.Setenv("MAGNETICO_WEB_TRACKER_CHECK_ENABLED", "daily-secret")
+	if _, err := parseWeb(t, "--public-url", webPublic); err == nil || !strings.Contains(err.Error(), "MAGNETICO_WEB_TRACKER_CHECK_ENABLED") || strings.Contains(err.Error(), "daily-secret") {
+		t.Fatalf("invalid env value: %v", err)
+	}
+	os.Unsetenv("MAGNETICO_WEB_TRACKER_CHECK_ENABLED")
+	os.Unsetenv("MAGNETICO_WEB_TRACKER_CHECK_INTERVAL")
+	pub := "web:\n  publicURL: https://magnet.example.org\n"
+	for body, on := range map[string]bool{
+		pub + "  trackerCheckEnabled: false\n":     false,
+		pub + "  trackerCheckEnabled: \"false\"\n": false,
+		pub + "  trackerCheckEnabled: true\n":      true,
+	} {
+		o, err := parseWebFile(t, writeWebConfig(t, body))
+		if err != nil || o.Web.TrackerCheckOn != on {
+			t.Errorf("file %q: %v on=%v", body, err, o.Web.TrackerCheckOn)
+		}
+	}
+	if o, err := parseWebFile(t, writeWebConfig(t, pub+"  trackerCheckInterval: 48h\n")); err != nil || o.Web.TrackerCheckInterval != 48*time.Hour {
+		t.Errorf("file interval: %v %v", err, o.Web.TrackerCheckInterval)
 	}
 }
 

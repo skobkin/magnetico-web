@@ -58,6 +58,7 @@ func newEnv(t *testing.T) *env {
 		`GRANT SELECT (id, username, email, email_verified_at, active, role, created_at, last_login_at) ON magnetico_web.users TO ` + q,
 		`GRANT SELECT (id, owner_id, used_by, used_at, created_at, expires_at, revoked_at) ON magnetico_web.invites TO ` + q,
 		`GRANT SELECT ON magnetico_web.trackers TO ` + q,
+		`GRANT SELECT ON magnetico_web.tracker_status TO ` + q,
 		`GRANT SELECT (id, reason_code, detail, attempts, payload_bytes, received_at, quarantined_at) ON magnetico_ingest.quarantine TO ` + q,
 	} {
 		if _, err := pool.Exec(bg, s); err != nil {
@@ -117,8 +118,18 @@ VALUES ('\xdeadbeef', 1, '\x0102', 2, 'invalid_record', 'detail text', 1, now())
 	if pg, err := e.rest.Quarantine(bg, admin, 0); err != nil || len(pg.Items) != 1 {
 		t.Fatalf("Quarantine: %v %v", pg, err)
 	}
-	if rows, err := e.rest.Trackers(bg, admin); err != nil || len(rows) == 0 {
+	e.exec(`INSERT INTO magnetico_web.tracker_status (tracker_id, checked_at, outcome, latency_ms, attempts, detail, last_ok_at, consecutive_failures)
+SELECT id, now(), 'timeout', NULL, 3, 'no reply', now() - interval '2 days', 2 FROM magnetico_web.trackers WHERE position = 1`)
+	rows, err := e.rest.Trackers(bg, admin)
+	if err != nil || len(rows) < 2 {
 		t.Fatalf("Trackers: %v %v", rows, err)
+	}
+	if r := rows[0]; r.Outcome == nil || *r.Outcome != "timeout" || r.Detail == nil || *r.Detail != "no reply" || r.CheckedAt == nil ||
+		r.LastOKAt == nil || r.LatencyMS != nil || r.Attempts != 3 || r.Failures != 2 {
+		t.Fatalf("checked tracker %+v", r)
+	}
+	if r := rows[1]; r.Outcome != nil || r.CheckedAt != nil || r.Attempts != 0 || r.Failures != 0 {
+		t.Fatalf("unchecked tracker %+v", r)
 	}
 	// And the role really cannot read the forbidden columns: the guarantee is structural, not accidental.
 	for _, q := range []string{

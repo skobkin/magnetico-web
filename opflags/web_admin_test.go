@@ -64,6 +64,18 @@ func TestWebAdminCommandParsing(t *testing.T) {
 					t.Fatal("args")
 				}
 			}},
+		{"tracker check", []string{"tracker", "check"}, "tracker check",
+			func(t *testing.T, w *WebOptions) {
+				if w.Tracker.Check.Attempts != 3 {
+					t.Fatalf("default attempts %d", w.Tracker.Check.Attempts)
+				}
+			}},
+		{"tracker check attempts", []string{"tracker", "check", "--attempts", "1"}, "tracker check",
+			func(t *testing.T, w *WebOptions) {
+				if w.Tracker.Check.Attempts != 1 {
+					t.Fatalf("attempts %d", w.Tracker.Check.Attempts)
+				}
+			}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -95,6 +107,9 @@ func TestWebAdminUsageErrors(t *testing.T) {
 		"move needs a position": {"tracker", "move", "7"},
 		"non-numeric position":  {"tracker", "move", "7", "first"},
 		"password on argv":      {"user", "set-password", "alice", "--password", "x"},
+		"check attempts zero":   {"tracker", "check", "--attempts", "0"},
+		"check attempts high":   {"tracker", "check", "--attempts", "6"},
+		"check argument":        {"tracker", "check", "udp://t.example.org:1/a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parseWeb(t, args...); err == nil {
@@ -113,6 +128,7 @@ func TestWebAdminValidatesOnlyWhatItUses(t *testing.T) {
 	for _, args := range [][]string{
 		{"user", "list"}, {"user", "disable", "a"}, {"user", "set-password", "a"}, {"user", "revoke-tokens", "a"},
 		{"user", "invite", "revoke", "1"}, {"tracker", "list"}, {"tracker", "add", "udp://t.example.org:1/a"},
+		{"tracker", "check"},
 	} {
 		if _, err := parseWeb(t, args...); err != nil {
 			t.Errorf("%v: %v", args, err)

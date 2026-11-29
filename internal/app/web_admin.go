@@ -12,6 +12,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/admincli"
 	"github.com/skobkin/magnetico-web/internal/web/password"
+	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
 	"github.com/skobkin/magnetico-web/internal/web/webdb"
 	"github.com/skobkin/magnetico-web/opflags"
 )
@@ -60,6 +61,9 @@ func runWebAdmin(o *opflags.WebOptions) {
 		PublicBase:  o.PublicBaseURL,
 		InviteQuota: o.InviteQuota,
 		Passwords:   admincli.StdinPasswords{In: os.Stdin, Prompt: os.Stderr},
+		Checks:      trackercheck.NewStore(pool),
+		CheckRunner: trackercheck.NewRunner(),
+		Progress:    os.Stderr,
 	}
 	if err := dispatchWebAdmin(ctx, env, o); err != nil {
 		pool.Close()
@@ -100,6 +104,8 @@ func dispatchWebAdmin(ctx context.Context, e *admincli.Env, o *opflags.WebOption
 		return admincli.TrackerRemove(ctx, e, t.Remove.Args.Ref)
 	case "tracker move":
 		return admincli.TrackerMove(ctx, e, t.Move.Args.Ref, t.Move.Args.Position)
+	case "tracker check":
+		return admincli.TrackerCheck(ctx, e, t.Check.Attempts)
 	}
 	return fmt.Errorf("unknown administrator command %q", o.Subcommand)
 }

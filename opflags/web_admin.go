@@ -72,10 +72,15 @@ type WebInviteRevoke struct {
 }
 
 type WebTrackerCommands struct {
-	List   WebNoArgs      `command:"list" description:"List the public tracker list (position, id, url)."`
-	Add    WebTrackerAdd  `command:"add" description:"Add a tracker URL (default: append) and renumber."`
-	Remove WebTrackerRef  `command:"remove" description:"Remove a tracker by id (digits) or exact URL."`
-	Move   WebTrackerMove `command:"move" description:"Move a tracker (id or exact URL) to a position."`
+	List   WebNoArgs       `command:"list" description:"List the public tracker list (position, id, url)."`
+	Add    WebTrackerAdd   `command:"add" description:"Add a tracker URL (default: append) and renumber."`
+	Remove WebTrackerRef   `command:"remove" description:"Remove a tracker by id (digits) or exact URL."`
+	Move   WebTrackerMove  `command:"move" description:"Move a tracker (id or exact URL) to a position."`
+	Check  WebTrackerCheck `command:"check" description:"Check now whether every tracker answers, record the results for the administrator page and print them (position, id, outcome, attempts, latency, url). Connects to every tracker."`
+}
+
+type WebTrackerCheck struct {
+	Attempts int `long:"attempts" description:"Probes per tracker: a failure that may be transient is probed again after 30s, then 2m (1-5; 1 is a single quick pass)." default:"3"`
 }
 
 type WebTrackerAdd struct {
@@ -100,8 +105,9 @@ type WebTrackerMove struct {
 
 // adminNeeds says which validations an administrator command requires.
 type adminNeeds struct {
-	publicURL   bool // the command prints absolute links
-	inviteQuota bool
+	publicURL       bool // the command prints absolute links
+	inviteQuota     bool
+	trackerAttempts bool
 }
 
 // adminCommands maps the dispatch name ("user add", …) to what it needs.
@@ -121,6 +127,7 @@ var adminCommands = map[string]adminNeeds{
 	"tracker add":         {},
 	"tracker remove":      {},
 	"tracker move":        {},
+	"tracker check":       {trackerAttempts: true},
 }
 
 // checkAdmin validates only what the selected administrator command uses:
@@ -143,6 +150,10 @@ func (o *WebOptions) checkAdmin(explicitDatabase bool) error {
 	}
 	if needs.inviteQuota && (o.InviteQuota < 0 || o.InviteQuota > 10000) {
 		return errors.New("invite-quota must be between 0 and 10000")
+	}
+	// 5 is trackercheck.MaxAttempts (opflags does not import the web packages).
+	if needs.trackerAttempts && (o.Tracker.Check.Attempts < 1 || o.Tracker.Check.Attempts > 5) {
+		return errors.New("attempts must be between 1 and 5")
 	}
 	return nil
 }

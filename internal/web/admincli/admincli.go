@@ -17,6 +17,7 @@ import (
 
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/password"
+	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
 	"golang.org/x/term"
 )
 
@@ -35,6 +36,11 @@ type Env struct {
 	Passwords   PasswordSource
 	Hasher      *password.Service // nil means password.Default
 	Now         func() time.Time
+	// Tracker availability check (`tracker check`): the result store and the
+	// runner (its Attempts and Retrying are set per command).
+	Checks      *trackercheck.Store
+	CheckRunner *trackercheck.Runner
+	Progress    io.Writer // stderr: progress notes; nil discards them
 }
 
 func (e *Env) hasher() *password.Service {
