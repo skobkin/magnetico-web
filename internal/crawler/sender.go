@@ -69,6 +69,60 @@ type Sender struct {
 	// health tracks delivery outages (ingest unreachable, rejecting the
 	// credentials or the requests) for the outage and recovery lines.
 	health health
+
+	// head remembers the queue head returned by the last plan, for the age of
+	// the oldest queued record (crawler telemetry, spec §4.5).
+	head headMemory
+}
+
+// headMemory is the id and enqueue time of the queue head the sender last
+// planned. Ack or Quarantine of that id, or an empty plan, clears it. The
+// queue is FIFO by id, so a remembered head that is still queued is still the
+// oldest row, however long ago it was planned.
+type headMemory struct {
+	mu  sync.Mutex
+	set bool
+	id  int64
+	at  time.Time
+}
+
+func (h *headMemory) remember(p crawlqueue.Plan) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p.Count == 0 {
+		h.set = false
+		return
+	}
+	h.set, h.id, h.at = true, p.HeadID, p.HeadEnqueuedAt
+}
+
+func (h *headMemory) removed(ids []int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.set {
+		return
+	}
+	for _, id := range ids {
+		if id == h.id {
+			h.set = false
+			return
+		}
+	}
+}
+
+// OldestQueued returns the enqueue time of the oldest queued record while it
+// is known, and false otherwise (never an outdated value).
+func (s *Sender) OldestQueued() (time.Time, bool) {
+	s.head.mu.Lock()
+	defer s.head.mu.Unlock()
+	return s.head.at, s.head.set
+}
+
+// DeliveryFailing reports whether a delivery outage is in progress.
+func (s *Sender) DeliveryFailing() bool {
+	s.health.mu.Lock()
+	defer s.health.mu.Unlock()
+	return s.health.failing
 }
 
 // NewSender fills the defaults.
@@ -212,6 +266,7 @@ func (s *Sender) Run(ctx context.Context, grace time.Duration) {
 			}
 			continue
 		}
+		s.head.remember(plan)
 		if plan.Count == 0 {
 			linger.reset()
 			select {
@@ -277,7 +332,11 @@ func (s *Sender) Run(ctx context.Context, grace time.Duration) {
 // outcome: a failure leaves the rows queued for the next start.
 func (s *Sender) finalDispatch(reqCtx context.Context) {
 	plan, err := s.Queue.PlanBatch(reqCtx, SendMaxRecords, SendMaxBytes)
-	if err != nil || plan.Count == 0 {
+	if err != nil {
+		return
+	}
+	s.head.remember(plan)
+	if plan.Count == 0 {
 		return
 	}
 	if items, err := s.Queue.Fetch(reqCtx, plan); err == nil {
@@ -360,6 +419,7 @@ func (s *Sender) deliver(ctx context.Context, items []crawlqueue.Item) outcome {
 			s.throttledLog(LevelError, "ack", "send: acknowledging %d delivered records failed (they will be resent, which is idempotent): %v", len(items), err)
 			return outcomeStop
 		}
+		s.head.removed(ids(items))
 		s.mu.Lock()
 		s.consecutive = 0
 		s.mu.Unlock()
@@ -422,6 +482,7 @@ func (s *Sender) quarantineSingle(ctx context.Context, it crawlqueue.Item, res S
 		s.throttledLog(LevelError, "quarantine", "send: moving a rejected record to quarantine failed: %v", err)
 		return outcomeStop
 	}
+	s.head.removed([]int64{it.ID})
 	s.mu.Lock()
 	s.consecutive++
 	s.mu.Unlock()

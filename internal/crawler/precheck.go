@@ -65,6 +65,7 @@ func NewPrechecker(e Exister, sink LeechSink, gate Gate, c *Counters, log *Logge
 
 // Offer hands a DHT result over without blocking; false means it was dropped.
 func (p *Prechecker) Offer(res dht.Result) bool {
+	p.Counters.DHTResults.Add(1)
 	select {
 	case p.in <- res:
 		return true
@@ -73,6 +74,9 @@ func (p *Prechecker) Offer(res dht.Result) bool {
 		return false
 	}
 }
+
+// Buffered is the number of results waiting in the batcher.
+func (p *Prechecker) Buffered() int { return len(p.in) }
 
 func (p *Prechecker) now() time.Time {
 	if p.Now != nil {
@@ -141,13 +145,18 @@ func (p *Prechecker) process(ctx context.Context, batch []dht.Result) {
 	}
 
 	skip := map[[20]byte]bool{}
+	n := uint64(len(order))
+	p.Counters.PrecheckBatches.Add(1)
 	if p.now().After(p.pausedUntil) {
 		p.Counters.PrecheckRequests.Add(1)
+		p.Counters.PrecheckHashesSent.Add(n)
 		res, err := p.Exist.Exists(ctx, order)
 		if err != nil {
 			if ctx.Err() != nil {
+				p.Counters.PrecheckCancelledHashes.Add(n)
 				return
 			}
+			p.Counters.PrecheckFailedHashes.Add(n)
 			p.fail(err)
 		} else {
 			p.failures = 0
@@ -155,14 +164,35 @@ func (p *Prechecker) process(ctx context.Context, batch []dht.Result) {
 				p.Log.Warnf("precheck: the ingest existence lookup recovered after %d failed attempts over %s; hashes that ingest already stores are skipped again",
 					attempts, d.Round(time.Second))
 			}
-			p.Counters.PrecheckExisting.Add(uint64(len(res.Exists)))
 			p.Counters.PrecheckUnknown.Add(uint64(len(res.Unknown)))
 			for _, h := range res.Exists {
 				skip[h] = true
 			}
+			// Each requested hash is classified once, so the telemetry counters
+			// conserve the sent hashes even if a response lists a hash twice, in
+			// two classes, or one that was not requested.
+			missing := make(map[[20]byte]bool, len(res.Missing))
+			for _, h := range res.Missing {
+				missing[h] = true
+			}
+			var existing, miss, unknown uint64
+			for _, h := range order {
+				switch {
+				case skip[h]:
+					existing++
+				case missing[h]:
+					miss++
+				default:
+					unknown++
+				}
+			}
+			p.Counters.PrecheckExisting.Add(existing)
+			p.Counters.PrecheckMissing.Add(miss)
+			p.Counters.PrecheckUnknownResponse.Add(unknown)
 		}
 	} else {
-		p.Counters.PrecheckUnknown.Add(uint64(len(order)))
+		p.Counters.PrecheckUnknown.Add(n)
+		p.Counters.PrecheckUnsentHashes.Add(n)
 	}
 
 	for _, h := range order {

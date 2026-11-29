@@ -154,6 +154,7 @@ func (is *IndexingService) bootstrap() {
 		}
 	}
 
+	counters.bootstraps.Add(1)
 	go stats.GetInstance().IncBootstrap()
 }
 

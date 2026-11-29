@@ -10,6 +10,22 @@ type Counters struct {
 	PrecheckErrors   atomic.Uint64
 	PrecheckDropped  atomic.Uint64 // DHT results dropped: precheck buffer full
 
+	// DHTResults counts the results the DHT event loop offered (accepted or
+	// dropped). The disjoint precheck counters below are telemetry's
+	// (docs/specs/crawler-telemetry-v1.md §4.2); the ones above keep their
+	// meaning for the summary line. Per processed batch of distinct hashes:
+	//   PrecheckHashesSent = PrecheckExisting + PrecheckMissing +
+	//     PrecheckUnknownResponse + PrecheckFailedHashes + PrecheckCancelledHashes
+	//   distinct hashes = PrecheckHashesSent + PrecheckUnsentHashes
+	DHTResults              atomic.Uint64
+	PrecheckBatches         atomic.Uint64 // batches processed
+	PrecheckHashesSent      atomic.Uint64 // distinct hashes in started requests
+	PrecheckMissing         atomic.Uint64 // sent hashes classified as missing (admitted)
+	PrecheckUnknownResponse atomic.Uint64 // sent hashes returned as unknown or not classified (admitted fail-open)
+	PrecheckFailedHashes    atomic.Uint64 // hashes of a failed request (admitted fail-open)
+	PrecheckCancelledHashes atomic.Uint64 // hashes of a request cancelled by shutdown (not admitted)
+	PrecheckUnsentHashes    atomic.Uint64 // hashes of a batch processed during the lookup pause (admitted fail-open)
+
 	LeechStarted atomic.Uint64
 	LeechJoined  atomic.Uint64
 	LeechBusy    atomic.Uint64 // dropped: active-leech limit

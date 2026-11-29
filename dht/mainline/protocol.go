@@ -172,6 +172,7 @@ func (p *Protocol) SendMessage(msg *Message, addr *net.UDPAddr) {
 	// A destination refused by the egress policy is counted by the policy,
 	// not as a socket write error.
 	if err := p.transport.WriteMessages(msg, addr); err != nil && !errors.Is(err, netpolicy.ErrRefused) {
+		counters.writeErrors.Add(1)
 		go stats.GetInstance().IncUDPError(true)
 	}
 }

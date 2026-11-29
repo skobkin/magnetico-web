@@ -107,6 +107,7 @@ func (t *Transport) readMessages() {
 	for {
 		n, from, err := t.conn.ReadFromUDP(t.buffer)
 		if err != nil {
+			counters.readErrors.Add(1)
 			go stats.GetInstance().IncUDPError(false)
 			break
 		}
@@ -131,6 +132,7 @@ func (t *Transport) readMessages() {
 			continue
 		}
 
+		counters.received.Add(1)
 		t.onMessage(&msg, from)
 	}
 }
@@ -205,7 +207,9 @@ func (t *Transport) WriteMessages(msg *Message, addr *net.UDPAddr) error {
 		t.throttleTicketsChannel <- struct{}{}
 	}
 
-	_, err = t.conn.WriteToUDP(data, addr)
+	if _, err = t.conn.WriteToUDP(data, addr); err == nil {
+		counters.sent.Add(1)
+	}
 	return err
 }
 

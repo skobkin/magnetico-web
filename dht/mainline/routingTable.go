@@ -68,6 +68,7 @@ func (rt *routingTable) addNodes(nodes []net.UDPAddr) {
 		for node := range rt.nodes {
 			delete(rt.nodes, node)
 		}
+		counters.rtClearings.Add(1)
 		go stats.GetInstance().IncRtClearing()
 	}
 

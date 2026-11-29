@@ -98,6 +98,18 @@ func (m *Manager) deliver(res Result) {
 	}
 }
 
+// RoutingTableNodes is the number of nodes in the routing tables of all
+// indexing services, summed (crawler telemetry).
+func (m *Manager) RoutingTableNodes() int {
+	n := 0
+	for _, s := range m.indexingServices {
+		if rt, ok := s.(interface{ RoutingTableNodes() int }); ok {
+			n += rt.RoutingTableNodes()
+		}
+	}
+	return n
+}
+
 func (m *Manager) Terminate() {
 	for _, service := range m.indexingServices {
 		service.Terminate()
