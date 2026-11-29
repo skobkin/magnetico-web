@@ -383,7 +383,7 @@ func VerifyDecode(ctx context.Context, in VerifyDecodeInput) (*VerificationResul
 	if coverageIssue != nil {
 		finalizeIssues = append(finalizeIssues, *coverageIssue)
 	}
-	finished, pass, counts, err := finishVerificationOutcome(runCtx, pool, run, nil, &observed, finalizeIssues)
+	finished, pass, counts, err := finishVerificationOutcome(runCtx, pool, cr.Lock, run, nil, &observed, finalizeIssues)
 	if err != nil {
 		return nil, finishFailure(runCtx, pool, run, err, "coverage", checkpoint)
 	}

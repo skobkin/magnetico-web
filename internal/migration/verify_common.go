@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/codec"
@@ -191,8 +192,17 @@ func verificationFatal(stage string, checkpoint int64, err error) error {
 // mismatch/coverage/unverifiable forces fail; info issues never do.
 // Returns the finished run, the pass decision and the final severity
 // counts (finalize issues included).
+//
+// Fail closed on a lost run lock (issue #55): the verdict row is written through the pool, not
+// through the lock connection, so a lock lost while this call finishes, reconciles or recounts
+// may let another process adopt the run, and the verdict in the table is then not this call's
+// own. The monitor needs up to one ping interval to notice a loss, so fatalCause alone cannot
+// rule that out. After everything else, a ping on the lock connection settles it: a session
+// advisory lock lives exactly as long as its session, so a ping that succeeds after the verdict
+// was read proves the lock was held throughout, and a failed one means no verdict is reported
+// (errRunLockLost).
 func finishVerificationOutcome(
-	ctx context.Context, pool *pgxpool.Pool, run *state.VerificationRun,
+	ctx context.Context, pool *pgxpool.Pool, lock *state.RunLock, run *state.VerificationRun,
 	observedSource, observedTarget *int64, finalizeIssues []state.VerificationIssue,
 ) (*state.VerificationRun, bool, map[string]int64, error) {
 	counts, err := verifyIssueSeverityCounts(ctx, pool, run.VerificationID)
@@ -227,7 +237,9 @@ func finishVerificationOutcome(
 		// on its way. The durable row decides, read after any transaction that is changing
 		// it has ended. A run that is no longer running was finished by this very call (it
 		// holds the run lock, and its issues and verdict commit in one transaction), so the
-		// verdict stands and is reported; a run that is still running was not finished. If
+		// verdict stands and is reported, provided the lock is still held when everything is
+		// done (the ping at the end of this function; the lock may have been lost during this
+		// reconciliation); a run that is still running was not finished. If
 		// the outcome cannot be established within the bound it is reported as unknown:
 		// neither a verdict nor an interruption.
 		reconciled, rerr := durableVerdict(pool, run.VerificationID)
@@ -240,6 +252,7 @@ func finishVerificationOutcome(
 		}
 		finished = reconciled
 		pass = reconciled.State == state.VerificationCompletedPass
+		stageHook("reconciled")
 	}
 	// The reported severity split must match the durable issue table exactly.
 	// A finalize issue that already exists durably (the drift provenance on an
@@ -261,7 +274,44 @@ func finishVerificationOutcome(
 	if err != nil {
 		return nil, false, nil, err
 	}
+	stageHook("recounted")
+	// The lock must have been held until now (see above). A loss after this point cannot change
+	// whose verdict this is.
+	if err := ensureRunLockHeld(ctx, lock); err != nil {
+		return nil, false, nil, err
+	}
 	return finished, pass, counts, nil
+}
+
+// errRunLockLost marks a verification whose run lock was lost before its verdict could be
+// attributed to this call. finishFailure reports it as the lock loss, never as an interruption.
+var errRunLockLost = errors.New("run lock connection lost")
+
+// ensureRunLockHeld returns nil only when the run lock connection answers now: the lock is a
+// session lock, so an answering session still holds it. Any error on the lock connection is a
+// lost lock (RunLock marks it dead and fails closed).
+func ensureRunLockHeld(ctx context.Context, lock *state.RunLock) error {
+	if cause := fatalCause(ctx); cause != nil {
+		return cause
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbOpTimeout)
+	defer cancel()
+	if err := lock.Ping(pctx); err != nil {
+		return fmt.Errorf("%w: %w", errRunLockLost, err)
+	}
+	return nil
+}
+
+// finishStageHook is a test-only seam: when non-nil it is called, synchronously, at the named
+// stages of finishVerificationOutcome ("reconciled": the durable verdict was just read back after
+// an ambiguous finish; "recounted": the post-commit recount is done), so a test can lose the run
+// lock at exactly that point without sleeps. Production keeps it nil: one atomic load.
+var finishStageHook atomic.Pointer[func(stage string)]
+
+func stageHook(stage string) {
+	if h := finishStageHook.Load(); h != nil {
+		(*h)(stage)
+	}
 }
 
 // finishReconcileTimeout bounds the reconciliation of an ambiguous finish (only a test changes it).
@@ -297,6 +347,9 @@ func durableVerdict(pool *pgxpool.Pool, id string) (*state.VerificationRun, erro
 func finishFailure(runCtx context.Context, pool *pgxpool.Pool, run *state.VerificationRun, err error, stage string, checkpoint int64) error {
 	if cause := fatalCause(runCtx); cause != nil {
 		return cause
+	}
+	if errors.Is(err, errRunLockLost) {
+		return err // before the interruption branch: an operator cancel does not make a lock loss resumable
 	}
 	if errors.Is(err, errFinishOutcomeUnknown) {
 		return verificationFatal("finish", checkpoint, err)

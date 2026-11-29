@@ -847,7 +847,7 @@ func VerifyContent(ctx context.Context, in VerifyContentInput) (*VerificationRes
 	}
 
 	finished, pass, counts, err := finishVerificationOutcome(
-		runCtx, pool, run, &observedSource, &observedTarget, finalizeIssues)
+		runCtx, pool, cr.Lock, run, &observedSource, &observedTarget, finalizeIssues)
 	if err != nil {
 		return nil, finishFailure(runCtx, pool, run, err, "coverage", targetAfter)
 	}
