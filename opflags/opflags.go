@@ -256,6 +256,11 @@ type CrawlOptions struct {
 	LogLevel        string        `long:"log-level" description:"Log level: debug, info, warn or error." default:"info" yaml:"logLevel"`
 	SummaryInterval time.Duration `long:"summary-interval" description:"Period of the crawl summary log line (Go duration, 10s-24h)." default:"5m" yaml:"summaryInterval"`
 
+	// TelemetryInterval is the period of the telemetry reports sent to ingest
+	// (docs/specs/crawler-telemetry-v1.md §7.1); TelemetryDisabled turns them off.
+	TelemetryInterval time.Duration `long:"telemetry-interval" description:"Period of the operational telemetry reports sent to ingest (Go duration, 15s-15m)." default:"60s" yaml:"telemetryInterval"`
+	TelemetryDisabled bool          `long:"telemetry-disabled" description:"Do not send operational telemetry reports to ingest." yaml:"telemetryDisabled"`
+
 	IndexerAddrs        []string `long:"indexer-addr" description:"Address(es) to be used by indexing DHT nodes." default:"0.0.0.0:0" yaml:"indexerAddrs"`
 	IndexerMaxNeighbors uint     `long:"indexer-max-neighbors" description:"Maximum number of neighbors of an indexer." default:"5000" yaml:"indexerMaxNeighbors"`
 
@@ -327,7 +332,14 @@ const (
 	MaxSummaryInterval = 24 * time.Hour
 )
 
-// checkLogging validates the log level and the summary interval.
+// Bounds of the telemetry interval (crawler-telemetry-v1 §7.1).
+const (
+	MinTelemetryInterval = 15 * time.Second
+	MaxTelemetryInterval = 15 * time.Minute
+)
+
+// checkLogging validates the log level, the summary interval and the
+// telemetry interval.
 func (o *CrawlOptions) checkLogging() error {
 	switch o.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -337,6 +349,10 @@ func (o *CrawlOptions) checkLogging() error {
 	if o.SummaryInterval < MinSummaryInterval || o.SummaryInterval > MaxSummaryInterval {
 		return fmt.Errorf("summary-interval must be between %s and %s (--summary-interval / MAGNETICO_CRAWL_SUMMARY_INTERVAL)",
 			MinSummaryInterval, MaxSummaryInterval)
+	}
+	if o.TelemetryInterval < MinTelemetryInterval || o.TelemetryInterval > MaxTelemetryInterval {
+		return fmt.Errorf("telemetry-interval must be between %s and %s (--telemetry-interval / MAGNETICO_CRAWL_TELEMETRY_INTERVAL)",
+			MinTelemetryInterval, MaxTelemetryInterval)
 	}
 	return nil
 }

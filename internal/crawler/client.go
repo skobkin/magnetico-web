@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -329,4 +330,45 @@ func sanitise(b []byte, n int) string {
 		out[i] = c
 	}
 	return string(out)
+}
+
+// TelemetryTimeout bounds one telemetry request (crawler-telemetry-v1 §7.3):
+// shorter than the minimum 15 s interval, so sends never overlap.
+const TelemetryTimeout = 10 * time.Second
+
+// TelemetryResult is the outcome of one telemetry request.
+type TelemetryResult struct {
+	Status     int           // HTTP status, 0 if none
+	Code       string        // ingest error code when the body was a well-formed envelope
+	RetryAfter time.Duration // Retry-After in whole seconds, 0 when absent or invalid
+	// Cause names a transport failure (no HTTP status) from a fixed
+	// vocabulary: "timeout", "cancelled", "connection error" or "request".
+	Cause string
+}
+
+// SendTelemetry posts one telemetry report (a JSON document). The caller
+// bounds ctx; TelemetryTimeout applies as well. The response body is read
+// only for an error code; it never reaches a log line.
+func (c *Client) SendTelemetry(ctx context.Context, body []byte) TelemetryResult {
+	ctx, cancel := context.WithTimeout(ctx, TelemetryTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint("/telemetry"), bytes.NewReader(body))
+	if err != nil {
+		return TelemetryResult{Cause: "request"}
+	}
+	c.decorate(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return TelemetryResult{Cause: transportCause(ctx, err)}
+	}
+	defer resp.Body.Close()
+	res := TelemetryResult{Status: resp.StatusCode}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseRead))
+	if resp.StatusCode != http.StatusAccepted {
+		res.Code, _ = parseEnvelope(resp.Header.Get("Content-Type"), raw)
+		if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s > 0 && s <= 86400 {
+			res.RetryAfter = time.Duration(s) * time.Second
+		}
+	}
+	return res
 }

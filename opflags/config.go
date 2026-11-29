@@ -183,6 +183,23 @@ var crawlSettings = []crawlSetting{
 			return err
 		},
 	},
+	{
+		longName: "telemetry-interval", yamlKey: "telemetryInterval", envName: "MAGNETICO_CRAWL_TELEMETRY_INTERVAL",
+		copyFrom: func(dst, src *CrawlOptions) { dst.TelemetryInterval = src.TelemetryInterval },
+		setFromString: func(o *CrawlOptions, v string) (err error) {
+			o.TelemetryInterval, err = time.ParseDuration(strings.TrimSpace(v))
+			return err
+		},
+	},
+	{
+		longName: "telemetry-disabled", yamlKey: "telemetryDisabled", envName: "MAGNETICO_CRAWL_TELEMETRY_DISABLED",
+		copyFrom: func(dst, src *CrawlOptions) { dst.TelemetryDisabled = src.TelemetryDisabled },
+		setFromString: func(o *CrawlOptions, v string) error {
+			b, err := parseBool(v)
+			o.TelemetryDisabled = b
+			return err
+		},
+	},
 }
 
 // applyConfig overlays the configuration file and the environment onto the

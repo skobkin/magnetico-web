@@ -14,9 +14,12 @@ import (
 	"github.com/skobkin/magnetico-web/codec"
 	"github.com/skobkin/magnetico-web/dht"
 	"github.com/skobkin/magnetico-web/dht/mainline"
+	"github.com/skobkin/magnetico-web/internal/buildinfo"
 	"github.com/skobkin/magnetico-web/internal/crawler"
+	crawltelemetry "github.com/skobkin/magnetico-web/internal/crawler/telemetry"
 	"github.com/skobkin/magnetico-web/internal/crawlqueue"
 	"github.com/skobkin/magnetico-web/internal/netpolicy"
+	"github.com/skobkin/magnetico-web/internal/telemetry"
 	"github.com/skobkin/magnetico-web/metadata"
 	"github.com/skobkin/magnetico-web/opflags"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -179,6 +182,17 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		Log: logger, OnInvalid: invalid.drop,
 	})
 	pipeline.Start()
+	// Telemetry reports to ingest while the pipeline runs and stops after it
+	// (docs/specs/crawler-telemetry-v1.md §7); it never blocks either.
+	bi := buildinfo.Info()
+	reporter := crawltelemetry.New(crawltelemetry.Sources{
+		Counters: &pipeline.Counters, Pipeline: pipeline, Queue: queue, Sink: sink, DHT: trawlingManager, Egress: policy,
+	}, crawltelemetry.Options{
+		Interval: opFlags.TelemetryInterval, Disabled: opFlags.TelemetryDisabled, Send: client, Log: logger,
+		Build:  crawltelemetry.BuildOf(bi.Version, bi.Commit, bi.GoVersion, bi.OS, bi.Arch),
+		Config: telemetryConfig(opFlags),
+	})
+	reporter.Start()
 	log.Printf("crawler started: delivering to %s, local queue %s (limit %d bytes), %d active leeches at most, log level %s, summary every %s",
 		redactDatabaseURL(opFlags.IngestURL), opFlags.QueueDir, opFlags.QueueMaxBytes, opFlags.LeechMaxActive,
 		opFlags.LogLevel, opFlags.SummaryInterval)
@@ -215,6 +229,52 @@ func crawl(opFlags *opflags.CrawlOptions) int {
 		log.Printf("shutdown incomplete: %v", err)
 		exitCode = 3
 	}
+	reporter.Shutdown(true)
 	log.Print(pipeline.Summary() + " | " + policy.Summary())
 	return exitCode
+}
+
+// telemetryConfig is the effective non-secret configuration a telemetry
+// report carries (crawler-telemetry-v1 §4.9): numbers, booleans and list
+// counts only. URLs, tokens, paths, addresses and CIDR lists are never sent.
+func telemetryConfig(o *opflags.CrawlOptions) [telemetry.NumConfig]int64 {
+	var c [telemetry.NumConfig]int64
+	capped := func(v uint64) int64 { return int64(min(v, uint64(telemetry.Cap))) }
+	boolean := func(b bool) int64 {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	nonEmpty := func(l []string) int64 {
+		n := int64(0)
+		for _, s := range l {
+			if s != "" {
+				n++
+			}
+		}
+		return n
+	}
+	set := func(key string, v int64) { c[telemetry.ConfigIndex(key)] = v }
+	set("telemetry_interval_s", int64(o.TelemetryInterval/time.Second))
+	set("leech_max_active", capped(uint64(o.LeechMaxActive)))
+	set("leech_deadline_s", capped(uint64(o.LeechDeadline)))
+	set("leech_max_n", capped(uint64(o.LeechMaxN)))
+	set("max_rps", capped(uint64(o.MaxRPS)))
+	set("indexer_max_neighbors", capped(uint64(o.IndexerMaxNeighbors)))
+	set("indexer_count", nonEmpty(o.IndexerAddrs))
+	set("bootstrap_node_count", nonEmpty(o.BootstrappingNodes))
+	set("filter_allowlist", boolean(len(o.FilterNodesIpNets) > 0))
+	set("filter_cidr_count", int64(len(o.FilterNodesIpNets)))
+	set("deny_cidr_count", int64(len(o.DenyPrefixes)))
+	set("allow_non_global", boolean(o.AllowNonGlobalAddrs))
+	set("queue_max_bytes", min(max(o.QueueMaxBytes, 1), telemetry.Cap))
+	for i, l := range telemetry.LogLevels {
+		if l == o.LogLevel {
+			set("log_level", int64(i))
+		}
+	}
+	set("summary_interval_s", int64(o.SummaryInterval/time.Second))
+	set("pyroscope_enabled", boolean(o.PyroscopeURL != ""))
+	return c
 }

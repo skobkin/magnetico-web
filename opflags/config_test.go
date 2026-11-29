@@ -29,9 +29,10 @@ func defaults() CrawlOptions {
 			"dht.tgragnato.it:80", "dht.tgragnato.it:443", "dht.tgragnato.it:1337",
 			"dht.tgragnato.it:6969", "dht.tgragnato.it:6881", "dht.tgragnato.it:25401",
 		},
-		FilterNodesCIDRs: []string{""},
-		LogLevel:         "info",
-		SummaryInterval:  5 * time.Minute,
+		FilterNodesCIDRs:  []string{""},
+		LogLevel:          "info",
+		SummaryInterval:   5 * time.Minute,
+		TelemetryInterval: time.Minute,
 	}
 }
 
