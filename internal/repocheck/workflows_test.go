@@ -169,22 +169,9 @@ func TestCIWorkflowHasNoSecretsOrPrivilege(t *testing.T) {
 			t.Errorf("ci.yaml (which runs for pull requests) must not contain %q", forbidden)
 		}
 	}
-	// Exactly the disposable PostgreSQL 17 of the suite and the PostgreSQL 16 of the
-	// schema migration tests (plan #73 §15), both trust-authenticated, nothing else.
 	svcs := w.services()
-	if len(svcs) != 2 || svcs[0]["name"] != "postgres" || svcs[1]["name"] != "postgres16" {
-		t.Errorf("ci.yaml services must be exactly postgres and postgres16, got %v", svcs)
-	}
-	for _, svc := range svcs {
-		env, _ := svc["environment"].(map[string]any)
-		img, _ := svc["image"].(string)
-		if env["POSTGRES_HOST_AUTH_METHOD"] != "trust" || len(env) != 1 {
-			t.Errorf("service %v: trust authentication only, got %v", svc["name"], env)
-		}
-		want := map[any]string{"postgres": "postgres:17", "postgres16": "postgres:16"}[svc["name"]]
-		if !strings.HasPrefix(img, want) {
-			t.Errorf("service %v image %q must be %s", svc["name"], img, want)
-		}
+	if len(svcs) != 1 || svcs[0]["name"] != "postgres" {
+		t.Errorf("ci.yaml services must be exactly one postgres service, got %v", svcs)
 	}
 }
 
@@ -590,7 +577,7 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	conditional := map[string]bool{"migration-e2e": true, "race": true}
 	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "openapi",
 		"native-snapshot", "native-smoke", "frontend-selftest", "dockerfile-lint", "workflow-invariants",
-		"migration-checksums", "schema-migrations-pg16"} {
+		"migration-checksums"} {
 		s := w.step(t, name)
 		if s["when"] != nil && !conditional[name] {
 			t.Errorf("ci.yaml/%s has a when filter: it must run for every event", name)
@@ -671,18 +658,11 @@ func TestTimingSensitiveSuitesRunAlone(t *testing.T) {
 	// The migration end-to-end tests (pull requests) and the race suite (everything else)
 	// run after everything else: each heavy suite has the agent to itself. The two never run
 	// in the same pipeline.
-	for _, heavy := range []string{"migration-e2e", "race", "schema-migrations-pg16"} {
+	for _, heavy := range []string{"migration-e2e", "race"} {
 		for _, before := range []string{"test", "govulncheck", "openapi", "native-smoke", "workflow-invariants", "frontend-selftest"} {
 			if !transitivelyDependsOn(ci, heavy, before) {
 				t.Errorf("ci.yaml: %s must run after %s, not beside it", heavy, before)
 			}
-		}
-	}
-	// The PostgreSQL 16 schema migration tests run before both other heavy suites, so
-	// none of the three shares the agent.
-	for _, heavy := range []string{"migration-e2e", "race"} {
-		if !transitivelyDependsOn(ci, heavy, "schema-migrations-pg16") {
-			t.Errorf("ci.yaml: %s must run after schema-migrations-pg16", heavy)
 		}
 	}
 }

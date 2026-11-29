@@ -2,8 +2,9 @@
 
 **Issue:** #73 (release blocker for RC3). **Plan:** [revision 3](10-automatic-schema-migrations-plan.md), approved by the
 owner with decisions D1–D14. **Branch:** `feat/schema-migrations`, based on `master` at `59e1905e` (after PR #75).
-**State:** implemented and validated on disposable databases; awaiting the owner's review. No RC3 tag, no image, nothing
-published, no production or `rc0-*` system touched. #72 not started.
+**State:** implemented and validated on disposable databases; the owner's review of PR #76 has been applied (§5);
+awaiting the owner's re-review. No RC3 tag, no image, nothing published, no production or `rc0-*` system touched. #72 not
+started.
 
 ## 1. What was built
 
@@ -15,7 +16,7 @@ published, no production or `rc0-*` system touched. #72 not started.
 | 4. Every validation consumer | `persistence.CheckSchema` (legacy guard, `pg_trgm`, the three secondary indexes, history status), `pgqueue.CheckSchema`, `webschema.Check`/`CheckIn` (with `SELECT` on `schema_migrations` in the privilege check), the statistics writer (`opstats.CheckSchema`) and reader (new state *pending*), the operational schema (`state.MigrateOperationalSchema`, history-aware `InspectOperationalSchema`/`Load`/cleanup). The old exact verifiers survive only as the frozen adoption copies and as test oracles. |
 | 5. Startup integration | ingest: incomplete-import refusal, then `magneticod` and `magnetico_ingest` (mandatory), then `magnetico_stats` (optional: a failure disables statistics, D7), all with the store DSN; web: `magnetico_web`, then the `magneticod` check with a hint that names ingest (D5); the legacy commands that write their state migrate `magnetico_migration` under their lock; read-only commands never write; the operator CLIs only check. |
 | 6. CLI and settings | `migrate schema status [--schema] [--json]`, `up [--schema] [--dry-run] [--wait]`, `down <migration-id> [--dry-run] [--allow-other-sessions]`, `down --drop-history --schema S`; `MAGNETICO_{INGEST,WEB}_SCHEMA_AUTO_MIGRATE` (default `true`, flag `--schema-auto-migrate=false`, YAML `web.schemaAutoMigrate`), `…_SCHEMA_MIGRATE_LOCK_TIMEOUT` (`5s`), `…_SCHEMA_MIGRATE_WAIT` (`10m`); the privilege check before any write; the `*-schema-init` commands run through the runner and print its lines. |
-| 7. End-to-end tests | `internal/e2e/cli/schema_migrations_test.go` with "the next release" built with the test-only tag `schemamig_synthetic` (one additive migration per schema, ignored by every build without the tag); the CI steps `migration-checksums` and `schema-migrations-pg16`. |
+| 7. End-to-end tests | `internal/e2e/cli/schema_migrations_test.go` with "the next release" built with the test-only tag `schemamig_synthetic` (one additive migration per schema, ignored by every build without the tag); the CI step `migration-checksums` (the tests themselves run in `test`). |
 | 8. Documentation | `UPGRADE.md` (upgrade, restricted roles, rollback, return to RC2), `docs/container.md`, `docs/web-deployment.md` (grants), `docs/crawler.md`, `docs/operator-statistics.md` (*pending*), `docs/testing.md`, `docs/release-engineering.md`, `docs/migration_0.8.0.md` (terminology, run lock), `docs/projects_differences.md` (table, section, diagram, date), and the approved amendments (D9) of `docs/specs/postgresql-persistence-v2.md` §2/§6, `docs/specs/statistics-v1.md`, `docs/specs/web-v1.md` §2.6/§2.7/§5.5 and `AGENTS.md`. |
 
 ## 2. Rulings (deviations from or decisions beyond the plan text)
@@ -38,9 +39,9 @@ Each is recorded with what it costs if it is wrong. The two marked **owner** nee
    before the runner runs; with history, only the history is compared. Tests that tampered a schema created by this
    release now tamper an RC2-shaped schema (history dropped); a tamper of a migrated schema is no longer detected at
    startup, by design (§10).
-5. **Frozen verifiers check structure only** — never role privileges (those stay a runtime check). The RC2
-   `magnetico_ingest` verifier never inventoried relations; the frozen copy keeps that, so adoption accepts what RC2
-   accepted.
+5. **Frozen verifiers check structure only** — never role privileges (those stay a runtime check). *Revised in the
+   review (§5, item 5):* each frozen verifier now also compares the schema with its frozen RC2 catalog exactly, so
+   adoption no longer accepts what RC2 merely failed to check.
 6. **`Func` is a fourth frozen helper** — `Def.Up`/`Down` are a `Step` built by `SQL`, `Irreversible` or `Func`
    (procedural logic in the same file); Go cannot otherwise tell an irreversible step apart. The closed-logic check allows
    exactly these four.
@@ -58,17 +59,17 @@ Each is recorded with what it costs if it is wrong. The two marked **owner** nee
 12. **Test-only synthetic migrations instead of a second code base** — the end-to-end tests build "the next release" with
     the tag `schemamig_synthetic`; `go:embed` ignores build constraints, so `NewSet` ignores an unregistered file that
     starts with `//go:build` and the repository check allows only that tag. A test proves untagged builds contain none.
-13. **CI** — `ci.yaml` now has two database services (`postgres` 17, `postgres16` 16); the workflow invariant that
-    allowed exactly one was extended. `schema-migrations-pg16` runs after the lighter checks and before `migration-e2e`
-    and `race`, so the heavy suites still never share the agent. The PostgreSQL 16 image is pinned by tag like the 17
-    service (the plan said "by digest like the PostgreSQL 17 service"; the 17 service is not digest-pinned).
-14. **Owner — the statistics privacy rule.** `AGENTS.md` and `statistics-v1` say `magnetico_stats` has no `bytea` or
-    `text` column; the approved per-schema history (D1) puts `schema_migrations` (ids, checksums, versions) there. The
-    test now exempts exactly that table with its pinned columns, and the rule's wording was amended under D9. *If not
-    acceptable:* the statistics history needs another encoding or location.
-15. **Owner — the forensic export header.** §9 asks the export to report pending `magnetico_migration` migrations in its
-    header; the export format is normative in `legacy-torrent-forensics-cleanup-v1`, which D9 does not cover, so the
-    header is unchanged. With no `magnetico_migration` migration beyond the baseline nothing can be pending yet.
+13. **CI** — *superseded by the owner's review:* PostgreSQL 17 stays the only CI database. The `postgres16` service, its
+    readiness step and the `schema-migrations-pg16` step were removed again, and the workflow invariant is back to exactly
+    one service. Every schema migration test runs in `test`; `migration-checksums` stays. The PostgreSQL 16 results below
+    are the validation completed before the review and are kept as evidence; they are not repeated by CI.
+14. **The statistics privacy rule — approved by the owner.** `AGENTS.md` and `statistics-v1` say `magnetico_stats` has
+    no `bytea` or `text` column; the approved per-schema history (D1) puts `schema_migrations` (ids, checksums, versions)
+    there. The test exempts exactly that table with its pinned columns, and the rule's wording was amended under D9. The
+    owner approved this narrowly scoped exception.
+15. **The forensic export — decided by the owner.** The export format (`legacy-torrent-forensics-cleanup-v1`) is
+    unchanged. `migrate errors export` reports pending `magnetico_migration` schema migrations on stderr instead
+    (`ExportResult.PendingSchemaMigrations`); see §5.
 16. **Commit granularity** — steps 3–6 share one commit: the call-site replacement, startup integration and settings are
     interdependent (the services' wiring needs the settings), and splitting them would leave non-working intermediate
     commits.
@@ -124,7 +125,7 @@ could name a session in another database; two lock tests counted other packages'
 | Read-only commands | `TestReadOnlyCommandsWriteNothing`: `schema status` (text, JSON), `schema up --dry-run`, `schema down … --dry-run`, `down --drop-history --dry-run`, the `cleanup` preview and `errors export` against adoption-pending, pending and unknown histories; digests, histories and relation counts unchanged. `users --dry-run`/`verify` read the history inside their read-only transaction (`webschema.CheckIn`) and keep their own tests |
 | Validation consumers | `TestProductionCodeCallsNoExactVerifier`; the writer and reader on migrated schemas (`internal/ingest/stats`, `internal/web/admin/stats`); `TestStatisticsPendingUntilIngestMigratesThemWithoutARestart` |
 | Unknown / newer history, checksum | `TestHistoryRefusals`, `TestCheckSchemaComparesTheHistoryOnly`, the container-order test (the previous web refuses a newer `magneticod`) |
-| Skipping versions | `TestSkippedVersionsApplyInOrderInOneRun`; out of order refused |
+| Skipping versions | `TestSkippedVersionsApplyInOrderInOneRun`; a gap is refused as an invalid history (`TestHistoryRefusals`, `TestInvalidHistoryIsRefusedByEveryCommand`) |
 | Restricted roles, manual mode | `TestVerifyOnlyAndRestrictedRoles` (restricted web role: early privilege error naming `migrate schema up`; after the owner's `migrate schema up` it starts with automatic migration off), `TestDocumentedMinimumGrantsSuffice` |
 | Web-first and ingest-first | `TestContainerUpgradeOrdersConverge` (web first from RC2, ingest first and web first for a later release) |
 | Rollback, 17 and 16 | `internal/schemamig/rollback_test.go`, `TestSchemaMigrationCLI`, `TestRollbackLetsThePreviousVersionStart` |
@@ -140,8 +141,59 @@ this release then adopted them once more.
 
 ## 4. Open points for the owner
 
-- Rulings 14 and 15 above.
 - Restricted runtime roles must be granted `SELECT` on the new `schema_migrations` tables once (`UPGRADE.md`); with
   `ALTER DEFAULT PRIVILEGES` or the default single account nothing is needed.
 - The first real application of the mechanism is #72 (crawler telemetry). It is not started.
 - RC3 is not tagged.
+
+## 5. Review follow-ups (PR #76)
+
+The owner accepted the implementation and the lock-order deviation (ruling 1), approved the statistics privacy exception
+(ruling 14), decided the forensic export question (ruling 15) and asked for one CI simplification and six corrections.
+Each correction has a test that failed before the fix.
+
+| Item | Change | Tests (failed first) |
+|---|---|---|
+| CI | PostgreSQL 17 is the only CI database again (ruling 13); `migration-checksums` kept. | `internal/repocheck` invariants |
+| Export | `migrate errors export` prints the pending `magnetico_migration` schema migrations on stderr; the export file, its header and stdout are unchanged, and the export applies nothing. | `TestInterruptedImportResumesAcrossASchemaMigration` (the export between the interruption and the resume) |
+| 1. Incomplete-import race | `Options.RunLockedCheck` runs on the lock connection right after the runner took `MigrationRun`, before the first write to a run-locked schema. ingest passes `pgqueue.CheckImportComplete`, so an import that starts between ingest's unlocked check and the lock is still seen and `magneticod` is not changed. The manual `migrate schema up` and `schema-init` set no check: an explicit upgrade between an interrupted import and its resume stays possible. | `TestRunLockedCheckRunsUnderMigrationRunBeforeAnyWrite`, `TestImportStartedAfterTheFirstCheckStopsTheSchemaMigration`; `TestInterruptedImportResumesAcrossASchemaMigration` still passes |
+| 2. Invalid history | A history table that exists but is empty, lacks the baseline, or is not a prefix of the binary's list (a gap) is `StateRefused` with the new `ErrInvalidHistory` (it replaces `ErrOutOfOrder`; `status --json` reports `missing` instead of `out_of_order`). Before, an empty history listed the baseline as pending and the runner ran it against the existing schema. `apply` refuses the baseline outright. Rollback and history removal now refuse every refused state (before: rollback ignored a gap or a guard refusal, history removal a gap or the generation marker). | `TestInvalidHistoryIsRefusedByEveryCommand` (status, up, up with create, rollback and its dry run, history removal and its dry run; nothing written), `TestDropHistoryRefusesAWrongGenerationMarker`, `TestApplyRefusesTheBaseline` |
+| 3. Borrowed lock connection | On a legacy command's run-lock connection, `release` checks each unlock (an error or `false` is reported) and then that the connection still holds `MigrationRun`; any failure is a `LockLostError` (`ErrLockLost`), joined to the run's own error and returned. `RunLock.With` marks the lock lost on that error, so the legacy command aborts. On success the caller keeps `MigrationRun`. An owned connection is closed, which ends its session and every lock, so its unlock failures stay harmless. | `TestBorrowedRunLockConnectionFailuresAreReturned` (`SchemaMigrate` lost during the run, `MigrationRun` lost during the run, the connection cut by a proxy at the unlock), `TestOperationalSchemaStepAbortsOnLockLoss` (success keeps `MigrationRun`; a lost `MigrationRun` or a terminated connection fails the step and marks the lock lost) |
+| 4. One creation mechanism | `state.InitRun` executes no DDL. It checks that `magnetico_migration` is up to date with this binary's migrations (history only) and refuses otherwise; only the runner creates the schema (`MigrateOperationalSchema` with create). The v1 DDL is now a test fixture (`v1_fixture_test.go`); the v1 → v2 compatibility upgrade (`EnsureOperationalSchema`) is unchanged. Tests that call `InitRun` create the schema first (`statetest.InitOperationalSchema`). | `TestInitRunExecutesNoSchemaDDL` (absent schema refused and not created; an index removed after creation stays removed; a schema without history refused) |
+| 5. Strict RC2 adoption | `schemamig.VerifyStructure` compares the schema, in the adoption or history-removal transaction, with the frozen RC2 catalog that the baseline test already pins: every relation, column (position, type, nullability, identity, default, collation), constraint, index (with validity), trigger, function and sequence, and nothing else. It is part of every frozen verifier (all five schemas), so it runs at adoption and in both checks of the history removal, never at the normal start of a schema with history. It ignores row data, comments, storage parameters and the schema `pg_trgm` was installed in. The catalog queries moved from the test-only `schemacatalog` into `schemamig`, so the runtime and the pinned snapshots use the same queries. In adoption mode the history table must not exist (the ingest verifier accepted it before). | `TestFrozenVerifierIsStrict` in each of the five migrations packages |
+| 6. CLI | `schema up --dry-run` exits 1 when a schema is refused; `schema up --schema S` on an absent schema fails with its initialisation command (a bulk `up` still skips absent schemas, now naming the command); `schema status` prints the adoption-pending state once and then only the next step. | `TestSchemaUpDiagnostics` |
+
+**What the old frozen verifiers accepted** (the strictness tests run with the structural comparison disabled):
+
+| Schema | Accepted before |
+|---|---|
+| `magnetico_ingest` | a missing queue or quarantine table, a missing or changed quota trigger or trigger function, a missing usage check, a missing truncate guard, an extra trigger, the history table in adoption mode |
+| `magneticod` | a dropped check or foreign key, an extra column, a nullable column, a new default, a changed identity, a changed index definition, an extra function or trigger |
+| `magnetico_stats` | a dropped check, a dropped default, an extra index, an extra function |
+| `magnetico_web` | an extra function or sequence |
+| `magnetico_migration` | an extra function or trigger |
+
+All five schemas were created with the same DDL by every 0.8.0 release candidate (no change between `0.8.0-rc0`,
+`0.8.0-rc1` and `0.8.0-rc2`), and the fresh `magnetico_migration` path is the exact v1 DDL followed by the v1 → v2 upgrade.
+So the strict check refuses no structure that an RC created unchanged. *Cost if wrong:* an RC2 database that an operator
+changed by hand (an extra index, for example) is refused at adoption with the differences named, and needs the change
+undone first.
+
+**A finding on the way:** the row digests of the catalog snapshots sorted the rows in the database's collation. The
+current `postgres:17-alpine` image sorts the `magnetico_web` tracker rows differently from the image the snapshots were
+pinned with, so `TestBaselineEqualsTheRC2Catalog` failed there on the unchanged code; CI pulls the same tag. The digest now
+sorts bytewise (`COLLATE "C"`), which reproduces the pinned values on every collation. Row digests are test-only;
+adoption never compares data.
+
+**Validation of the follow-ups** (disposable `postgres:17-alpine` 17.12 and `postgres:16-alpine` 16.16 on loopback, trust
+authentication; the CI commands of `test` and `race` in their push/tag form, so the migration end-to-end tests included):
+
+| Run | Result |
+|---|---|
+| Full suite, PostgreSQL 17, `-p 3 -count=1` (`ci/go-test.sh test`) | 3720 passed, 0 failed, 28 skipped (all on the allow-list), `go test` exit 0 |
+| Full suite with `-race`, PostgreSQL 17 (`ci/go-test.sh race`) | 3720 passed, 0 failed, 28 skipped (all on the allow-list), `go test` exit 0 |
+| Schema migration packages, `internal/migration/state` and `internal/ingest/server`, PostgreSQL 16 (local, not CI) | 263 passed, 0 failed, 0 skipped |
+| The RC2 adoption, upgrade, container-order, CLI, diagnostics, rollback, verify-only, read-only, interrupted-import, concurrent-ingest and legacy-postponement end-to-end tests, PostgreSQL 16 (local, not CI) | 16 passed, 0 failed, 0 skipped |
+| `golangci-lint fmt --diff`, `golangci-lint run` | 0 issues |
+| `go vet` (default, `loadtest,diag`, `schemamig_synthetic`) | clean |
+| Every intermediate commit | builds and vets |

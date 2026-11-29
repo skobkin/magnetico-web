@@ -10,7 +10,6 @@ documented, not re-run there (the heavy ones are manual by design).
 |---|---|---|---|
 | **Regular CI** | unit tests; PostgreSQL integration tests; real-binary end-to-end tests; short regression, security-regression and fault-injection tests; fuzz **seed corpora**; `govulncheck`, the native archive snapshot and its smoke test, the front-end self-tests | every pull request, push to `master`, tag and manual run (`.woodpecker/ci.yaml`) | blocks merge and release |
 | **Migration end-to-end** | the offline migrator's crash-and-resume, fault-injection and binary smoke tests in `internal/e2e/cli` | inside `test` for a push to `master`, tag and manual run; for a pull request skipped there and run by the `migration-e2e` step only when it changes migration paths | blocks the release; for a pull request, the merge when it runs |
-| **Schema migrations on PostgreSQL 16** | the schema migration runner, the frozen RC2 baselines and the end-to-end RC2 adoption, upgrade, container-order, CLI, rollback, verify-only and read-only tests again, on PostgreSQL 16 (step `schema-migrations-pg16`); everything also runs on PostgreSQL 17 in `test` | every event | blocks merge and release |
 | **Race** | the whole suite under `-race` (step `race`) | push to `master`, tag and manual run; never a pull request (owner decision) | blocks the release |
 | **Scheduled security check** | `govulncheck` and a Trivy scan of the published release image (`.woodpecker/security.yaml`) | the cron job `security-check` | reports; a finding calls for a forced rebuild or a new release |
 | **Explicit manual only** | large synthetic dataset generation; load, capacity and memory-floor benchmarks; long soak and stress tests; extended fuzzing; the diagnostic build; live-DHT acceptance | by an operator, on a disposable database or host | never in CI |
@@ -254,7 +253,12 @@ Persisted benchmark-dataset identifiers were deliberately **not** renamed, so da
   migration file names build on every platform; production code calls no exact RC2 verifier.
 - `internal/e2e/cli/schema_migrations_test.go`: the real binary, with "the next release" built with the test-only tag
   `schemamig_synthetic` (one additive migration per schema; release builds never set it).
-- CI: `migration-checksums` (append-only against the merge target) and `schema-migrations-pg16`. Locally on PostgreSQL 16:
+- Each frozen verifier is also strict: `TestFrozenVerifierIsStrict` changes one object at a time (a missing table,
+  constraint or trigger, a changed function, an extra column, index, function or sequence) and expects a refusal in both
+  adoption and history-removal mode.
+- CI: `migration-checksums` (append-only against the merge target); every schema migration test runs in `test` against the
+  CI's single PostgreSQL 17 service. Production runs PostgreSQL 16: the same tests ran on PostgreSQL 16 during the
+  validation of #73 (see `docs/wip/10-automatic-schema-migrations-report.md`). To repeat them locally:
 
   ```sh
   docker run -d --rm --name m-pg16 -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55416:5432 postgres:16-alpine

@@ -66,6 +66,8 @@ as the owner of the database, [`docs/container.md`](docs/container.md)):
 - **The first start on an 0.8.0-rc2 database adopts each schema once**: after an exact check of the 0.8.0-rc2 structure
   it creates `schema_migrations` and records the RC2 baseline (`adopted`). Nothing else is created, altered or dropped,
   and no row changes. A schema that is not exactly what 0.8.0-rc2 created is refused with its findings, never repaired.
+  The check compares every table, column, constraint, index, trigger, function and sequence with the frozen 0.8.0-rc2
+  catalog. It ignores storage parameters (`ALTER TABLE … SET (…)`), comments and the schema `pg_trgm` is installed in.
 - **Update ingest first.** On the first upgrade from 0.8.0-rc2 only ingest adopts `magneticod`, so a new web that starts
   first exits with `magneticod belongs to ingest …` and its restart policy (`restart: unless-stopped`) retries until the
   new ingest has run. Either order converges once both run the new release; Watchtower needs no special configuration.
