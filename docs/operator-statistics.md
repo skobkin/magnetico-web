@@ -12,7 +12,7 @@ The `ingest` service counts what it does (requests, records, bytes, outcomes, ex
 | Crawlers | every registered crawler, including those that never connected and disabled ones, with last seen, last address, last submit, its totals, its telemetry state and reported version |
 | A crawler (`/admin/crawlers/<id>`) | its registry and activity, and the telemetry the crawler reports itself (#72): state, receipt diagnostics, version and configuration, current values and charts per group (see "Crawler telemetry" below) |
 | Quarantine | what the ingest queue set aside as permanently invalid: reason, attempts, size, age (never the payload or the hash) |
-| Users, Invitations, Trackers | read-only listings; no password, no invitation code |
+| Users, Invitations, Trackers | read-only listings; no password, no invitation code; each tracker with its latest availability check (status with the detail as a tooltip, check time, last answer, consecutive failed runs, latency; a first failed run is a warning, two or more an error, [`web-deployment.md`](web-deployment.md) §9) |
 
 Every page is read-only. Changes are made with the command line (`magnetico web user …`, `magnetico web tracker …`, `magnetico ingest crawler …`).
 

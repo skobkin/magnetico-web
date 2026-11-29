@@ -59,6 +59,15 @@ Task 09 (`docs/wip/09-statistics-admin-plan.md`, report `docs/wip/09-statistics-
 - A change to what is counted, its boundaries or the schema updates `docs/specs/statistics-v1.md` in the same change (a test compares the documented metric names with the schema).
 - **Crawler telemetry (#72, `docs/specs/crawler-telemetry-v1.md`) never affects crawling, delivery, ingestion or the ingest statistics.** The crawler sends one report per interval, synchronously, without retry or queue; ingest takes the telemetry slot before authentication, uses its own pool and housekeeping, and keeps telemetry readiness separate from the statistics'. Telemetry carries no content, info hash, peer address, URL, path or secret; a change to its metrics updates `crawler-telemetry-v1.md`, the inventory (`internal/telemetry`) and a new migration together (a test compares them). Its housekeeping lock is `advisory.TelemetryHousekeeping`.
 
+## Tracker availability check (#74)
+
+`docs/wip/74-tracker-availability-plan.md`, spec `docs/specs/web-v1.md` §8.3.6. Owner decisions (2026-11-30) that a later change must keep:
+
+- **The web service may check trackers; it never speaks the DHT or the peer wire protocol** (that stays in the crawler). The check is a handshake only: the BEP 15 connect request, or a `GET` of the announce URL without parameters. It never sends an info hash, peer id or port.
+- Every probe dials through `netpolicy.Default()`, with no opt-out. The scheduled check is optional and on by default. It never runs during startup, and it shares the session try-lock `advisory.TrackerCheck` with `web tracker check`. Transient failures are retried within a run, so a flaky link does not mark a working tracker dead.
+- The administrator section stays read-only. Results are written only by the background job and the CLI, never by a page.
+- **Tests never probe the real trackers.** They use loopback fakes. Every harness that starts the web service sets `MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false` (`webEnv` in `internal/e2e/cli`), and a test of `web tracker check` replaces the seeded list first.
+
 ## Task 09A rules (pre-RC qualification follow-up)
 
 Task 09A (`docs/wip/09A-pre-rc-qualification-report.md`) added rules that a later change must keep:

@@ -1,6 +1,6 @@
 # Task 74: tracker availability check (#74), implementation plan
 
-**Status:** revision 1, **approved by the owner** (2026-11-30). Implementation not started.
+**Status:** revision 1, **approved by the owner** (2026-11-30), and implemented; the report, with the deviations, is [`74-tracker-availability-report.md`](74-tracker-availability-report.md).
 
 **Branch:** `feat/74-tracker-availability` from `origin/master` `9fd78700`.
 
