@@ -131,6 +131,7 @@ func TestTelemetrySeriesGapsSuppressionAndNotes(t *testing.T) {
 	e.telRow(opstats.TelemetryMinute, id, m(10), "retrieval_succeeded=120,leech_active_min=10,leech_active_max=20,leech_active_sum=900,leech_active_n=60")
 	e.telRow(opstats.TelemetryMinute, id, m(8), "retrieval_succeeded=50,multi_session=true,leech_active_min=1,leech_active_max=2,leech_active_sum=90,leech_active_n=60")
 	e.telRow(opstats.TelemetryMinute, id, m(5), "counter_ms=300000,gap_reports=1,retrieval_succeeded=600,saturated=1,leech_active_min=1,leech_active_max=1,leech_active_sum=10,leech_active_n=10")
+	e.telRow(opstats.TelemetryMinute, id, m(3), "sessions_started=1,retrieval_succeeded=10,leech_active_min=1,leech_active_max=1,leech_active_sum=60,leech_active_n=60")
 	s, _, err := e.svc.TelemetrySeries(bg, admin, TelemetryQuery{CrawlerID: id, Group: "retrieval", Range: RangeHour})
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +162,9 @@ func TestTelemetrySeriesGapsSuppressionAndNotes(t *testing.T) {
 	notes := func(ts time.Time) string { return strings.Join(s.Notes[idx(ts)], ",") }
 	if notes(m(8)) != "multiple_sessions" || notes(m(5)) != "spans_gap,sparse_samples,saturated" || notes(m(10)) != "" || notes(now) != "open" || !s.Open[59] {
 		t.Fatalf("notes: %q %q %q %q", notes(m(8)), notes(m(5)), notes(m(10)), notes(now))
+	}
+	if notes(m(3)) != "session_started" {
+		t.Fatalf("a bucket in which a session started has the notes %q", notes(m(3)))
 	}
 	if s.Next != "" || s.Previous == "" {
 		t.Fatalf("navigation %q %q", s.Previous, s.Next)
@@ -546,5 +550,30 @@ func TestTelemetrySeriesUnavailableIsNotEmpty(t *testing.T) {
 	_, _, err = NewService(pool).TelemetrySeries(bg, admin, q)
 	if !errors.As(err, &tu) || tu.Detail != telemetryNotReadableProblem {
 		t.Fatalf("not readable: %v", err)
+	}
+}
+
+// The lines that raise a problem badge are pinned: errors, drops and refusals, never a
+// load effect (the leech limit, the egress filter doing its job) or a resource gauge.
+func TestTelemetryAlertLines(t *testing.T) {
+	var got []string
+	for _, g := range TelemetryGroups {
+		for _, l := range telemetryGroups[g] {
+			if !l.alert {
+				continue
+			}
+			got = append(got, g+"/"+l.key)
+			if l.unit != "per_s" && l.unit != "ratio" {
+				t.Errorf("%s: an alert line is a rate or a ratio, not %q", l.key, l.unit)
+			}
+		}
+	}
+	want := []string{"dht/dht_udp_read_errors", "dht/dht_udp_write_errors", "precheck/precheck_errors", "precheck/precheck_dropped",
+		"retrieval/leech_gate", "queue/enqueue_invalid", "queue/enqueue_too_large", "queue/enqueue_errors", "queue/dropped_queue_full",
+		"queue/dropped_shutdown", "queue/queue_full_rejections", "queue/queue_checkpoint_failures", "delivery/send_retryable",
+		"delivery/send_ambiguous", "delivery/send_unauthorized", "delivery/send_unrecognised", "delivery/send_guard_trips",
+		"delivery/delivery_failing", "telemetry/telemetry_failed"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("alert lines:\n got %v\nwant %v", got, want)
 	}
 }

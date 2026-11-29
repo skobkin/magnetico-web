@@ -2,16 +2,16 @@
    Okabe-Ito colour-blind-safe palette, lightened for the dark theme. */
 :root {
   --chart-1:#56b4e9; --chart-2:#e69f00; --chart-3:#2fc79a; --chart-4:#f08a5d; --chart-5:#d9a0c8; --chart-6:#f0e442;
-  --chart-grid:#2b393f; --chart-text:#adbfc5; --chart-partial:rgba(160,175,180,0.14);
+  --chart-grid:#2b393f; --chart-text:#adbfc5; --chart-partial:rgba(160,175,180,0.14); --chart-marker:#d7e3e6;
 }
 :root[data-theme="light"] {
   --chart-1:#0072b2; --chart-2:#b87800; --chart-3:#008060; --chart-4:#c4501a; --chart-5:#a8527f; --chart-6:#7a6b00;
-  --chart-grid:#dce6e1; --chart-text:#526c6a; --chart-partial:rgba(70,90,85,0.10);
+  --chart-grid:#dce6e1; --chart-text:#526c6a; --chart-partial:rgba(70,90,85,0.10); --chart-marker:#27393b;
 }
 @media (prefers-color-scheme:light) {
   :root:not([data-theme="dark"]):not([data-theme="light"]) {
     --chart-1:#0072b2; --chart-2:#b87800; --chart-3:#008060; --chart-4:#c4501a; --chart-5:#a8527f; --chart-6:#7a6b00;
-    --chart-grid:#dce6e1; --chart-text:#526c6a; --chart-partial:rgba(70,90,85,0.10);
+    --chart-grid:#dce6e1; --chart-text:#526c6a; --chart-partial:rgba(70,90,85,0.10); --chart-marker:#27393b;
   }
 }
 .subhead { margin:14px 0 6px; font-size:.95rem; }
@@ -42,8 +42,16 @@
 .chart-card.wide { grid-column:1 / -1; }
 /* A fixed template, not auto-fit: plots are drawn one by one as they are added, and each
    must be measured at its final width (with auto-fit the first one would take the whole row). */
-.chart-card.wide .chart-plots { display:grid; gap:0 20px; grid-template-columns:repeat(2, minmax(0, 1fr)); }
-@media (max-width:900px) { .chart-card.wide .chart-plots { grid-template-columns:minmax(0, 1fr); } }
+.chart-card.wide .chart-plots { display:grid; gap:0 20px; grid-template-columns:repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
+/* Collapsible chart groups: the heading and the problem badge are the summary. */
+.chart-group > summary { cursor:pointer; margin-bottom:8px; }
+.chart-group > summary h3 { display:inline; }
+.chart-badge { margin-left:12px; color:var(--warning); font-size:.85rem; font-weight:650; }
+.chart-markers { margin:4px 0 0; color:var(--subtext); font-size:.8rem; }
+.marker-swatch { display:inline-block; width:0; height:.9em; margin:0 5px 0 2px; border-left:2px solid var(--chart-marker); vertical-align:-0.1em; }
+.marker-swatch.dashed { border-left-style:dashed; }
+/* The crawler page uses the width of a wide screen: three plots per row instead of two. */
+@media (min-width:1400px) { main.container:has(.wide-page) { width:min(1680px, calc(100% - 48px)); } }
 .chart-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
 .chart-controls .btn[aria-pressed="true"] { background:var(--accent-bg); border-color:var(--accent); }
 .chart-controls .btn[disabled] { opacity:.45; cursor:default; }

@@ -286,7 +286,7 @@ func TestTelemetrySeriesJSONPrivacy(t *testing.T) {
 		Lines: []stats.TelemetryLine{{Key: "dht_results", Label: "results", Unit: "per_s", Group: "results per second", Values: []*float64{&v}, Counts: []*int64{&c}}}}
 	out := telemetrySeriesJSON{Chart: "dht", Granularity: "hour", Resolution: s.Resolution, Period: "latest", Partial: s.Open, Notes: s.Notes}
 	for _, l := range s.Lines {
-		out.Lines = append(out.Lines, telemetryLineJSON{l.Key, l.Label, l.Unit, l.Group, l.Stack, l.Values, l.Counts, l.Min, l.Max})
+		out.Lines = append(out.Lines, telemetryLineJSON{l.Key, l.Label, l.Unit, l.Group, l.Stack, l.Alert, l.Values, l.Counts, l.Min, l.Max})
 	}
 	raw, err := json.Marshal(out)
 	if err != nil {

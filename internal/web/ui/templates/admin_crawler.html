@@ -4,7 +4,7 @@
 {{define "head"}}<link rel="stylesheet" href="{{asset "uPlot.min.css"}}"><link rel="stylesheet" href="{{asset "admin.css"}}">{{end}}
 {{define "multisession"}}{{if .MultiSession}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>Buckets of the last 24 hours have contributions from several sessions: restarts, or more than one process using this crawler's credential. Their rates and gauges are not shown; their counts are.</span></div>{{end}}{{end}}
 {{define "content"}}
-<div class="page-intro"><div class="page-title-wrap"><h1>{{if .Name}}Crawler {{.Name}}{{else}}Crawler{{end}}</h1>
+<div class="page-intro wide-page"><div class="page-title-wrap"><h1>{{if .Name}}Crawler {{.Name}}{{else}}Crawler{{end}}</h1>
 {{if .Summary}}<ul class="summary-line" aria-label="Summary">{{range .Summary}}<li>{{if .Class}}<span class="status {{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}</li>{{end}}</ul>{{end}}</div></div>
 {{template "admintabs" .}}
 {{if .ViewTabs}}{{template "subtabs" .}}{{end}}
@@ -27,13 +27,17 @@
 <section class="section-card" id="charts" aria-labelledby="charts-title"><div class="section-card-head"><div><h2 id="charts-title">History</h2><p class="subtext">Rates are per second over the observed report intervals; gauges are means of the samples taken. Gaps are periods without a stored report, not zeros. The shaded newest bucket is still open.</p></div></div><div class="section-card-body">
 <div class="chart-grid">
 {{range .Charts}}<article class="chart-card wide" data-chart="{{.Key}}" data-series-url="/admin/api/crawlers/{{$.ID}}/series" data-query="telemetry" aria-labelledby="chart-{{.Key}}-title">
-<header><h3 id="chart-{{.Key}}-title">{{.Title}}</h3><div class="chart-controls" role="group" aria-label="Range of {{.Title}}"></div></header>
+<details class="chart-group" open data-remember="chart-group-{{.Key}}">
+<summary><h3 id="chart-{{.Key}}-title">{{.Title}}</h3><span class="chart-badge" hidden></span></summary>
+<div class="chart-controls" role="group" aria-label="Range of {{.Title}}"></div>
 <p class="chart-status" role="status" aria-live="polite">Loading…</p>
 <div class="chart-plots"></div>
+<p class="chart-markers" hidden></p>
 <p class="chart-asof" hidden></p>
 <p class="chart-notes" hidden></p>
 <noscript><p class="subtext">Charts need JavaScript. The Details view shows the current values.</p></noscript>
 <details class="chart-summary"><summary>Data as text</summary><pre class="chart-text" tabindex="0"></pre></details>
+</details>
 </article>{{end}}
 </div></div></section>
 {{else}}<p class="subtext">There are no charts: telemetry is {{.Telemetry}}.{{if .TelemetryProblem}} {{.TelemetryProblem}}{{end}}</p>{{end}}
@@ -88,5 +92,5 @@
 {{end}}
 <p class="subtext">Read at {{.FetchedAt}} · <a href="/admin/crawlers">all crawlers</a></p>
 {{end}}
-<script src="{{asset "uPlot.iife.min.js"}}" defer></script><script src="{{asset "admin.js"}}" defer></script>
+<script src="{{asset "uPlot.iife.min.js"}}" defer></script><script src="{{asset "groups.js"}}" defer></script><script src="{{asset "admin.js"}}" defer></script>
 {{end}}

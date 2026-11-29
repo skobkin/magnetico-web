@@ -401,6 +401,7 @@ type telemetryLineJSON struct {
 	Unit   string     `json:"unit"`
 	Group  string     `json:"group"`
 	Stack  bool       `json:"stack,omitempty"`
+	Alert  bool       `json:"alert,omitempty"`
 	Values []*float64 `json:"values"`
 	Counts []*int64   `json:"counts,omitempty"`
 	Min    []*int64   `json:"min,omitempty"`
@@ -508,7 +509,7 @@ func (h *Handlers) telemetrySeriesJSON(w http.ResponseWriter, r *http.Request) {
 		out.Buckets = append(out.Buckets, b.UTC().Format(time.RFC3339))
 	}
 	for _, l := range s.Lines {
-		out.Lines = append(out.Lines, telemetryLineJSON{l.Key, l.Label, l.Unit, l.Group, l.Stack, l.Values, l.Counts, l.Min, l.Max})
+		out.Lines = append(out.Lines, telemetryLineJSON{l.Key, l.Label, l.Unit, l.Group, l.Stack, l.Alert, l.Values, l.Counts, l.Min, l.Max})
 	}
 	writeJSON(w, out)
 }

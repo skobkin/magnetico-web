@@ -265,7 +265,8 @@
     spans_gap: "a stored report covered a gap (its counts are in its receipt bucket only) in",
     multiple_sessions: "reports of several sessions (restarts, or several processes with one credential) arrived, so rates and gauges are not shown, in",
     sparse_samples: "fewer gauge samples than expected were taken in",
-    saturated: "a sum reached its upper bound in"
+    saturated: "a sum reached its upper bound in",
+    session_started: "a new session began (a crawler restart) in"
   };
 
   // notesText: one sentence per kind of note, with the number of buckets it
@@ -282,6 +283,41 @@
     return order.map(function (n) {
       return "Note: " + NOTE_TEXT[n] + " " + counts[n] + (counts[n] === 1 ? " bucket." : " buckets.");
     }).join(" ");
+  }
+
+  // alertsOf: the lines flagged as problems (line.alert) that are not zero anywhere in
+  // the range, as {label, total}. A rate line counts events (its per-bucket counts, which
+  // are present also where the rate itself is suppressed); a gauge line is a problem
+  // when it is above zero in any bucket. A gap is not a problem, and not zero either.
+  function alertsOf(series) {
+    var out = [];
+    (series && series.lines || []).forEach(function (l) {
+      if (!l.alert) return;
+      var src = l.counts || l.values || [], total = 0;
+      for (var i = 0; i < src.length; i++) if (src[i] !== null && src[i] !== undefined && src[i] > 0) total += src[i];
+      if (total > 0) out.push({ label: l.label, total: total });
+    });
+    return out;
+  }
+
+  // alertText: the text of a group's problem badge; "" when there is no problem.
+  function alertText(alerts) {
+    if (!alerts || !alerts.length) return "";
+    return alerts.length + (alerts.length === 1 ? " problem" : " problems") + " in this range: " +
+      alerts.map(function (a) { return a.label; }).join(", ");
+  }
+
+  // markerLines: the buckets that carry a vertical marker, as {index, kind}: a session
+  // start (kind "session", drawn solid) or a report that covered a gap (kind "gap",
+  // dashed). A bucket with both shows the session start.
+  function markerLines(series) {
+    var out = [];
+    (series && series.notes || []).forEach(function (ns, i) {
+      ns = ns || [];
+      if (ns.indexOf("session_started") >= 0) out.push({ index: i, kind: "session" });
+      else if (ns.indexOf("spans_gap") >= 0) out.push({ index: i, kind: "gap" });
+    });
+    return out;
   }
 
   // freshnessCaption says when the data was read and, if the refresh failed, that
@@ -309,7 +345,7 @@
 
   var api = { hasData: hasData, bucketSeconds: bucketSeconds, groupsOf: groupsOf, plotData: plotData, legendValue: legendValue,
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
-    barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText,
+    barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText, alertsOf: alertsOf, alertText: alertText, markerLines: markerLines,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
     seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA, TELEMETRY_UNAVAILABLE: TELEMETRY_UNAVAILABLE };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
@@ -359,6 +395,9 @@
     this.text = node.querySelector(".chart-text");
     this.asof = node.querySelector(".chart-asof");
     this.notes = node.querySelector(".chart-notes");
+    this.badge = node.querySelector(".chart-badge");
+    this.markers = node.querySelector(".chart-markers");
+    this.details = node.querySelector("details.chart-group");
     this.token = 0;
     this.buildControls();
   }
@@ -425,13 +464,48 @@
       this.notes.textContent = n;
       this.notes.hidden = !n;
     }
+    this.showBadge(alertText(alertsOf(series)));
+    this.showMarkerKey(markerLines(series));
   };
+
+  // showBadge: the group's problem badge in its summary, visible also while the group is collapsed.
+  Card.prototype.showBadge = function (text) {
+    if (!this.badge) return;
+    this.badge.textContent = text;
+    this.badge.hidden = !text;
+  };
+
+  // showMarkerKey explains the vertical lines that are drawn: only the kinds that occur.
+  Card.prototype.showMarkerKey = function (lines) {
+    if (!this.markers) return;
+    var kinds = { session: false, gap: false };
+    lines.forEach(function (m) { kinds[m.kind] = true; });
+    while (this.markers.firstChild) this.markers.removeChild(this.markers.firstChild);
+    var items = [];
+    if (kinds.session) items.push(["", "a session began (a crawler restart)"]);
+    if (kinds.gap) items.push(["dashed", "a stored report covered a gap"]);
+    this.markers.hidden = !items.length;
+    if (!items.length) return;
+    var self = this;
+    self.markers.appendChild(el("span", "", "Vertical lines: "));
+    items.forEach(function (it, i) {
+      var sw = el("span", "marker-swatch" + (it[0] ? " " + it[0] : ""));
+      sw.setAttribute("aria-hidden", "true");
+      self.markers.appendChild(sw);
+      self.markers.appendChild(el("span", "", it[1] + (i < items.length - 1 ? "; " : ".")));
+    });
+  };
+
+  // isClosed: a collapsed group has no width to draw in; its plots are drawn when it opens.
+  Card.prototype.isClosed = function () { return !!this.details && !this.details.open; };
 
   Card.prototype.fail = function (status) {
     this.destroy();
     this.text.textContent = "";
     if (this.asof) { this.asof.textContent = ""; this.asof.hidden = true; }
     if (this.notes) { this.notes.textContent = ""; this.notes.hidden = true; }
+    this.showBadge("");
+    this.showMarkerKey([]);
     var msg = status === 0 ? "Could not reach the server." : problemMessage(status, this.query === "telemetry");
     this.setStatus(msg, status !== 404);
   };
@@ -450,6 +524,7 @@
     }
     if (!hasData(series)) { this.setStatus(NO_DATA, false); return; }
     this.setStatus("", false);
+    if (this.isClosed()) return;
     var xs = bucketSeconds(series), colors = palette(), self2 = this, idx = 0;
     groupsOf(series).forEach(function (g) {
       var box = el("div", "chart-plot"), title = el("h4", "chart-plot-title", g.title), canvas = el("div", "chart-canvas");
@@ -489,6 +564,7 @@
   Card.prototype.draw = function (canvas, series, xs, group, colors, offset) {
     var unit = group.lines[0].unit, fmt = formatterFor(unit), text = cssVar("--chart-text", "#adbfc5"), grid = cssVar("--chart-grid", "#2b393f");
     var shade = cssVar("--chart-partial", "rgba(128,128,128,0.15)"), partial = series.partial || [];
+    var markerColor = cssVar("--chart-marker", text), marks = markerLines(series);
     var ends = bucketEnds(series), starts = xs;
     var kinds = group.lines.map(function (l) { return lineKind(series, l); });
     var barred = kinds.some(function (k) { return k === "grouped" || k === "stacked"; });
@@ -526,7 +602,7 @@
     var width = Math.max(canvas.clientWidth || 320, 280);
     var xRange = [xs[0], ends[ends.length - 1]];
     var opts = {
-      width: width, height: 220,
+      width: width, height: 180,
       // the clock of every axis, tick and legend is UTC, whatever the browser's zone is
       tzDate: root.uPlot && root.uPlot.tzDate ? utcTzDate(root.uPlot) : undefined,
       scales: { x: { time: true, range: function () { return xRange; } },
@@ -560,6 +636,22 @@
           ctx.fillRect(left, u.bbox.top, right - left, u.bbox.height);
         });
         ctx.restore();
+      }], draw: [function (u) {
+        // vertical markers over the series: solid for a session start, dashed for a gap
+        if (!marks.length) return;
+        var ctx = u.ctx, px = root.devicePixelRatio || 1;
+        ctx.save();
+        ctx.strokeStyle = markerColor;
+        ctx.lineWidth = 1.5 * px;
+        marks.forEach(function (m) {
+          var x = Math.round(u.valToPos(starts[m.index], "x", true));
+          ctx.setLineDash(m.kind === "gap" ? [5 * px, 4 * px] : []);
+          ctx.beginPath();
+          ctx.moveTo(x, u.bbox.top);
+          ctx.lineTo(x, u.bbox.top + u.bbox.height);
+          ctx.stroke();
+        });
+        ctx.restore();
       }] }
     };
     return new root.uPlot(opts, plotData(plotXs, group.lines, shown), canvas);
@@ -569,9 +661,13 @@
   function start() {
     var nodes = doc.querySelectorAll("[data-chart]");
     for (var i = 0; i < nodes.length; i++) cards.push(new Card(nodes[i]));
-    cards.forEach(function (c) { c.load(); });
+    cards.forEach(function (c) {
+      // a group that is opened again is drawn at its real width
+      if (c.details) c.details.addEventListener("toggle", function () { if (c.series && !c.isClosed()) c.render(c.series); });
+      c.load();
+    });
   }
-  function retheme() { cards.forEach(function (c) { if (c.series) c.render(c.series); }); }
+  function retheme() { cards.forEach(function (c) { if (c.series && !c.isClosed()) c.render(c.series); }); }
 
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start); else start();
   if (root.matchMedia) {

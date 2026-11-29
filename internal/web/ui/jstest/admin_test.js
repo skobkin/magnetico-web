@@ -224,12 +224,13 @@ class FakeElement {
   querySelector(sel) { return this.found[sel] || null; }
 }
 
-function runDom(responder, attrs) {
+function runDom(responder, attrs, found) {
   const created = [];
   const card = new FakeElement("article");
   card.attrs["data-chart"] = "throughput";
   Object.assign(card.attrs, attrs || {});
   card.found = { ".chart-status": new FakeElement("p"), ".chart-plots": new FakeElement("div"), ".chart-text": new FakeElement("pre"), ".chart-controls": new FakeElement("div"), ".chart-asof": new FakeElement("p"), ".chart-notes": new FakeElement("p") };
+  Object.assign(card.found, found || {});
   const plots = [];
   const sandbox = {
     document: {
@@ -321,6 +322,33 @@ test("ratioRangeGrowsBeyondTheCurrentLimit", () => {
   assert.ok(pure.yRange("bytes", 100)[1] > 100);
 });
 
+test("telemetryProblemBadgeCountsEventsNotGaps", () => {
+  const s = { lines: [
+    { key: "dht_results", label: "results", unit: "per_s", values: [5, 5], counts: [300, 300] },
+    { key: "dht_udp_read_errors", label: "read errors", unit: "per_s", alert: true, values: [null, 0.5], counts: [0, 30] },
+    { key: "dht_udp_write_errors", label: "write errors", unit: "per_s", alert: true, values: [0, 0], counts: [0, 0] },
+    { key: "delivery_failing", label: "share of samples in an outage", unit: "ratio", alert: true, values: [0, 0.2] },
+    { key: "send_guard_trips", label: "guard trips", unit: "per_s", alert: true, values: [null, null], counts: [null, null] },
+  ] };
+  assert.deepStrictEqual(pure.alertsOf(s), [{ label: "read errors", total: 30 }, { label: "share of samples in an outage", total: 0.2 }],
+    "a line that is not flagged, a zero and a gap raise nothing; a suppressed rate still counts its events");
+  assert.strictEqual(pure.alertText(pure.alertsOf(s)), "2 problems in this range: read errors, share of samples in an outage");
+  assert.strictEqual(pure.alertText([{ label: "guard trips", total: 1 }]), "1 problem in this range: guard trips");
+  assert.strictEqual(pure.alertText([]), "");
+  assert.deepStrictEqual(pure.alertsOf({}), []);
+  assert.deepStrictEqual(pure.alertsOf({ lines: [{ key: "x", label: "x", alert: true, values: [] }] }), []);
+});
+
+test("telemetryMarkersAreSessionStartsAndGaps", () => {
+  const s = { notes: [["session_started"], null, ["open", "spans_gap"], ["spans_gap", "session_started"], ["multiple_sessions"]] };
+  assert.deepStrictEqual(pure.markerLines(s), [{ index: 0, kind: "session" }, { index: 2, kind: "gap" }, { index: 3, kind: "session" }],
+    "a bucket with both shows the session start; other notes draw nothing");
+  assert.deepStrictEqual(pure.markerLines({}), []);
+  assert.ok(pure.notesText({ notes: [["session_started"]] }).includes("a new session began"));
+  assert.ok(pure.summaryText({ resolution: "minute", buckets: ["2026-11-29T10:00:00Z"], notes: [["session_started"]], lines: [] }).includes("[session_started]"),
+    "the text table lists the restarts, so a marker is never the only way to find one");
+});
+
 async function domTests() {
   const hostile = { chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial,
     previous: "2026-11-23", lines: [{ key: "h", label: "<img src=x onerror=alert(1)>", unit: "records", group: "<script>alert(2)</script>", values: [1, null, 2, 3] }] };
@@ -378,6 +406,33 @@ async function domTests() {
     assert.strictEqual(env.plots.length, 1);
     assert.ok(env.card.found[".chart-asof"].textContent.startsWith("The database could not be read just now: last known data"));
     assert.ok(env.card.found[".chart-asof"].className.includes("stale"));
+  });
+
+  // A collapsed group fetches and shows its badge but draws no plot until it is opened; markers and
+  // the problem badge come from the series.
+  const telMarked = { chart: "dht", granularity: "hour", resolution: "minute", period: "latest", buckets: tel.buckets, partial: [false, false, false],
+    notes: [["session_started"], null, ["spans_gap"]],
+    lines: [{ key: "dht_results", label: "results", unit: "per_s", group: "results per second", values: [1, 2, 3], counts: [60, 120, 180] },
+      { key: "dht_udp_read_errors", label: "read errors", unit: "per_s", group: "events per second", alert: true, values: [0, 1, 0], counts: [0, 60, 0] }] };
+  const group = new FakeElement("details");
+  group.open = false;
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telMarked) }), telAttrs,
+    { "details.chart-group": group, ".chart-badge": new FakeElement("span"), ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  test("collapsedGroupShowsItsBadgeAndDrawsNothingUntilOpened", () => {
+    assert.strictEqual(env.card.found[".chart-badge"].textContent, "1 problem in this range: read errors");
+    assert.strictEqual(env.card.found[".chart-badge"].hidden, false);
+    assert.strictEqual(env.plots.length, 0, "no plot is drawn into a closed group, which has no width");
+    assert.ok(env.card.found[".chart-text"].textContent.includes("[session_started]"), "the text table is filled");
+    group.open = true;
+    group.listeners.toggle.forEach((f) => f());
+    assert.strictEqual(env.plots.length, 2, "the group is drawn when it is opened");
+    const marks = env.card.found[".chart-markers"];
+    assert.strictEqual(marks.hidden, false);
+    assert.ok(marks.textContent.includes("a session began") && marks.textContent.includes("covered a gap"), marks.textContent);
+    assert.ok(marks.children.some((c) => c.className === "marker-swatch dashed"), "the gap key is dashed, the session key solid");
+    assert.ok(marks.children.some((c) => c.className === "marker-swatch"));
+    assert.ok(typeof env.plots[0].opts.hooks.draw[0] === "function", "markers are drawn over the series");
   });
 
   env = runDom(() => Promise.reject(new Error("network")));

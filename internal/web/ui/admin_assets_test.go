@@ -147,3 +147,36 @@ func TestAdminTemplateLoadsOnlySameOriginAssetsAndNoInlineCode(t *testing.T) {
 		t.Error("chart data is embedded in the page")
 	}
 }
+
+// groups.js is the one place that stores a view preference: tiny, every storage access guarded,
+// no markup injection, no request. admin.js stays free of storage (pinned above).
+func TestGroupsScriptStaysSmallAndGuarded(t *testing.T) {
+	t.Parallel()
+	b, err := fs.ReadFile(embedded, "static/groups.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if len(b) > 1500 {
+		t.Errorf("groups.js is %d bytes; it must stay a tiny script", len(b))
+	}
+	for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "fetch(", "XMLHttpRequest", "sessionStorage", "document.cookie", "javascript:"} {
+		if strings.Contains(src, bad) {
+			t.Errorf("groups.js contains %q", bad)
+		}
+	}
+	for _, m := range regexp.MustCompile(`https?://[^\s"')]+`).FindAllString(src, -1) {
+		t.Errorf("groups.js references %q", m)
+	}
+	// Reading and writing both sit inside a try block, so a blocked storage cannot break the page.
+	if n, tries := strings.Count(src, "localStorage"), strings.Count(src, "try {"); n != 2 || tries != 2 {
+		t.Errorf("groups.js has %d storage accesses and %d try blocks, want 2 and 2", n, tries)
+	}
+	page, err := fs.ReadFile(embedded, "templates/admin_crawler.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), `asset "groups.js"`) || !strings.Contains(string(page), `data-remember="chart-group-{{.Key}}"`) {
+		t.Error("the crawler page does not load groups.js or mark its chart groups as remembered")
+	}
+}

@@ -122,6 +122,15 @@ func TestTelemetrySeriesRouteDistinguishesUnavailableFromEmpty(t *testing.T) {
 			}
 		}
 	}
+	// Lines that raise a problem badge say so; the others do not carry the field at all.
+	alerts := map[string]bool{}
+	for _, l := range a.body["lines"].([]any) {
+		m := l.(map[string]any)
+		alerts[m["key"].(string)] = m["alert"] == true
+	}
+	if !alerts["dht_udp_read_errors"] || !alerts["dht_udp_write_errors"] || alerts["dht_results"] || alerts["dht_routing_table_nodes"] {
+		t.Fatalf("alert flags of the DHT group: %v", alerts)
+	}
 	// The statistics series route, for comparison afterwards.
 	statsBefore := get("/admin/api/series?chart=throughput&g=day")
 
