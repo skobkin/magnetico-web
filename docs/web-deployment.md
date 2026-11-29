@@ -168,6 +168,8 @@ GRANT SELECT ON magnetico_web.web_version, magnetico_web.schema_migrations, magn
 GRANT SELECT, INSERT, UPDATE ON magnetico_web.users, magnetico_web.api_tokens,
       magnetico_web.rss_tokens, magnetico_web.invites TO magnetico_web_rt, magnetico_web_op;
 GRANT SELECT, INSERT, UPDATE, DELETE ON magnetico_web.sessions, magnetico_web.one_time_tokens TO magnetico_web_rt, magnetico_web_op;
+-- the tracker availability check records its results (the scheduled check and `web tracker check`)
+GRANT SELECT, INSERT, UPDATE ON magnetico_web.tracker_status TO magnetico_web_rt, magnetico_web_op;
 
 -- the operator role (administrator commands) also edits the tracker list
 GRANT INSERT, UPDATE, DELETE ON magnetico_web.trackers TO magnetico_web_op;

@@ -14,7 +14,8 @@ type Requirement int
 
 const (
 	// Runtime is the web service (spec §2.7): read the torrent schema, DML on
-	// the web schema, no DDL.
+	// the web schema, no DDL. tracker_status is written by the scheduled
+	// tracker check (and by `web tracker check`, which runs as Operator).
 	Runtime Requirement = iota
 	// Operator is the administrator CLI: Runtime plus tracker writes.
 	Operator
@@ -40,6 +41,7 @@ var webPrivileges = []tablePriv{
 	{"magnetico_web.schema_migrations", []string{"SELECT"}},
 	{"magnetico_web.settings", []string{"SELECT"}},
 	{"magnetico_web.trackers", []string{"SELECT"}},
+	{"magnetico_web.tracker_status", []string{"SELECT", "INSERT", "UPDATE"}},
 	{"magnetico_web.users", []string{"SELECT", "INSERT", "UPDATE"}},
 	{"magnetico_web.api_tokens", []string{"SELECT", "INSERT", "UPDATE"}},
 	{"magnetico_web.rss_tokens", []string{"SELECT", "INSERT", "UPDATE"}},
