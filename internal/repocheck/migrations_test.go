@@ -83,6 +83,13 @@ var allowedHelpers = map[string]bool{
 // definitions (opstats.WindowMetricNames, a DDL list) could change behaviour
 // without changing its file, and so without changing its checksum.
 func TestMigrationFilesReferOnlyToThemselves(t *testing.T) {
+	// The source importer reads build.Default, whose CgoEnabled ignores whether a
+	// C compiler exists (the go command turns cgo off without one, as in the
+	// alpine CI image), and would run cgo on net. Type-check the pure-Go variant:
+	// it does not depend on the machine, and no migration file uses cgo.
+	cgo := build.Default.CgoEnabled
+	build.Default.CgoEnabled = false
+	t.Cleanup(func() { build.Default.CgoEnabled = cgo })
 	for _, dir := range migrationPackages(t) {
 		fset := token.NewFileSet()
 		entries, err := os.ReadDir(dir)
