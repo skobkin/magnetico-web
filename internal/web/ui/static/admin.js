@@ -453,6 +453,11 @@
     var xs = bucketSeconds(series), colors = palette(), self2 = this, idx = 0;
     groupsOf(series).forEach(function (g) {
       var box = el("div", "chart-plot"), title = el("h4", "chart-plot-title", g.title), canvas = el("div", "chart-canvas");
+      // A named group: the drawn chart has no text of its own, its legend (with the values) is
+      // read as part of the group the title names.
+      title.id = "chart-plot-" + self2.chart + "-" + idx;
+      box.setAttribute("role", "group");
+      box.setAttribute("aria-labelledby", title.id);
       box.appendChild(title);
       box.appendChild(canvas);
       self2.holder.appendChild(box);

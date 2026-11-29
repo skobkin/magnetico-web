@@ -7,7 +7,8 @@
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}
 <div class="table-wrap"><table class="data-table admin-table">
-<thead><tr><th class="num col-id">Id</th><th>Owner</th><th>Status</th><th>Used by</th><th>Created</th><th>Used</th><th>Expires</th><th>Revoked</th></tr></thead>
+<caption class="sr-only">Invitations</caption>
+<thead><tr><th class="num col-id" scope="col">Id</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Used by</th><th scope="col">Created</th><th scope="col">Used</th><th scope="col">Expires</th><th scope="col">Revoked</th></tr></thead>
 <tbody>{{range .Items}}<tr><td class="num">{{.ID}}</td><td>{{.Owner}}</td><td><span class="status {{.StatusClass}}">{{.Status}}</span></td><td>{{.UsedBy}}</td><td>{{.Created}}</td><td>{{.Used}}</td><td>{{.Expires}}</td><td>{{.Revoked}}</td></tr>{{end}}</tbody>
 </table></div>
 {{if .NextHref}}<p><a class="btn small" href="{{.NextHref}}">Older</a></p>{{end}}

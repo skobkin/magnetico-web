@@ -8,7 +8,8 @@
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}
 <div class="table-wrap"><table class="data-table admin-table">
-<thead><tr><th class="num col-id">Id</th><th>Reason</th><th>Detail</th><th class="num">Attempts</th><th class="num">Size</th><th>Received</th><th>Quarantined</th><th>Age</th></tr></thead>
+<caption class="sr-only">Quarantined records</caption>
+<thead><tr><th class="num col-id" scope="col">Id</th><th scope="col">Reason</th><th scope="col">Detail</th><th class="num" scope="col">Attempts</th><th class="num" scope="col">Size</th><th scope="col">Received</th><th scope="col">Quarantined</th><th scope="col">Age</th></tr></thead>
 <tbody>{{range .Items}}<tr><td class="num">{{.ID}}</td><td>{{.Reason}}</td><td class="wrap">{{.Detail}}</td><td class="num">{{.Attempts}}</td><td class="num">{{.Size}}</td><td>{{.Received}}</td><td>{{.Quarantined}}</td><td>{{.Age}}</td></tr>{{end}}</tbody>
 </table></div>
 {{if .NextHref}}<p><a class="btn small" href="{{.NextHref}}">Older</a></p>{{end}}

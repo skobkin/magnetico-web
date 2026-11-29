@@ -16,8 +16,11 @@
 <nav class="docs-crumbs" aria-label="API documentation"><a href="/api">API documentation</a></nav>
 <nav class="docs-versions" aria-label="API version"><a href="/api/v2"{{if eq .Version "v2"}} aria-current="page"{{end}}>v2</a><a href="/api/v1"{{if eq .Version "v1"}} aria-current="page"{{end}}>v1 <span class="docs-tag">deprecated</span></a></nav>
 </div></header>
+<main id="main">
+<h1 class="sr-only">{{.Title}}</h1>
 <div id="swagger-ui" data-spec="{{.SpecURL}}"></div>
 <noscript><p>The interactive documentation needs JavaScript. You can read the OpenAPI document directly: <a href="{{.SpecURL}}">{{.SpecURL}}</a>.</p></noscript>
+</main>
 <script src="{{asset "swagger-ui-bundle.js"}}"></script>
 <script src="{{asset "docs.js"}}"></script>
 </body>

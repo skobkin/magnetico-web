@@ -19,7 +19,8 @@
 <section class="section-card" id="instances"><div class="section-card-head"><div><h2>Ingest instances</h2><p class="subtext">Heartbeat of each running ingest process. Totals count since that process started.</p></div></div><div class="section-card-body">
 {{if .Instances}}
 <div class="table-wrap"><table class="data-table admin-table">
-<thead><tr><th>Instance</th><th>State</th><th>Started</th><th>Consumer</th><th class="num">In flight</th><th class="num">Received</th><th class="num">Acknowledged</th><th class="num">Settled</th><th>Notes</th></tr></thead>
+<caption class="sr-only">Ingest instances</caption>
+<thead><tr><th scope="col">Instance</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Consumer</th><th class="num" scope="col">In flight</th><th class="num" scope="col">Received</th><th class="num" scope="col">Acknowledged</th><th class="num" scope="col">Settled</th><th scope="col">Notes</th></tr></thead>
 <tbody>{{range .Instances}}<tr><td><code>{{.ID}}</code></td><td><span class="status {{.StateClass}}">{{.State}}</span></td><td>{{.Started}}</td><td>{{if .Owns}}owner{{else}}standby{{end}}</td><td class="num">{{.InFlight}}</td><td class="num">{{.Received}}</td><td class="num">{{.Acknowledged}}</td><td class="num">{{.Settled}}</td><td>{{range .Warnings}}<span class="status warning">{{.}}</span> {{end}}</td></tr>{{end}}</tbody>
 </table></div>
 {{else}}<p class="subtext">No ingest instance has reported in the last 24 hours.</p>{{end}}
@@ -28,12 +29,12 @@
 <section class="section-card" id="rates"><div class="section-card-head"><div><h2>Current rates</h2><p class="subtext">Per second (last minute), per minute (last 15 minutes) and per hour (last hour), summed over the instances that reported recently and observed at least half of the window.</p></div></div><div class="section-card-body">
 <div class="table-wrap"><table class="data-table admin-table">
 <caption class="subtext">Records</caption>
-<thead><tr><th>Window</th><th>Unit</th><th class="num">Received</th><th class="num">Enqueued</th><th class="num">Acknowledged</th><th class="num">Settled</th><th class="num">New torrents</th><th class="num">Instances</th></tr></thead>
+<thead><tr><th scope="col">Window</th><th scope="col">Unit</th><th class="num" scope="col">Received</th><th class="num" scope="col">Enqueued</th><th class="num" scope="col">Acknowledged</th><th class="num" scope="col">Settled</th><th class="num" scope="col">New torrents</th><th class="num" scope="col">Instances</th></tr></thead>
 <tbody>{{range .Rates}}<tr><td>{{.Window}}</td><td>{{.Unit}}</td><td class="num">{{index .V "received"}}</td><td class="num">{{index .V "enqueued"}}</td><td class="num">{{index .V "acknowledged"}}</td><td class="num">{{index .V "settled"}}</td><td class="num">{{index .V "torrents_created"}}</td><td class="num">{{.Included}}</td></tr>{{range .ExcludedNotice}}<tr><td colspan="8" class="subtext">Not included: {{.}}</td></tr>{{end}}{{end}}</tbody>
 </table></div>
 <div class="table-wrap"><table class="data-table admin-table">
 <caption class="subtext">Requests and authentication</caption>
-<thead><tr><th>Window</th><th>Unit</th><th class="num">Submit requests</th><th class="num">Existence requests</th><th class="num">Existence hashes</th><th class="num">Request bytes</th><th class="num">Authentication database lookups</th><th class="num">Authentication cache hit rate</th><th class="num">Authentication busy refusals</th><th class="num">Authentication storage failures</th></tr></thead>
+<thead><tr><th scope="col">Window</th><th scope="col">Unit</th><th class="num" scope="col">Submit requests</th><th class="num" scope="col">Existence requests</th><th class="num" scope="col">Existence hashes</th><th class="num" scope="col">Request bytes</th><th class="num" scope="col">Authentication database lookups</th><th class="num" scope="col">Authentication cache hit rate</th><th class="num" scope="col">Authentication busy refusals</th><th class="num" scope="col">Authentication storage failures</th></tr></thead>
 <tbody>{{range .Rates}}<tr><td>{{.Window}}</td><td>{{.Unit}}</td><td class="num">{{index .V "submit_requests"}}</td><td class="num">{{index .V "exists_requests"}}</td><td class="num">{{index .V "exists_hashes"}}</td><td class="num">{{index .V "bytes_body"}}</td><td class="num">{{index .V "auth_db_lookups"}}</td><td class="num">{{index .V "auth_hit_rate"}}</td><td class="num">{{index .V "auth_busy"}}</td><td class="num">{{index .V "auth_storage_failures"}}</td></tr>{{end}}</tbody>
 </table></div>
 <p class="subtext">So far this hour (partial): received {{.HourReceived}}, enqueued {{.HourEnqueued}}, acknowledged {{.HourAcknowledged}}, settled {{.HourSettled}}.</p>
