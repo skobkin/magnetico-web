@@ -20,8 +20,18 @@ var ErrBusy = errors.New("another tracker check is running")
 // and records nothing.
 var ErrLockLost = errors.New("the database session holding the tracker check lock was lost")
 
-// lockCheckEvery is how often a held run lock's session is checked.
-const lockCheckEvery = 30 * time.Second
+// Run lock timing.
+const (
+	// lockCheckEvery is how often a held run lock's session is checked.
+	lockCheckEvery = 30 * time.Second
+	// lockPingTimeout bounds one check of the session.
+	lockPingTimeout = 10 * time.Second
+	// releaseTimeout bounds RunLock.Release (the unlock and the close
+	// together), and closeConn: the web service gives a background task 5 s
+	// to stop at shutdown (server.backgroundStopWait), even when PostgreSQL
+	// does not answer.
+	releaseTimeout = 2 * time.Second
+)
 
 // Store reads the tracker list and takes the run lock, under which a run's
 // results are recorded in magnetico_web.tracker_status (one row per tracker:
@@ -154,17 +164,24 @@ func (s *Store) Lock(ctx context.Context) (*RunLock, error) {
 	}
 	l := &RunLock{conn: conn, watched: make(chan struct{})}
 	l.ctx, l.cancel = context.WithCancelCause(ctx)
+	// A check in progress outlives the run's context (a ping cut short
+	// closes the connection and would look like a loss) but not Release.
+	l.pingCtx, l.stopPing = context.WithCancel(context.WithoutCancel(ctx))
 	go l.watch(s.lockCheck)
 	return l, nil
 }
 
 // RunLock is a held run lock.
 type RunLock struct {
-	mu      sync.Mutex // the connection serves one query at a time
-	conn    *pgx.Conn
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	watched chan struct{} // closed when watch returns
+	mu     sync.Mutex // the connection serves one query at a time
+	conn   *pgx.Conn
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	// pingCtx is the parent of the session checks; Release cancels it, so
+	// that a check waiting for an unresponsive server ends at once.
+	pingCtx  context.Context
+	stopPing context.CancelFunc
+	watched  chan struct{} // closed when watch returns
 }
 
 // Context is the run's context: Lock's context, ended with the cause
@@ -189,9 +206,7 @@ func (l *RunLock) watch(every time.Duration) {
 		case <-t.C:
 		}
 		l.mu.Lock()
-		// Not ended by the run's end: a ping cut short would close the
-		// connection and look like a loss.
-		c, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 10*time.Second)
+		c, cancel := context.WithTimeout(l.pingCtx, lockPingTimeout)
 		err := l.conn.Ping(c)
 		cancel()
 		l.mu.Unlock()
@@ -221,23 +236,28 @@ func (l *RunLock) Record(ctx context.Context, checkedAt time.Time, results []Che
 	return err
 }
 
-// Release releases the lock and closes its connection.
+// Release releases the lock and closes its connection, within
+// releaseTimeout even when the server does not answer (the session then ends
+// when the server notices the closed connection, which releases the lock).
 func (l *RunLock) Release() {
 	l.cancel(context.Canceled)
+	l.stopPing() // a check in progress ends at once
 	<-l.watched
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 	defer cancel()
 	// Unlock explicitly, so that the next run never waits for the server to
-	// notice the closed session.
+	// notice the closed session. A query that runs out of time closes the
+	// connection, so the close below then returns at once.
 	_, _ = l.conn.Exec(c, `SELECT pg_advisory_unlock($1)`, advisory.TrackerCheck)
-	closeConn(l.conn)
+	_ = l.conn.Close(c)
 }
 
-// closeConn closes conn; ending the session releases a lock it still holds.
+// closeConn closes conn within releaseTimeout; ending the session releases a
+// lock it still holds.
 func closeConn(conn *pgx.Conn) {
-	c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 	defer cancel()
 	_ = conn.Close(c)
 }

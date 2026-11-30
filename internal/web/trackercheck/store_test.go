@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -569,7 +572,11 @@ func TestJobRecordsNothingAfterLosingTheLock(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		check time.Duration
-	}{{"noticed while probing", 20 * time.Millisecond}, {"noticed when recording", time.Hour}} {
+		log   string
+	}{
+		{"noticed while probing", 20 * time.Millisecond, "was lost; nothing was recorded"},
+		{"noticed when recording", time.Hour, "was lost; nothing was recorded"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDB(t)
 			var killed atomic.Bool
@@ -592,7 +599,7 @@ func TestJobRecordsNothingAfterLosingTheLock(t *testing.T) {
 			if err := e.owner.QueryRow(bg, `SELECT count(*) FROM magnetico_web.tracker_status`).Scan(&n); err != nil || n != 0 {
 				t.Fatalf("%d rows recorded after the lock was lost (%v)", n, err)
 			}
-			if !strings.Contains(buf.String(), "the run lock) was lost") {
+			if !strings.Contains(buf.String(), tc.log) {
 				t.Errorf("log %q", buf.String())
 			}
 			if j.lastRun.IsZero() {
@@ -624,5 +631,119 @@ func TestJobRechecksTheScheduleUnderTheLock(t *testing.T) {
 	}
 	if r, _ := e.status(e.ids[0]); r.outcome != "timeout" || r.failures != 1 {
 		t.Fatalf("the other check's result was overwritten: %+v", r)
+	}
+}
+
+// frozenProxy forwards TCP connections to target until frozen; then it holds
+// every byte, like a PostgreSQL server that stopped answering on an open
+// connection.
+type frozenProxy struct {
+	addr   string
+	frozen atomic.Bool
+}
+
+func newFrozenProxy(t *testing.T, target string) *frozenProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &frozenProxy{addr: ln.Addr().String()}
+	done := make(chan struct{})
+	var conns []net.Conn
+	var mu sync.Mutex
+	t.Cleanup(func() {
+		close(done)
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	pipe := func(dst, src net.Conn) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			for p.frozen.Load() {
+				select {
+				case <-done:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			if n > 0 {
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			mu.Lock()
+			conns = append(conns, c, up)
+			mu.Unlock()
+			go pipe(up, c)
+			go pipe(c, up)
+		}
+	}()
+	return p
+}
+
+// Release returns within the web service's 5 s background stop budget even
+// when PostgreSQL stops answering on the lock's connection: with a session
+// check in progress, and with the unlock itself unanswered.
+func TestReleaseIsBoundedWhenTheServerDoesNotAnswer(t *testing.T) {
+	e := newDB(t)
+	for _, tc := range []struct {
+		name  string
+		check time.Duration
+	}{{"session check in progress", 20 * time.Millisecond}, {"unlock unanswered", time.Hour}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each case has its own proxy: the frozen session of the previous
+			// one still holds the lock on the server.
+			cfg := e.owner.Config().Copy()
+			proxy := newFrozenProxy(t, net.JoinHostPort(cfg.ConnConfig.Host, strconv.Itoa(int(cfg.ConnConfig.Port))))
+			host, port, _ := net.SplitHostPort(proxy.addr)
+			p, _ := strconv.Atoi(port)
+			cfg.ConnConfig.Host, cfg.ConnConfig.Port, cfg.ConnConfig.Fallbacks = host, uint16(p), nil //nolint:gosec // G115: a listener's port
+			pool, err := pgxpool.NewWithConfig(bg, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(pool.Close)
+			s := NewStore(pool)
+			s.lockCheck = tc.check
+			lock, err := s.Lock(bg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy.frozen.Store(true)
+			time.Sleep(100 * time.Millisecond) // with checks every 20 ms, one now waits for an answer
+			start := time.Now()
+			done := make(chan struct{})
+			go func() { lock.Release(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Release does not return while the server does not answer")
+			}
+			if d := time.Since(start); d > releaseTimeout+time.Second {
+				t.Fatalf("Release took %v; the background stop budget is 5 s", d)
+			}
+		})
 	}
 }
