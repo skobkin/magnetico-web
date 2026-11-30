@@ -911,7 +911,8 @@ These tests pin it:
 
 A summary line under the crawler's name, three views chosen by `?view=` (`overview`, the default, `charts`,
 `details`; an unknown or repeated value, or any other parameter, is `400`), and the footer. Each view is its own
-page; no view needs JavaScript for its text.
+page. The state, the headline values and every value of the Details view are rendered by the server; the charts, the
+sparklines and the pipeline are drawn by JavaScript, and without it the page says so and points to the Details view.
 
 1. **Summary line.** The activity state, the time of the last activity, the telemetry state (§8.4), the uptime, the
    version and the last address (§6.5). Every state is text; a colour only accompanies it.
@@ -1250,4 +1251,4 @@ Both are measured in the implementation report:
 | I15 | Liveness with mixed intervals | Each session is live by its own `G_s = max(5 × last_interval_s, 15 min)`, from the `telemetry_interval_s` of its last accepted report (`crawler_telemetry_session.last_interval_s`), for the live count and for the reactivation of an inactive session; the decision table keeps the incoming report's own `G` for its gap. Settled in review round 2 of #72: with the incoming report's `G`, a short-interval newcomer saw long-interval sessions as dead (a fifth live session) and a long-interval one saw dead short-interval sessions as live (a wrong refusal) |
 | I16 | Report-time gauges | Exactly one sample: `n = 1` and `min = max = last = sum` (§3.1, §4); the previous check (`n = 1`, `sum = last`, `min ≤ last ≤ max`) accepted a report-time gauge with a range |
 | I17 | Unreadable telemetry on the series route | `503` with a controlled Problem, or the cached series of the query marked stale; an empty `200` only for a successful read (§8.1). The statistics series route keeps its behaviour |
-| I18 | Crawler page restructure (owner-approved 2026-11-30) | §8.2 and §8.3 replace the single column of the approved text (header, state, version, current values, charts) with the summary line and three views, and add the `session_started` note, the `alert` field of a series line, the markers, the problem badge and the pipeline table. The series route, its parameters, the chart groups and the data are unchanged: the overview's sparklines and the pipeline read the same route. Collapsed groups are remembered by `groups.js`, the one script that stores a view preference; `admin.js` keeps no storage |
+| I18 | Crawler page restructure (owner-approved 2026-11-30) | §8.2 and §8.3 replace the single column of the approved text (header, state, version, current values, charts) with the summary line and three views, and add the `session_started` note, the `alert` field of a series line, the markers, the problem badge and the pipeline table. The series route, its parameters, the chart groups and the data are unchanged: the overview's sparklines and the pipeline read the same route. Collapsed groups are remembered by `groups.js`, a guarded script of its own like the theme script; `admin.js` keeps no storage |
