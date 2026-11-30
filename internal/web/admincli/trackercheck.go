@@ -35,7 +35,7 @@ func TrackerCheck(ctx context.Context, e *Env, attempts int) error {
 		return err
 	}
 	if len(targets) == 0 {
-		e.printf("the tracker list is empty\n")
+		_, _ = fmt.Fprintln(progress, "the tracker list is empty")
 		return nil
 	}
 	runner := *e.CheckRunner

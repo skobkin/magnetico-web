@@ -504,9 +504,13 @@ func TestTrackerCheck(t *testing.T) {
 	if err := TrackerCheck(ctx, e, 3); err != nil {
 		t.Fatal(err)
 	}
-	if got := take(out); got != "the tracker list is empty\n" {
-		t.Fatalf("empty list:\n%s", got)
+	if got := take(out); got != "" {
+		t.Fatalf("empty list wrote to stdout:\n%s", got)
 	}
+	if got := progress.String(); got != "the tracker list is empty\n" {
+		t.Fatalf("empty list progress:\n%s", got)
+	}
+	progress.Reset()
 	for _, u := range []string{"udp://192.0.2.1:6969/announce", "http://192.0.2.2/announce", "wss://192.0.2.3/announce"} {
 		if err := TrackerAdd(ctx, e, u, 0); err != nil {
 			t.Fatal(err)
