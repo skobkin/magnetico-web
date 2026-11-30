@@ -30,6 +30,8 @@ const (
 	IngestConsumer int64 = 7881644658832750187
 	// TrackersWrite serialises every write to magnetico_web.trackers: the web
 	// schema seed, the operator CLI and the development seed (transaction).
+	// The tracker check takes it to record its results, so that a tracker
+	// removed during a run is skipped instead of failing the foreign key.
 	// Shared on purpose.
 	TrackersWrite int64 = 7881644658832750188
 	// UsersMigration serialises concurrent `migrate users` runs (transaction).
@@ -49,6 +51,10 @@ const (
 	// a time across ingest instances (transaction, try-lock, taken by each
 	// batch as its first statement; crawler-telemetry-v1 §6.7).
 	TelemetryHousekeeping int64 = 7881644658832750194
+	// TrackerCheck lets one tracker availability check run at a time: the web
+	// service's scheduled check and `magnetico web tracker check` (session,
+	// try-lock, held on a dedicated connection for the whole run).
+	TrackerCheck int64 = 7881644658832750195
 )
 
 // MigrationRun is the torrent migrator's run lock, held on a dedicated

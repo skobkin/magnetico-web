@@ -146,6 +146,13 @@ turn the migration off for restricted roles, which then run `migrate schema up` 
 stops the service at start with the list of known ones. By default both connect with the same account, the owner of
 the database ([`web-deployment.md`](web-deployment.md) §4).
 
+**Outbound traffic of the web container.** Besides PostgreSQL (and SMTP when configured), the web service checks once a
+day whether the public trackers answer (#74; a BEP 15 connect or a parameter-less HTTP announce per tracker, retried
+after 30 s and 2 min on failure; results on `/admin/trackers`), so it needs outbound UDP and HTTP(S) to the trackers'
+hosts. Trackers on private or other non-global addresses are refused without a packet. Set
+`MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false` when the web container must not reach the Internet; `magnetico web tracker
+check` can then run from a host that may ([`web-deployment.md`](web-deployment.md) §5, §9).
+
 **Testing before the public cutover.** The web service accepts a loopback `http://` public URL (development mode) only
 with a loopback listen address. With the bridge network above the listener is not on the host's loopback, so the service
 refuses to start; for a private test run one container with `network_mode: host` (or `--network host`),

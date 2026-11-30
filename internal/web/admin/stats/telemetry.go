@@ -431,9 +431,11 @@ type TelemetryQuery struct {
 type TelemetryLine struct {
 	Key, Label, Unit, Group string
 	Stack                   bool
-	Values                  []*float64
-	Counts                  []*int64
-	Min, Max                []*int64
+	// Alert marks a line whose non-zero count in the range is a problem (see tline).
+	Alert    bool
+	Values   []*float64
+	Counts   []*int64
+	Min, Max []*int64
 }
 
 // TelemetrySeries is the answer of the series route.
@@ -450,7 +452,10 @@ type TelemetrySeries struct {
 type tline struct {
 	key, label, unit, plot string
 	stack                  bool
-	kind                   int // lineRate, lineGauge, lineCount, lineDerived
+	// alert: a count above zero in the range is a problem an administrator
+	// should see even when the chart is collapsed (not a normal load effect).
+	alert bool
+	kind  int // lineRate, lineGauge, lineCount, lineDerived
 }
 
 const (
@@ -467,8 +472,8 @@ var telemetryGroups = map[string][]tline{
 		{key: "dht_results", label: "results", unit: "per_s", plot: "results per second"},
 		{key: "dht_messages_received", label: "received", unit: "per_s", plot: "messages per second"},
 		{key: "dht_messages_sent", label: "sent", unit: "per_s", plot: "messages per second"},
-		{key: "dht_udp_read_errors", label: "read errors", unit: "per_s", plot: "events per second"},
-		{key: "dht_udp_write_errors", label: "write errors", unit: "per_s", plot: "events per second"},
+		{key: "dht_udp_read_errors", alert: true, label: "read errors", unit: "per_s", plot: "events per second"},
+		{key: "dht_udp_write_errors", alert: true, label: "write errors", unit: "per_s", plot: "events per second"},
 		{key: "dht_bootstraps", label: "bootstraps", unit: "per_s", plot: "events per second"},
 		{key: "dht_rt_clearings", label: "routing-table clearings", unit: "per_s", plot: "events per second"},
 		{key: "dht_routing_table_nodes", label: "nodes", unit: "count", plot: "routing-table nodes", kind: lineGauge},
@@ -481,8 +486,8 @@ var telemetryGroups = map[string][]tline{
 		{key: "precheck_cancelled_hashes", label: "cancelled", unit: "per_s", plot: "hashes per second", stack: true},
 		{key: "precheck_unsent_hashes", label: "unsent during pause (fail-open)", unit: "per_s", plot: "hashes per second"},
 		{key: "precheck_requests", label: "requests", unit: "per_s", plot: "requests per second"},
-		{key: "precheck_errors", label: "failed requests", unit: "per_s", plot: "requests per second"},
-		{key: "precheck_dropped", label: "dropped (buffer full)", unit: "per_s", plot: "results per second"},
+		{key: "precheck_errors", alert: true, label: "failed requests", unit: "per_s", plot: "requests per second"},
+		{key: "precheck_dropped", alert: true, label: "dropped (buffer full)", unit: "per_s", plot: "results per second"},
 		{key: "precheck_buffer", label: "buffered results", unit: "count", plot: "buffer", kind: lineGauge},
 	},
 	"retrieval": {
@@ -491,7 +496,7 @@ var telemetryGroups = map[string][]tline{
 		{key: "retrieval_exhausted", label: "exhausted", unit: "per_s", plot: "hashes per second"},
 		{key: "retrieval_cancelled", label: "cancelled", unit: "per_s", plot: "hashes per second"},
 		{key: "leech_busy", label: "dropped: leech limit", unit: "per_s", plot: "hashes per second"},
-		{key: "leech_gate", label: "dropped: queue full", unit: "per_s", plot: "hashes per second"},
+		{key: "leech_gate", alert: true, label: "dropped: queue full", unit: "per_s", plot: "hashes per second"},
 		{key: "leech_joined", label: "peers joined", unit: "per_s", plot: "peers per second"},
 		{key: "retrieval_failed_connection", label: "connection", unit: "per_s", plot: "attempt failures per second"},
 		{key: "retrieval_failed_handshake", label: "handshake", unit: "per_s", plot: "attempt failures per second"},
@@ -504,16 +509,16 @@ var telemetryGroups = map[string][]tline{
 	"queue": {
 		{key: "enqueue_appended", label: "appended", unit: "per_s", plot: "records per second"},
 		{key: "enqueue_duplicate", label: "duplicate", unit: "per_s", plot: "records per second"},
-		{key: "enqueue_invalid", label: "invalid", unit: "per_s", plot: "records per second"},
-		{key: "enqueue_too_large", label: "too large", unit: "per_s", plot: "records per second"},
-		{key: "enqueue_errors", label: "errors", unit: "per_s", plot: "records per second"},
-		{key: "dropped_queue_full", label: "dropped: queue full", unit: "per_s", plot: "records per second"},
-		{key: "dropped_shutdown", label: "dropped: shutdown", unit: "per_s", plot: "records per second"},
-		{key: "queue_full_rejections", label: "appends refused", unit: "per_s", plot: "records per second"},
+		{key: "enqueue_invalid", alert: true, label: "invalid", unit: "per_s", plot: "records per second"},
+		{key: "enqueue_too_large", alert: true, label: "too large", unit: "per_s", plot: "records per second"},
+		{key: "enqueue_errors", alert: true, label: "errors", unit: "per_s", plot: "records per second"},
+		{key: "dropped_queue_full", alert: true, label: "dropped: queue full", unit: "per_s", plot: "records per second"},
+		{key: "dropped_shutdown", alert: true, label: "dropped: shutdown", unit: "per_s", plot: "records per second"},
+		{key: "queue_full_rejections", alert: true, label: "appends refused", unit: "per_s", plot: "records per second"},
 		{key: "queue_append_commits", label: "commits", unit: "per_s", plot: "SQLite operations per second"},
 		{key: "queue_checkpoint_runs", label: "checkpoints", unit: "per_s", plot: "SQLite operations per second"},
 		{key: "queue_checkpoint_incomplete", label: "incomplete checkpoints", unit: "per_s", plot: "SQLite operations per second"},
-		{key: "queue_checkpoint_failures", label: "failed checkpoints", unit: "per_s", plot: "SQLite operations per second"},
+		{key: "queue_checkpoint_failures", alert: true, label: "failed checkpoints", unit: "per_s", plot: "SQLite operations per second"},
 		{key: "queue_append_commit_ms", label: "commit time", unit: "ms_per_s", plot: "commit time"},
 		{key: "queue_records", label: "queued", unit: "count", plot: "records", kind: lineGauge},
 		{key: "quarantine_records", label: "quarantined", unit: "count", plot: "records", kind: lineGauge},
@@ -526,14 +531,14 @@ var telemetryGroups = map[string][]tline{
 		{key: "send_acked", label: "acknowledged", unit: "per_s", plot: "records per second"},
 		{key: "send_quarantined", label: "quarantined", unit: "per_s", plot: "records per second"},
 		{key: "send_batches", label: "requests", unit: "per_s", plot: "requests per second"},
-		{key: "send_retryable", label: "retryable failures", unit: "per_s", plot: "requests per second"},
-		{key: "send_ambiguous", label: "ambiguous", unit: "per_s", plot: "requests per second"},
-		{key: "send_unauthorized", label: "unauthorized", unit: "per_s", plot: "requests per second"},
-		{key: "send_unrecognised", label: "unrecognised rejections", unit: "per_s", plot: "requests per second"},
-		{key: "send_guard_trips", label: "guard trips", unit: "per_s", plot: "requests per second"},
+		{key: "send_retryable", alert: true, label: "retryable failures", unit: "per_s", plot: "requests per second"},
+		{key: "send_ambiguous", alert: true, label: "ambiguous", unit: "per_s", plot: "requests per second"},
+		{key: "send_unauthorized", alert: true, label: "unauthorized", unit: "per_s", plot: "requests per second"},
+		{key: "send_unrecognised", alert: true, label: "unrecognised rejections", unit: "per_s", plot: "requests per second"},
+		{key: "send_guard_trips", alert: true, label: "guard trips", unit: "per_s", plot: "requests per second"},
 		{key: "send_bisections", label: "bisections", unit: "per_s", plot: "requests per second"},
 		{key: "delivery_oldest_age_s", label: "oldest queued record", unit: "s", plot: "age", kind: lineGauge},
-		{key: "delivery_failing", label: "share of samples in an outage", unit: "ratio", plot: "outage", kind: lineGauge},
+		{key: "delivery_failing", alert: true, label: "share of samples in an outage", unit: "ratio", plot: "outage", kind: lineGauge},
 	},
 	"egress": {
 		{key: "egress_refused_learned", label: "learned addresses", unit: "per_s", plot: "refused per second"},
@@ -553,7 +558,7 @@ var telemetryGroups = map[string][]tline{
 		{key: "reports", label: "stored reports", unit: "count", plot: "reports per bucket", kind: lineCount},
 		{key: "gap_reports", label: "reports spanning a gap", unit: "count", plot: "reports per bucket", kind: lineCount},
 		{key: "sessions_started", label: "sessions started", unit: "count", plot: "reports per bucket", kind: lineCount},
-		{key: "telemetry_failed", label: "failed sends", unit: "per_s", plot: "crawler side per second"},
+		{key: "telemetry_failed", alert: true, label: "failed sends", unit: "per_s", plot: "crawler side per second"},
 		{key: "telemetry_paused_ticks", label: "paused ticks", unit: "per_s", plot: "crawler side per second"},
 	},
 }
@@ -762,7 +767,7 @@ func buildTelemetrySeries(sr *TelemetrySeries, rows map[time.Time]*telemetryRow,
 	}
 	specs := telemetryGroups[sr.Query.Group]
 	for _, sp := range specs {
-		l := TelemetryLine{Key: sp.key, Label: sp.label, Unit: sp.unit, Group: sp.plot, Stack: sp.stack,
+		l := TelemetryLine{Key: sp.key, Label: sp.label, Unit: sp.unit, Group: sp.plot, Stack: sp.stack, Alert: sp.alert,
 			Values: make([]*float64, n)}
 		if sp.kind == lineRate || sp.kind == lineCount {
 			l.Counts = make([]*int64, n)
@@ -821,6 +826,9 @@ func buildTelemetrySeries(sr *TelemetrySeries, rows map[time.Time]*telemetryRow,
 		if row := rows[b]; row != nil {
 			if row.gapReports > 0 {
 				notes = append(notes, "spans_gap")
+			}
+			if row.sessions > 0 {
+				notes = append(notes, "session_started")
 			}
 			if row.multi {
 				notes = append(notes, "multiple_sessions")

@@ -49,7 +49,7 @@ func TestAdminRoutesAreGetOnlyAndInTheAdminClasses(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil))
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
 	var n int
 	for _, r := range srv.Router().Routes() {
 		if !strings.Contains(r.Pattern, " /admin") {
@@ -92,7 +92,7 @@ func TestMutatingMethodsAreRefusedAndRunNoHandler(t *testing.T) {
 	}
 	srv.Router().SetGuard(server.Admin, count)
 	srv.Router().SetGuard(server.AdminJSON, count)
-	Install(srv, stats.NewService(nil), data.New(nil))
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
 	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH"} {
 		for _, p := range []string{"/admin", "/admin/api/overview", "/admin/api/series"} {
 			req := httptest.NewRequest(m, "https://magnet.example.org"+p, strings.NewReader("x=1"))
@@ -113,7 +113,7 @@ func TestHandlersRefuseARequestThatDidNotPassTheGuard(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil))
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
 	for _, p := range []string{"/admin", "/admin/api/overview", "/admin/api/series?chart=queue&g=day"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org"+p, nil)
 		req.RemoteAddr = "203.0.113.9:1"

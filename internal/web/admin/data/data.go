@@ -227,10 +227,18 @@ WHERE i.id < $1 ORDER BY i.id DESC LIMIT $2`, after, PageSize+1)
 
 // ---- trackers -----------------------------------------------------------------------
 
-// TrackerRow is one entry of the public tracker list.
+// TrackerRow is one entry of the public tracker list with its latest
+// availability check (#74); Outcome is nil for a tracker never checked.
 type TrackerRow struct {
-	Position int32
-	URL      string
+	Position  int32
+	URL       string
+	Outcome   *string
+	Detail    *string
+	CheckedAt *time.Time
+	LastOKAt  *time.Time
+	LatencyMS *int32
+	Attempts  int16
+	Failures  int32
 }
 
 // MaxTrackers bounds the tracker listing (the public list is a few dozen entries).
@@ -241,7 +249,10 @@ func (s *Store) Trackers(ctx context.Context, p access.Principal) ([]TrackerRow,
 	if err := p.Check(); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(ctx, `SELECT position, url FROM magnetico_web.trackers ORDER BY position, id LIMIT $1`, MaxTrackers)
+	rows, err := s.db.Query(ctx, `SELECT t.position, t.url, s.outcome, s.detail, s.checked_at, s.last_ok_at, s.latency_ms,
+    coalesce(s.attempts, 0), coalesce(s.consecutive_failures, 0)
+FROM magnetico_web.trackers t LEFT JOIN magnetico_web.tracker_status s ON s.tracker_id = t.id
+ORDER BY t.position, t.id LIMIT $1`, MaxTrackers)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +260,7 @@ func (s *Store) Trackers(ctx context.Context, p access.Principal) ([]TrackerRow,
 	var out []TrackerRow
 	for rows.Next() {
 		var t TrackerRow
-		if err := rows.Scan(&t.Position, &t.URL); err != nil {
+		if err := rows.Scan(&t.Position, &t.URL, &t.Outcome, &t.Detail, &t.CheckedAt, &t.LastOKAt, &t.LatencyMS, &t.Attempts, &t.Failures); err != nil {
 			return nil, err
 		}
 		t.URL = clip(t.URL, 300)

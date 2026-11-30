@@ -8,9 +8,9 @@ documented, not re-run there (the heavy ones are manual by design).
 
 | Class | What | Runs | Gate |
 |---|---|---|---|
-| **Regular CI** | unit tests; PostgreSQL integration tests; real-binary end-to-end tests; short regression, security-regression and fault-injection tests; fuzz **seed corpora**; `govulncheck`, the native archive snapshot and its smoke test, the front-end self-tests | every pull request, push to `master`, tag and manual run (`.woodpecker/ci.yaml`) | blocks merge and release |
-| **Migration end-to-end** | the offline migrator's crash-and-resume, fault-injection and binary smoke tests in `internal/e2e/cli` | inside `test` for a push to `master`, tag and manual run; for a pull request skipped there and run by the `migration-e2e` step only when it changes migration paths | blocks the release; for a pull request, the merge when it runs |
-| **Race** | the whole suite under `-race` (step `race`) | push to `master`, tag and manual run; never a pull request (owner decision) | blocks the release |
+| **Regular CI** | unit tests; PostgreSQL integration tests; real-binary end-to-end tests; short regression, security-regression and fault-injection tests; fuzz **seed corpora**; `govulncheck`, the native archive snapshot and its smoke test, the front-end self-tests | every pull request (only the packages it can affect: `ci/affected`, `ci/test-readers.txt`), tag and manual run (`.woodpecker/ci.yaml`); a push to `master` runs the tests under race only (below) | blocks merge and release |
+| **Migration end-to-end** | the offline migrator's crash-and-resume, fault-injection and binary smoke tests in `internal/e2e/cli` | inside `test` for a tag and manual run, inside `race` for a push to `master`; for a pull request skipped there and run by the `migration-e2e` step only when `ci/affected` selects `internal/e2e/cli` | blocks the release; for a pull request, the merge when it runs |
+| **Race** | the whole suite under `-race` (step `race`) | push to `master` (its only suite: the pull request already ran the plain one on the same merged state), tag and manual run; never a pull request (owner decision) | blocks the release |
 | **Scheduled security check** | `govulncheck` and a Trivy scan of the published release image (`.woodpecker/security.yaml`) | the cron job `security-check` | reports; a finding calls for a forced rebuild or a new release |
 | **Explicit manual only** | large synthetic dataset generation; load, capacity and memory-floor benchmarks; long soak and stress tests; extended fuzzing; the diagnostic build; live-DHT acceptance | by an operator, on a disposable database or host | never in CI |
 
@@ -83,13 +83,13 @@ default-parallelism race run too (for example with a bounded connection budget p
 
 `ci.yaml` adds `-timeout 20m` to every suite (`internal/e2e/cli` alone takes 6 to 10 minutes, close to the default of
 10). For a pull request the `test` step skips the migration end-to-end tests, which the `migration-e2e` step runs when
-the pull request changes migration paths; every other event runs the whole suite in `test`:
+`ci/affected` selects `internal/e2e/cli` (`go run ./ci/affected -has ./internal/e2e/cli` prints `run`); every other event runs the whole suite in `test`:
 
 ```sh
 P='^(TestFault|TestImportWithReadOnlySourceRole|TestMigrateTorrentsBinarySmoke|TestMigrateVerifyRetryBinarySmoke|TestMigrateExportCleanupBinarySmoke)'
 go test -p 3 -count=1 -timeout 20m -json ./... > test.json                      # master, tag, manual
 go test -p 3 -count=1 -timeout 20m -json -skip "$P" ./... > test.json           # pull request
-go test -p 3 -count=1 -timeout 20m -json -run "$P" ./internal/e2e/cli > migration.json   # pull request, migration paths
+go test -p 3 -count=1 -timeout 20m -json -run "$P" ./internal/e2e/cli > migration.json   # pull request, internal/e2e/cli selected
 go test -race -p 3 -count=1 -json ./... > race.json                    (run in Task 08: 66 packages ok)
 go run ./ci/skipcensus --allow ci/skip-allowlist.txt < race.json
 GOTOOLCHAIN=go1.27.4 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...                          (run in Task 08: none found)

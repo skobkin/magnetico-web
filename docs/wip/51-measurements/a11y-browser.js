@@ -233,9 +233,9 @@ async function widgets(s, h) {
   await key(s, "Enter", "Enter", 13, "\r");
   for (let i = 0; i < 30; i++) { await sleep(100); if ((await evaluate(s, "location.search")).includes("q=a")) break; }
   out({ kind: "widget", name: "search submit (Enter in the field)", ok: (await evaluate(s, "location.search")).includes("q=a") });
-  // chart range button with Space
+  // chart range button with Space, a chart group's disclosure with Enter, the pipeline's range button with Space
   await setSession(s, h, "admin");
-  await open(s, h.base + "/admin/crawlers/" + h.ids.reporting);
+  await open(s, h.base + "/admin/crawlers/" + h.ids.reporting + "?view=charts");
   const btn = await evaluate(s, `(() => { const b = [...document.querySelectorAll('[data-chart] .chart-controls button')].find(b => b.textContent.trim() === "Hour"); if (!b) return false; b.focus(); return true; })()`);
   if (btn) {
     await key(s, " ", "Space", 32, " ");
@@ -243,6 +243,24 @@ async function widgets(s, h) {
     const pressed = await evaluate(s, `[...document.querySelectorAll('[data-chart] .chart-controls button[aria-pressed=true]')].map(b => b.textContent.trim()).includes("Hour")`);
     out({ kind: "widget", name: "chart range button (Space)", ok: pressed });
   } else out({ kind: "widget", name: "chart range button (Space)", ok: false, note: "no Hour button" });
+  const sum = await evaluate(s, `(() => { const e = document.querySelector("details.chart-group > summary"); if (!e) return false; e.focus(); return true; })()`);
+  if (sum) {
+    await key(s, "Enter", "Enter", 13, "\r");
+    await sleep(300);
+    const closed = await evaluate(s, `document.querySelector("details.chart-group").open === false`);
+    await key(s, "Enter", "Enter", 13, "\r");
+    await sleep(800);
+    const reopened = await evaluate(s, `document.querySelector("details.chart-group").open === true && document.querySelectorAll("details.chart-group:first-of-type .chart-canvas, details.chart-group .chart-canvas").length > 0`);
+    out({ kind: "widget", name: "chart group disclosure (Enter, twice)", ok: closed === true && reopened === true });
+  } else out({ kind: "widget", name: "chart group disclosure (Enter, twice)", ok: false, note: "no chart group" });
+  await open(s, h.base + "/admin/crawlers/" + h.ids.reporting);
+  const pb = await evaluate(s, `(() => { const b = [...document.querySelectorAll('[data-pipeline] .chart-controls button')].find(b => b.textContent.trim() === "Hour"); if (!b) return false; b.focus(); return true; })()`);
+  if (pb) {
+    await key(s, " ", "Space", 32, " ");
+    await sleep(1500);
+    const pressed = await evaluate(s, `[...document.querySelectorAll('[data-pipeline] .chart-controls button[aria-pressed=true]')].map(b => b.textContent.trim()).join() === "Hour" && !!document.querySelector("[data-pipeline] table")`);
+    out({ kind: "widget", name: "pipeline range button (Space)", ok: pressed });
+  } else out({ kind: "widget", name: "pipeline range button (Space)", ok: false, note: "no Hour button" });
 }
 
 // ---- zoom and reflow ----------------------------------------------------------------------------
@@ -303,6 +321,8 @@ async function main() {
     { id: "admin-overview", path: "/admin", role: "admin" },
     { id: "admin-crawlers", path: "/admin/crawlers", role: "admin" },
     { id: "admin-crawler", path: "/admin/crawlers/" + h.ids.reporting, role: "admin" },
+    { id: "admin-crawler-charts", path: "/admin/crawlers/" + h.ids.reporting + "?view=charts", role: "admin" },
+    { id: "admin-crawler-details", path: "/admin/crawlers/" + h.ids.reporting + "?view=details", role: "admin" },
     { id: "admin-quarantine", path: "/admin/quarantine", role: "admin" },
     { id: "admin-users", path: "/admin/users", role: "admin" },
     { id: "admin-invitations", path: "/admin/invitations", role: "admin" },

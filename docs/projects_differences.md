@@ -1,6 +1,6 @@
 # How Magnetico Web 0.8.0 differs from `boramalper/magnetico` and `tgragnato/magnetico`
 
-**Last updated: 2026-11-29.**
+**Last updated: 2026-11-30.**
 
 This page explains what the unified Go implementation in this repository (Magnetico Web **0.8.0**, still unreleased at the date above) does differently from the two projects it descends from, and why. It describes **implemented behaviour only**. Things that are planned, researched or deliberately refused are listed separately in [§9](#9-non-goals-and-deferred-topics) and are not promises.
 
@@ -71,7 +71,7 @@ The lineage above is the history of the *code*. The system the maintainer runs i
 | Crawler → storage | the crawler writes the database directly | the crawler writes the database directly | crawler has **no PostgreSQL access**: durable local SQLite queue → HTTP → ingest → PostgreSQL queue → single consumer |
 | Several crawlers | each needs database access | each needs database access | any number of crawler hosts deliver to one ingest endpoint over HTTPS |
 | Crawler identity | — | — | **one revocable credential per crawler** (`mgc_…`, SHA-256 only at rest, bounded 60 s propagation), operator CLI `magnetico ingest crawler …` |
-| Operational visibility | stdout logs | logs | **ingest statistics** persisted as hourly/daily/monthly aggregates in `magnetico_stats`, **centralised authenticated crawler telemetry** (each crawler reports its counters and gauges to ingest; per-crawler minute/5-minute/hourly series), and a **read-only administrator section** with charts, crawler, quarantine, user, invitation and tracker listings |
+| Operational visibility | stdout logs | logs | **ingest statistics** persisted as hourly/daily/monthly aggregates in `magnetico_stats`, **centralised authenticated crawler telemetry** (each crawler reports its counters and gauges to ingest; per-crawler minute/5-minute/hourly series), and a **read-only administrator section** with charts, crawler, quarantine, user, invitation and tracker listings (each tracker with the result of an optional daily **availability check**, §7.5) |
 | Web access | Basic Auth from a credentials file; no accounts | (upstream web UI, Basic Auth) | **private, authenticated**; accounts, sessions, invitation-only registration |
 | Search | SQLite FTS5 (the PostgreSQL engine has no web interface) | trigram index on names (PostgreSQL), FTS5 (SQLite) | case-insensitive substring match on names; keyset pagination; no result count |
 | File browsing | whole list on one page | whole list on one page | backend-selected **complete tree** or **paginated directories**, positional directory paths |
@@ -109,6 +109,7 @@ flowchart LR
     T --> WEB["magnetico web"]
     WEB --> PX["reverse proxy (TLS)"]
   end
+  WEB -. "optional daily check:<br/>BEP 15 connect / HTTP GET" .-> TRK[(public trackers)]
   CLI["magnetico migrate / web user / dev"] -. "offline, explicit" .-> T
 ```
 
@@ -226,7 +227,7 @@ flowchart LR
   TT -->|"read-only, cached"| WEB["magnetico web<br/>/admin/crawlers/&lt;id&gt;"]
 ```
 
-*Trade-offs.* A running ingest honours a revoked credential for up to 60 s; the statistics are operational telemetry, not an audit log (a crash loses up to one flush interval, an outage buffers at most 26 hours); there are no administrator mutations in 0.8.0 (credentials, users, invitations and trackers are changed with the command line). Measurements: `docs/wip/09-statistics-admin-report.md`.
+*Trade-offs.* A running ingest honours a revoked credential for up to 60 s; the statistics are operational telemetry, not an audit log (a crash loses up to one flush interval, an outage buffers at most 26 hours); there are no administrator mutations in 0.8.0 (credentials, users, invitations and trackers are changed with the command line; the tracker availability check of §7.5 writes its results from a background task, not from a page). Measurements: `docs/wip/09-statistics-admin-report.md`.
 
 **Why the pipeline.** Delivery guarantees for durably admitted records (crash-safe on both sides, at-least-once; best-effort before admission), several crawlers, a crawler without PostgreSQL credentials, and bounded memory on the ingest side (the quota and queue bound what a burst can cost).
 
@@ -337,6 +338,12 @@ A path is decimal components joined by `_` (`""` is the root, `1_1_0` is the fir
 - **Not restored.** The legacy JSON API (`/api/v1/torrents` and friends) is **not** brought back.
 
 *Trade-offs:* feed URLs carry a credential in the query string (so reverse-proxy access logs must not record it) because torrent clients cannot send headers; legacy tokens remain valid until revoked or reset.
+
+### 7.5 Tracker list and its availability check
+
+The public tracker list added to magnet links lives in PostgreSQL and is edited with `magnetico web tracker …`. Since #74 the web service also checks, once a day by default, whether each tracker answers, and the read-only administrator trackers page shows the latest result, the last answer and the number of consecutive failed runs, so dead trackers can be pruned deliberately (`magnetico web tracker check` runs the same check on demand). The check is a handshake only: the BEP 15 connect request for UDP trackers, a `GET` of the announce URL without parameters for HTTP(S) trackers (a bencoded reply counts); WebSocket trackers are not checked. It never sends an info hash, so the server never joins a swarm. It dials through the same egress filter as the crawler (§5), so trackers on non-global addresses are refused without a packet, and it retries transient failures after 30 s and 2 min before counting a failed run. The `tgragnato` snapshot `f80660653e7d` has no tracker client (its tracker code only parses `tr` parameters and announce lists); `boramalper/magnetico` was not inspected for this point.
+
+*Trade-offs:* the web service, otherwise a database-only process, now makes outbound UDP and HTTP(S) connections to the trackers' hosts (a dozen small exchanges a day with the seeded list); it can be turned off (`MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false`) for a web host that must not reach the Internet. A handshake proves that a tracker answers, not that it tracks a given torrent. Never verified against the real public trackers from the development machine (no public BitTorrent traffic there); tested against loopback fakes (`docs/wip/74-tracker-availability-report.md`).
 
 ---
 

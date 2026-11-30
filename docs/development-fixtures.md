@@ -46,7 +46,10 @@ export MAGNETICO_WEB_PUBLIC_URL=http://127.0.0.1:8081
 ./magnetico web user add dev-admin --email dev@example.org
 ./magnetico web user set-role dev-admin admin
 
-# 5. Start the web UI (loopback http:// public URLs run in development mode)
+# 5. Start the web UI (loopback http:// public URLs run in development mode),
+#    without the scheduled tracker availability check: the seeded list holds
+#    public trackers, and a development machine sends no BitTorrent traffic
+export MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false
 ./magnetico web
 ```
 

@@ -1,7 +1,6 @@
 {{define "title"}}Create an account{{end}}
 {{define "content"}}
 <div class="auth">
-<div class="page-kicker">PRIVATE SEARCH</div>
 {{if not .Valid}}
 <h1>Invitation unavailable</h1>
 <section class="section-card"><div class="section-card-body">
@@ -10,7 +9,7 @@
 </div></section>
 {{else}}
 <h1>Create your account</h1>
-<div class="subtext small">You were invited to this private torrent index.</div>
+<div class="subtext small">You were invited to create an account.</div>
 <section class="section-card"><div class="section-card-body">
 {{if .Error}}<div class="notice error" role="alert">{{template "icon" "alert"}}<span>{{.Error}}</span></div>{{end}}
 <form method="post">

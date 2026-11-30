@@ -411,7 +411,72 @@ func (h *Handlers) invitationsPage(w http.ResponseWriter, r *http.Request) {
 
 type trackersPage struct {
 	chrome
-	Items []data.TrackerRow
+	Items []trackerView
+	// Notices about the scheduled availability check (#74).
+	CheckDisabled bool
+	NeverChecked  bool
+	StaleSince    string // the newest result, when older than twice the interval
+}
+
+// trackerView is one row: the tracker and its latest availability check.
+// The status tooltip carries the check's detail.
+type trackerView struct {
+	Position                   int32
+	URL                        string
+	Status, StatusClass, Title string
+	Checked, LastOK            tipped
+	Failures, Latency          string
+}
+
+// trackerStatusText names a stored outcome (trackercheck.Outcome).
+var trackerStatusText = map[string]string{
+	"ok": "answers", "not_tracker": "not a tracker", "timeout": "no reply", "dns_error": "DNS error",
+	"connect_error": "connection failed", "refused": "refused address", "invalid": "invalid URL",
+	"unsupported": "not checked", "error": "error",
+}
+
+func buildTrackerView(t data.TrackerRow, now time.Time) trackerView {
+	v := trackerView{Position: t.Position, URL: t.URL, Status: "never checked", StatusClass: "pending",
+		Checked: tipped{Text: dash}, LastOK: tipped{Text: dash}, Failures: dash, Latency: dash}
+	if t.Outcome == nil {
+		return v
+	}
+	o := *t.Outcome
+	v.Status = trackerStatusText[o]
+	if v.Status == "" {
+		v.Status = o
+	}
+	switch {
+	case o == "ok":
+		v.StatusClass = "ok"
+		if t.Attempts > 1 {
+			v.Status += " (attempt " + strconv.Itoa(int(t.Attempts)) + ")"
+		}
+	case o == "unsupported":
+		v.StatusClass = "pending"
+	case o == "refused" || o == "invalid" || t.Failures >= 2:
+		v.StatusClass = "error" // will not change by itself, or failed on several runs
+	default:
+		v.StatusClass = "warning" // one failed run
+	}
+	if t.Detail != nil {
+		v.Title = *t.Detail
+	}
+	if t.CheckedAt != nil {
+		v.Checked = relTime(*t.CheckedAt, now)
+	}
+	if t.LastOKAt != nil {
+		v.LastOK = relTime(*t.LastOKAt, now)
+	} else if o != "unsupported" {
+		v.LastOK = tipped{Text: "never", Title: "no successful check since the tracker was added or checks began"}
+	}
+	if o != "unsupported" {
+		v.Failures = strconv.Itoa(int(t.Failures))
+	}
+	if t.LatencyMS != nil {
+		v.Latency = strconv.Itoa(int(*t.LatencyMS)) + " ms"
+	}
+	return v
 }
 
 func (h *Handlers) trackersPage(w http.ResponseWriter, r *http.Request) {
@@ -424,5 +489,24 @@ func (h *Handlers) trackersPage(w http.ResponseWriter, r *http.Request) {
 		h.unavailable(w, r, err)
 		return
 	}
-	h.render(w, r, http.StatusOK, "admin_trackers", trackersPage{chrome: h.chrome(r, "trackers"), Items: rows})
+	h.render(w, r, http.StatusOK, "admin_trackers", buildTrackersPage(h.chrome(r, "trackers"), rows, h.trackerCheck, time.Now()))
+}
+
+func buildTrackersPage(c chrome, rows []data.TrackerRow, tc TrackerCheck, now time.Time) trackersPage {
+	pg := trackersPage{chrome: c, CheckDisabled: !tc.Enabled}
+	var newest time.Time
+	for _, t := range rows {
+		pg.Items = append(pg.Items, buildTrackerView(t, now))
+		if t.CheckedAt != nil && t.CheckedAt.After(newest) {
+			newest = *t.CheckedAt
+		}
+	}
+	switch {
+	case len(rows) == 0:
+	case newest.IsZero():
+		pg.NeverChecked = tc.Enabled
+	case tc.Enabled && tc.Interval > 0 && now.Sub(newest) > 2*tc.Interval:
+		pg.StaleSince = readAt(newest)
+	}
+	return pg
 }

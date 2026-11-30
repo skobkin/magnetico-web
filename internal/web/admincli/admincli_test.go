@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/password"
+	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 	"github.com/skobkin/magnetico-web/persistence"
 )
@@ -473,3 +476,96 @@ func TestTrackerCommands(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// `tracker check` with a scripted probe (no network): it prints one line per
+// tracker, records the results, repeats transient failures and refuses to run
+// next to another check.
+func TestTrackerCheck(t *testing.T) {
+	e, out, pool := newEnv(t)
+	ctx := tctx(t)
+	if _, err := pool.Exec(ctx, `DELETE FROM magnetico_web.trackers`); err != nil {
+		t.Fatal(err)
+	}
+	e.Checks = trackercheck.NewStore(pool)
+	var probes sync.Map
+	e.CheckRunner = &trackercheck.Runner{Pauses: []time.Duration{time.Millisecond}, Probe: func(_ context.Context, u string) trackercheck.Result {
+		n, _ := probes.LoadOrStore(u, new(int))
+		*n.(*int)++
+		switch {
+		case strings.HasPrefix(u, "udp://192.0.2.1"):
+			return trackercheck.Result{Outcome: trackercheck.OK, Latency: 37 * time.Millisecond}
+		case strings.HasPrefix(u, "wss://"):
+			return trackercheck.Result{Outcome: trackercheck.Unsupported, Detail: "WebSocket trackers are not checked"}
+		}
+		return trackercheck.Result{Outcome: trackercheck.Timeout, Detail: "no reply"}
+	}}
+	progress := &bytes.Buffer{}
+	e.Progress = progress
+	if err := TrackerCheck(ctx, e, 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(out); got != "" {
+		t.Fatalf("empty list wrote to stdout:\n%s", got)
+	}
+	if got := progress.String(); got != "the tracker list is empty\n" {
+		t.Fatalf("empty list progress:\n%s", got)
+	}
+	progress.Reset()
+	for _, u := range []string{"udp://192.0.2.1:6969/announce", "http://192.0.2.2/announce", "wss://192.0.2.3/announce"} {
+		if err := TrackerAdd(ctx, e, u, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	take(out)
+	if err := TrackerCheck(ctx, e, 3); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(take(out), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("output:\n%s", strings.Join(lines, "\n"))
+	}
+	for i, want := range []string{
+		"1\t%d\tok\t1\t37ms\tudp://192.0.2.1:6969/announce\t",
+		"2\t%d\ttimeout\t3\t-\thttp://192.0.2.2/announce\tno reply",
+		"3\t%d\tunsupported\t1\t-\twss://192.0.2.3/announce\tWebSocket trackers are not checked",
+	} {
+		f := strings.Split(lines[i], "\t")
+		if len(f) != 7 || lines[i] != fmt.Sprintf(want, mustAtoi(t, f[1])) {
+			t.Errorf("line %d = %q", i+1, lines[i])
+		}
+	}
+	n, _ := probes.Load("http://192.0.2.2/announce")
+	count, ok := n.(*int)
+	if !ok {
+		t.Fatalf("the failing tracker was never probed (probe counter %v)", n)
+	}
+	if *count != 3 {
+		t.Errorf("the failing tracker was probed %d times", *count)
+	}
+	if p := progress.String(); !strings.Contains(p, "attempt 2 of 3") || !strings.Contains(p, "1 answered, 1 failed, 1 not checked") {
+		t.Errorf("progress:\n%s", p)
+	}
+	var recorded, failures int
+	if err := pool.QueryRow(ctx, `SELECT count(*), coalesce(sum(consecutive_failures), 0) FROM magnetico_web.tracker_status`).Scan(&recorded, &failures); err != nil || recorded != 3 || failures != 1 {
+		t.Fatalf("recorded %d rows with %d failures: %v", recorded, failures, err)
+	}
+
+	lock, err := e.Checks.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	var ce *CommandError
+	if err := TrackerCheck(ctx, e, 1); !errors.As(err, &ce) || !strings.Contains(err.Error(), "another tracker check is running") {
+		t.Fatalf("concurrent check: %v", err)
+	}
+}
+
+func mustAtoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}

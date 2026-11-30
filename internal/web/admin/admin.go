@@ -26,15 +26,23 @@ import (
 
 // Handlers serves the administrator section.
 type Handlers struct {
-	srv   *server.Server
-	stats *stats.Service
-	store *data.Store
+	srv          *server.Server
+	stats        *stats.Service
+	store        *data.Store
+	trackerCheck TrackerCheck
+}
+
+// TrackerCheck describes the web service's scheduled tracker availability
+// check, for the notices of the trackers page.
+type TrackerCheck struct {
+	Enabled  bool
+	Interval time.Duration
 }
 
 // Install registers the administrator routes: all GET, all behind the Admin or
 // AdminJSON guard of the auth package.
-func Install(srv *server.Server, svc *stats.Service, store *data.Store) *Handlers {
-	h := &Handlers{srv: srv, stats: svc, store: store}
+func Install(srv *server.Server, svc *stats.Service, store *data.Store, tc TrackerCheck) *Handlers {
+	h := &Handlers{srv: srv, stats: svc, store: store, trackerCheck: tc}
 	rt := srv.Router()
 	rt.Handle("GET /admin", server.KindRequest, server.Admin, http.HandlerFunc(h.overview))
 	rt.Handle("GET /admin/api/overview", server.KindRequest, server.AdminJSON, http.HandlerFunc(h.overviewJSON))

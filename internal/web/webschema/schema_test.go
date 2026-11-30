@@ -544,7 +544,8 @@ func TestRC2WebSchemaIsAdoptedAndKeepsItsRows(t *testing.T) {
 		t.Fatalf("report %+v", rep)
 	}
 	after := snapshot(t, dsn)
-	// Only the history table and its row are new.
+	// Only the history table and its rows, and the objects of the migrations
+	// applied after the adopted baseline (tracker_status, #74), are new.
 	var extra []string
 	for _, l := range strings.Split(after, "\n") {
 		if !strings.Contains(before, l) {
@@ -552,7 +553,7 @@ func TestRC2WebSchemaIsAdoptedAndKeepsItsRows(t *testing.T) {
 		}
 	}
 	for _, l := range extra {
-		if !strings.Contains(l, "schema_migrations") {
+		if !strings.Contains(l, "schema_migrations") && !strings.Contains(l, "|tracker_status") {
 			t.Errorf("adoption changed %q", l)
 		}
 	}

@@ -173,9 +173,11 @@ if docker run -d --name "$RUN_ID-pg" --network "$NET" -e POSTGRES_HOST_AUTH_METH
 	svc() { docker run --rm $PLAT_FLAG --network "$NET" -e "MAGNETICO_MIGRATE_DATABASE=$DSN" "$IMAGE" "$@"; }
 	if svc migrate schema-init >/dev/null 2>&1 && svc migrate web-schema-init >/dev/null 2>&1; then
 		pass "migrate schema-init and web-schema-init succeeded in the container"
+		# The scheduled tracker check stays off: the seeded list holds public trackers (web-v1 §12.13).
 		# shellcheck disable=SC2086
 		docker run -d --name "$RUN_ID-web" $PLAT_FLAG --network "$NET" --read-only --cap-drop ALL --security-opt no-new-privileges \
 			-e "MAGNETICO_WEB_DATABASE=$DSN" -e MAGNETICO_WEB_LISTEN=0.0.0.0:8080 -e MAGNETICO_WEB_PUBLIC_URL=https://magnet.example.org \
+			-e MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false \
 			"$IMAGE" web >/dev/null
 		i=0
 		until docker exec "$RUN_ID-web" wget -q -O /dev/null http://127.0.0.1:8080/readyz >/dev/null 2>&1 || [ $i -ge 30 ]; do i=$((i + 1)); sleep 1; done

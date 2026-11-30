@@ -114,6 +114,25 @@ date first (`magnetico migrate schema up --schema magneticod`; it refuses while 
 running). An import interrupted under 0.8.0-rc2 **with deferred secondary indexes** cannot be adopted while its
 indexes are missing: finish it with 0.8.0-rc2, then upgrade.
 
+### Tracker availability check (#74)
+
+The release that adds the tracker availability check needs no manual step with the default setup:
+
+- **web** applies the `magnetico_web` migration `2026_11_29_231048__add_tracker_status` at start (a new, empty table
+  `magnetico_web.tracker_status`; nothing else changes). Rolling back is
+  `magnetico migrate schema down 2026_11_29_231048__add_tracker_status` (it drops the stored check results only).
+  Before you start the older version, also remove `MAGNETICO_WEB_TRACKER_CHECK_ENABLED` and
+  `MAGNETICO_WEB_TRACKER_CHECK_INTERVAL` (file keys `trackerCheckEnabled`, `trackerCheckInterval`) if you set them:
+  an older web service and its administrator commands refuse settings they do not know.
+- The scheduled check is **on by default**: once a day the web service connects to every tracker of the public list
+  (outbound UDP and HTTP(S)) and shows the result on `/admin/trackers`. Turn it off with
+  `MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false`; `magnetico web tracker check` checks on demand either way
+  ([`docs/web-deployment.md`](docs/web-deployment.md) §5, §9).
+- **Restricted database roles:** apply the migration with the owning role (`magnetico migrate schema up`), then grant
+  `SELECT, INSERT, UPDATE ON magnetico_web.tracker_status` to the runtime and operator roles (the updated block is in
+  [`docs/web-deployment.md`](docs/web-deployment.md) §4). Without the grant the web service refuses to start and names
+  the missing privilege.
+
 ### Only for installations of 0.8.0 development builds
 
 Skip this part when you upgrade from 0.7.x. It is for installations that ran a pre-release development build of 0.8.0,

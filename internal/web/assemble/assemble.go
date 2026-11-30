@@ -27,6 +27,7 @@ import (
 	websearch "github.com/skobkin/magnetico-web/internal/web/search"
 	webserver "github.com/skobkin/magnetico-web/internal/web/server"
 	webtorrents "github.com/skobkin/magnetico-web/internal/web/torrents"
+	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
 	webtrackers "github.com/skobkin/magnetico-web/internal/web/trackers"
 	webdb "github.com/skobkin/magnetico-web/internal/web/webdb"
 	"github.com/skobkin/magnetico-web/opflags"
@@ -145,6 +146,12 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 	srv.OnStartup(trackerCache.Load)
 	srv.AddBackground(trackerCache.Run)
 	webtrackers.Install(srv, trackerCache)
+	// Tracker availability check (#74): optional (on by default), scheduled in
+	// the background and never during startup; the results are shown on the
+	// administrator trackers page.
+	if o.TrackerCheckOn {
+		srv.AddBackground(trackercheck.NewJob(backend.Pool(), o.TrackerCheckInterval, logger).Run)
+	}
 
 	if _, err := webtorrents.Install(srv, webtorrents.Deps{
 		Search: searchSvc, Details: reader, View: viewSvc, Trackers: trackerCache, PublicBase: o.PublicBaseURL,
@@ -173,7 +180,8 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 	// Administrator section (read-only): the ingestion statistics dashboard and
 	// listings. Its schemas are optional: the web service starts without them and
 	// the pages say what is missing.
-	webadmin.Install(srv, adminstats.NewService(backend.Pool()), admindata.New(backend.Pool()))
+	webadmin.Install(srv, adminstats.NewService(backend.Pool()), admindata.New(backend.Pool()),
+		webadmin.TrackerCheck{Enabled: o.TrackerCheckOn, Interval: o.TrackerCheckInterval})
 
 	// Public API documentation (W7): landing page, the vendored interactive
 	// renderer and the embedded OpenAPI documents.

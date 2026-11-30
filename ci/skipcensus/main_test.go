@@ -262,3 +262,24 @@ func TestFailuresFlagPrintsCompileErrors(t *testing.T) {
 		t.Errorf("compile error missing from the failure summary:\n%s", out.String())
 	}
 }
+
+func TestSlowestListsTopLevelTestsSlowestFirst(t *testing.T) {
+	done := func(action, pkg, test string, elapsed string) string {
+		return `{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + test + `","Elapsed":` + elapsed + "}\n"
+	}
+	stream := done("pass", "a", "TestFast", "0.5") +
+		done("pass", "a", "TestSlow/sub", "9") + // a subtest: inside its parent's time
+		done("pass", "a", "TestSlow", "9.5") +
+		done("fail", "b", "TestFailed", "3") +
+		ev("skip", "b", "TestSkipped", "") +
+		`{"Action":"pass","Package":"b","Elapsed":20}` + "\n" + // a package result
+		"not json\n"
+	var out bytes.Buffer
+	if code := runSlowest(strings.NewReader(stream), &out, 2); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	want := "slowest 2 tests:\n     9.5s  a TestSlow\n     3.0s  b TestFailed\n"
+	if out.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+}

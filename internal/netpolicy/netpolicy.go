@@ -16,7 +16,9 @@
 //
 // The policy covers only DHT and BitTorrent traffic. The crawler's HTTP client
 // for the ingest service does not consult it: ingest is often reached over a
-// private network.
+// private network. The web service's tracker availability check
+// (internal/web/trackercheck) dials every tracker through Default(), with no
+// opt-out.
 package netpolicy
 
 import (

@@ -55,6 +55,12 @@ type WebOptions struct {
 	InviteQuota     int           `long:"invite-quota" description:"Invitations given to a new user (0-10000)." default:"0"`
 	TrackerCacheTTL time.Duration `long:"tracker-cache-ttl" description:"Tracker list cache lifetime (5s-1h)." default:"60s"`
 
+	// TrackerCheck is the raw switch of the scheduled tracker availability
+	// check (true or false), parsed by check() into TrackerCheckOn; a string
+	// so that it can be turned off.
+	TrackerCheck         string        `long:"tracker-check-enabled" description:"Check the availability of the public trackers on a schedule and show it on the administrator trackers page: true or false. The check connects to every tracker (UDP and HTTP(S)); magnetico web tracker check works either way." default:"true"`
+	TrackerCheckInterval time.Duration `long:"tracker-check-interval" description:"Interval of the scheduled tracker check (1h-168h)." default:"24h"`
+
 	SMTPHost     string `long:"smtp-host" description:"SMTP server host (email features are disabled when unset)." default:""`
 	SMTPPort     int    `long:"smtp-port" description:"SMTP server port." default:"0"`
 	SMTPSecurity string `long:"smtp-security" description:"SMTP transport security: starttls or tls (no plaintext mode exists)." default:""`
@@ -88,6 +94,9 @@ type WebOptions struct {
 	RSSV1Disabled bool `yaml:"-"`
 	// SchemaAutoMigrateOn is the parsed SchemaAutoMigrate.
 	SchemaAutoMigrateOn bool `yaml:"-"`
+	// TrackerCheckOn is the parsed TrackerCheck. Its zero value (an options
+	// literal that skips check()) runs no scheduled check.
+	TrackerCheckOn bool `yaml:"-"`
 
 	// Administrator subcommands (`web user …`, `web tracker …`); bare `web`
 	// runs the service. Subcommand records the selected one as "user add",
@@ -141,6 +150,8 @@ var webEnvs = []webEnv{
 	{webEnvPrefix + "SHUTDOWN_TIMEOUT", "shutdown-timeout", "shutdownTimeout", envDuration(func(o *WebOptions) *time.Duration { return &o.ShutdownTimeout })},
 	{webEnvPrefix + "INVITE_QUOTA", "invite-quota", "inviteQuota", envInt(func(o *WebOptions) *int { return &o.InviteQuota })},
 	{webEnvPrefix + "TRACKER_CACHE_TTL", "tracker-cache-ttl", "trackerCacheTTL", envDuration(func(o *WebOptions) *time.Duration { return &o.TrackerCacheTTL })},
+	{webEnvPrefix + "TRACKER_CHECK_ENABLED", "tracker-check-enabled", "trackerCheckEnabled", envString(func(o *WebOptions) *string { return &o.TrackerCheck })},
+	{webEnvPrefix + "TRACKER_CHECK_INTERVAL", "tracker-check-interval", "trackerCheckInterval", envDuration(func(o *WebOptions) *time.Duration { return &o.TrackerCheckInterval })},
 	{webEnvPrefix + "SMTP_HOST", "smtp-host", "smtpHost", envString(func(o *WebOptions) *string { return &o.SMTPHost })},
 	{webEnvPrefix + "SMTP_PORT", "smtp-port", "smtpPort", envInt(func(o *WebOptions) *int { return &o.SMTPPort })},
 	{webEnvPrefix + "SMTP_SECURITY", "smtp-security", "smtpSecurity", envString(func(o *WebOptions) *string { return &o.SMTPSecurity })},
@@ -217,7 +228,7 @@ func (o *OpFlags) mergeWebYaml(section any, explicit map[string]bool) error {
 		case bool:
 			// A native YAML boolean is accepted for the boolean setting only;
 			// every other key keeps its own value types.
-			if key != "rssV1Enabled" && key != "schemaAutoMigrate" {
+			if key != "rssV1Enabled" && key != "schemaAutoMigrate" && key != "trackerCheckEnabled" {
 				return fmt.Errorf("config file: web.%s has an unsupported value type", key)
 			}
 			v = strconv.FormatBool(t)
@@ -294,6 +305,9 @@ func (o *WebOptions) check(explicitDatabase bool) error {
 		return errors.New("rss-v1-enabled must be true or false (--rss-v1-enabled / MAGNETICO_WEB_RSS_V1_ENABLED)")
 	}
 	o.RSSV1Disabled = !rssV1
+	if o.TrackerCheckOn, err = strconv.ParseBool(strings.TrimSpace(o.TrackerCheck)); err != nil {
+		return errors.New("tracker-check-enabled must be true or false (--tracker-check-enabled / MAGNETICO_WEB_TRACKER_CHECK_ENABLED)")
+	}
 	if o.SchemaAutoMigrateOn, err = checkSchemaMigration(o.SchemaAutoMigrate, o.SchemaMigrateLockTimeout, o.SchemaMigrateWait, webEnvPrefix); err != nil {
 		return err
 	}
@@ -402,6 +416,9 @@ func (o *WebOptions) checkLimits() error {
 	}
 	if !within(o.TrackerCacheTTL, 5*time.Second, time.Hour) {
 		return errors.New("tracker-cache-ttl must be between 5s and 1h")
+	}
+	if !within(o.TrackerCheckInterval, time.Hour, 168*time.Hour) {
+		return errors.New("tracker-check-interval must be between 1h and 168h")
 	}
 	o.SiteTitle = strings.TrimSpace(o.SiteTitle)
 	if n := utf8.RuneCountInString(o.SiteTitle); n < 1 || n > 40 || strings.ContainsFunc(o.SiteTitle, unicode.IsControl) || !utf8.ValidString(o.SiteTitle) {
