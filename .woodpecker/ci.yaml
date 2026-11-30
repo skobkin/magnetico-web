@@ -53,6 +53,12 @@ services:
     environment:
       POSTGRES_HOST_AUTH_METHOD: trust
 
+# Go caches (GOMODCACHE, GOCACHE): every Go step points them at /woodpecker/cache, on the
+# workspace base volume that the steps of ONE pipeline share. A module is downloaded and a
+# package compiled once per pipeline instead of once per step. Nothing is kept between
+# pipelines, no privilege or host volume is needed, and Go's caches are safe for concurrent
+# go processes (parallel steps). The directory is outside the repository tree, which the
+# repository checks walk.
 steps:
   # Pull requests: test the merged state (target branch + the pull request), not the
   # pull request alone. A conflict fails the pipeline. For every other event this
@@ -97,7 +103,8 @@ steps:
     depends_on: [merge-target]
     environment:
       XDG_CACHE_HOME: /tmp/.cache
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
       - golangci-lint fmt --diff ./...
@@ -107,7 +114,8 @@ steps:
     depends_on: [merge-target]
     environment:
       XDG_CACHE_HOME: /tmp/.cache
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
       - golangci-lint run ./...
@@ -116,7 +124,8 @@ steps:
     image: golang:1.27.4-alpine
     depends_on: [merge-target]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
       - go vet ./...
@@ -127,7 +136,8 @@ steps:
     image: golang:1.27.4-alpine
     depends_on: [merge-target]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
       - CGO_ENABLED=0 go build -trimpath -o /tmp/magnetico ./cmd/magnetico
@@ -155,7 +165,8 @@ steps:
     # never rerun, so lint, vet, build and the Dockerfile check finish first.
     depends_on: [wait-postgres, fmt, lint, vet, build, dockerfile-lint, migration-checksums]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
@@ -199,7 +210,8 @@ steps:
             - 'go.sum'
             - '.woodpecker/ci.yaml'
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
@@ -218,7 +230,8 @@ steps:
     when:
       - event: [push, tag, manual]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
@@ -232,7 +245,8 @@ steps:
     image: golang:1.27.4-alpine
     depends_on: [test]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       GOTOOLCHAIN: local
     commands:
@@ -245,7 +259,8 @@ steps:
     image: golang:1.27.4-alpine
     depends_on: [test]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
@@ -262,6 +277,8 @@ steps:
     depends_on: [test]
     environment:
       GOTOOLCHAIN: go1.27.4+auto
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
     commands:
       - goreleaser check
       - goreleaser release --snapshot --clean --skip=publish
@@ -271,6 +288,8 @@ steps:
     image: golang:1.27.4-alpine
     depends_on: [native-snapshot]
     environment:
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
       - sh ci/native-smoke.sh dist
@@ -300,7 +319,8 @@ steps:
     image: golang:1.27.4-alpine
     depends_on: [test]
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       REPOCHECK_REQUIRE_TOOLS: "1"
     commands:

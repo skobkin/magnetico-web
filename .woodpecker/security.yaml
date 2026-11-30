@@ -27,7 +27,8 @@ steps:
   - name: govulncheck
     image: golang:1.27.4-alpine
     environment:
-      GOCACHE: /tmp/.gocache
+      GOCACHE: /woodpecker/cache/build
+      GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       GOTOOLCHAIN: local
     commands:

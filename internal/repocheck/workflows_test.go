@@ -385,6 +385,24 @@ func TestEveryStepThatCompilesHonoursTheGoSecurityFloor(t *testing.T) {
 	}
 }
 
+// The Go steps of ci.yaml share one module and build cache per pipeline, on the workspace
+// base volume (/woodpecker) but outside the repository tree (/woodpecker/src/...), which
+// the repository checks walk. A step left on its own container's cache downloads and
+// compiles everything again.
+func TestGoStepsShareThePipelineCaches(t *testing.T) {
+	w := load(t, "ci.yaml")
+	for _, s := range w.steps() {
+		img, _ := s["image"].(string)
+		if !strings.HasPrefix(img, "golang:") && !strings.HasPrefix(img, "golangci/golangci-lint:") && !strings.HasPrefix(img, "goreleaser/goreleaser:") {
+			continue
+		}
+		env, _ := s["environment"].(map[string]any)
+		if env["GOCACHE"] != "/woodpecker/cache/build" || env["GOMODCACHE"] != "/woodpecker/cache/mod" {
+			t.Errorf("ci.yaml/%v: GOCACHE = %v, GOMODCACHE = %v, want /woodpecker/cache/build and /woodpecker/cache/mod", s["name"], env["GOCACHE"], env["GOMODCACHE"])
+		}
+	}
+}
+
 func atoi(s string) int {
 	n := 0
 	for _, c := range s {
