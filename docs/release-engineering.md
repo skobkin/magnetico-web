@@ -14,9 +14,10 @@ requirement.)
 
 | Item | State |
 |---|---|
-| `Dockerfile`, `.dockerignore`, `.goreleaser.yaml`, the four workflow files in `.woodpecker/` | **configured and committed**; the workflow files are linted with `woodpecker-cli lint` (v3.20.1; `--plugins-privileged woodpeckerci/plugin-docker-buildx`, see below) and pinned by `internal/repocheck` |
+| `Dockerfile`, `.dockerignore`, `.goreleaser.yaml`, the five workflow files in `.woodpecker/` | **configured and committed**; the workflow files are linted with `woodpecker-cli lint` (v3.20.1; `--plugins-privileged woodpeckerci/plugin-docker-buildx`, see below) and pinned by `internal/repocheck` |
 | `ci.yaml` and `release.yaml` | **run on the Woodpecker server**: `0.8.0-rc0` and `0.8.0-rc1` were published by `release.yaml` (both images in both registries, a Forgejo prerelease with both archives and `checksums.txt`); the `0.8.0-rc0` image was unversioned, fixed in `0.8.0-rc1` (`docs/wip/rc0-automated-acceptance-report.md`, D1) |
 | `rebuild.yaml` | **not yet run on the Woodpecker server**: what `prepare-rebuild` writes was built (not pushed) by the real plugin image in dry-run mode outside Woodpecker (`docs/wip/rc0-automated-acceptance-report.md`, D1), and its registry reads (tags and manifest digests) were checked against the real Docker Hub and GHCR (see below) |
+| `announce.yaml` | **not yet run on the Woodpecker server**: `woodpecker-cli lint` (v3.21.0) accepts it; `compose` was run locally in the pinned image against the real `0.8.0-rc4` release notes, and `post` in the pinned curl image against a local HTTPS stub of the Mastodon API (header, body, refusals, redirect; no real instance was contacted) |
 | `goreleaser check` and a snapshot build of both archives, `ci/native-smoke.sh` | **verified locally** (also inside the pinned `goreleaser/goreleaser:v2.20.1` image) |
 | The image (amd64 and arm64 in one `docker buildx` invocation), `ci/image-smoke.sh` on amd64, Trivy for both platforms | **verified locally** during Task 08 and Task 09A; not part of any workflow |
 | arm64 image | **built and scanned; never executed** |
@@ -58,6 +59,9 @@ most recently published release, not the newest stable one. No other floating al
 | manual run | yes, every step | no | no | no |
 | manual run with `FORCE_REBUILD=true` | no | no | no | `rebuild.yaml`: the image of a published release, rebuilt (see below) |
 | cron job `security-check` | no | no | no | no (`security.yaml`: `govulncheck` and a scan of the published image) |
+
+A stable tag (`X.Y.Z`, no suffix) also runs `announce.yaml` after `release.yaml`: the release is announced on the
+Fediverse (see below).
 
 Only `master` gets push pipelines (owner decision): every other branch, the 0.8.0 branch included, is verified by its
 pull request alone, so no branch has two pipelines.
@@ -156,7 +160,8 @@ tag ─► ci.yaml (every gate above, same commit)
   URL). **No registry cache** is configured (a cache is a poisoning surface; BuildKit cache mounts suffice).
 * **Untrusted code never sees credentials.** `ci.yaml` (the only workflow pull requests reach) has no `from_secret`, no
   registry login, no cache and no privileged step; `release.yaml` runs for tags only. Secrets are used by
-  `release-forgejo` (Forgejo token) and `release-docker` (registry credentials) and nowhere else.
+  `release-forgejo` (Forgejo token) and `release-docker` (registry credentials) and nowhere else in it; the
+  announcement credentials only by `post` in `announce.yaml` (`internal/repocheck`).
 * **The Go security floor is 1.27.4 everywhere** (`golang:1.27.4-*` step images, the Dockerfile's compiler stage, the
   GoReleaser steps as above); `native-smoke` and `image-smoke` assert the built Go version.
 
@@ -208,6 +213,55 @@ files of its branch). It asks two questions even when nobody pushes:
   run. In a base-image package it is fixed by a forced rebuild, in Go or a Go module by a new release. Before the first
   Go-line release nothing is scanned.
 
+## Release announcement: `announce.yaml`, stable tags only
+
+Owner decision (#54). After `release.yaml` has published a **stable** release (`^[0-9]+[.][0-9]+[.][0-9]+$`: no
+suffix, so release candidates are never announced), a status goes to a Fediverse account through the Mastodon API
+(Mastodon, GoToSocial, or any server that implements it):
+
+```
+stable tag ─► ci.yaml ─► release.yaml ─► announce.yaml   (depends_on: [release])
+                                           compose   alpine, no secret: release notes from the public Forgejo API ► status.json
+                                           post      curl: POST <INSTANCE_BASE_URL>/api/v1/statuses
+```
+
+* **Only after a successful release.** A workflow waits until all its dependencies finished successfully; when
+  `release` fails, `announce` does not run. Nothing depends on `announce`.
+* **The status**: `magnetico-web <tag> released`, the release page (`$CI_REPO_URL/releases/tag/<tag>`), the release
+  notes (GoReleaser's changelog, read by tag from `$CI_FORGE_URL/api/v1/repos/$CI_REPO/releases/tags/<tag>`, because
+  workflows share no files; as plain text, without the commit hashes) and the hashtags
+  `#magnetico #release #BitTorrent #DHT #golang #selfhosted #OpenSource #indexer`. Notes that do not fit are cut after
+  a whole entry, followed by `... (the full notes are on the release page)`; notes that cannot be read are left out
+  (the step log warns), the release page is always linked.
+* **The length limit** is `ANNOUNCE_MAX_CHARS` in the `compose` step, **500** by default: Mastodon's default, and the
+  smallest common one. GoToSocial allows 5000 by default; raise it to the instance's own limit for longer notes. It is
+  counted as Mastodon counts (every link is 23 characters). The instance refuses a status over its own limit.
+* **The request.** `compose` writes the JSON body with jq (`status`, `visibility: public`, `language: en`; jq escapes
+  the notes, nothing in them is expanded) to the workspace; `post` sends it. Both images are pinned (`alpine:3.24.4`;
+  `curlimages/curl:8.23.0`, which receives the token, by version and digest), and the workflow skips the clone: no
+  repository code runs.
+* **The token cannot leak** (pinned by `internal/repocheck`, which also runs `post` with a recording fake curl):
+  * only `post` receives the secrets (`environment`, `from_secret`), and it installs nothing: its image ships curl
+    and a shell;
+  * the token never reaches a command line (`ps`, `/proc/<pid>/cmdline`) or curl's environment: the shell copies it,
+    unsets the variable, and its `printf` builtin hands `Authorization: Bearer <token>` to curl on stdin (`-H @-`);
+  * it goes only to the configured instance, over https: `INSTANCE_BASE_URL` must be `https://host[:port]` with an
+    optional trailing slash (no user, path, query or fragment; checked before curl runs), the endpoint is
+    `<base>/api/v1/statuses`, curl runs with `--proto =https`, follows no redirect (no `-L`) and reads no curlrc (`-q`);
+    a token with characters outside a bearer token's alphabet (a newline that would add a header) is refused;
+  * nothing traces or prints it: no `set -x`, no `-v`/`--trace`; the log shows the HTTP code and, on failure, the
+    instance's answer, never the token, the header or the base URL. Woodpecker's masking of secret values in the log is
+    a second line of defence only.
+* **No double post on a rerun.** The request carries `Idempotency-Key: magnetico-web-<tag>`: Mastodon keeps such keys
+  for up to an hour, so a rerun within the hour does not post twice (a later rerun does). GoToSocial does not
+  document the header; there it changes nothing.
+* **It never fails a release.** The release is already published when `announce` runs. `post` has
+  `failure: ignore`: a failed post (instance unreachable, token revoked, a refused setting, any answer other than
+  2xx) is shown as failed but the pipeline stays green, and it is not retried: post by hand. `compose` fails only when
+  it cannot install `curl` and `jq`, or when `ANNOUNCE_MAX_CHARS` cannot hold even the release and its link; then
+  `post` does not run and the `announce` workflow is red, the release untouched.
+* Without the two secrets below, `post` refuses to run and is ignored as above.
+
 ## Recovery after a partial publication
 
 `release-forgejo` and `release-docker` are independent, so one can succeed while the other fails. A pipeline re-run
@@ -237,6 +291,7 @@ image under its own `-rN` tag.
 | `DOCKER_LOGIN`, `DOCKER_TOKEN` | `tag`, `manual` | `release-docker`, `rebuild-docker` | Docker Hub user and an access token with **read & write** on `skobkin/magnetico-web` only |
 | `GHCR_LOGIN`, `GHCR_TOKEN` | `tag`, `manual` | `release-docker`, `rebuild-docker` | GitHub user and a token with `write:packages` for `ghcr.io/skobkin/magnetico-web`; link the package to the `skobkin/magnetico-web` repository (the image's `org.opencontainers.image.source` label already points there) |
 | `GITEA_TOKEN` | `tag` | `release-forgejo` | a Forgejo token that may create and edit releases and upload assets in `skobkin/magnetico-web` (`write:repository`) |
+| `INSTANCE_BASE_URL`, `INSTANCE_TOKEN` | `tag` | `post` (`announce.yaml`) | optional, created by the owner: the base URL of the Fediverse instance, `https://host[:port]` only (e.g. `https://gts.skobk.in`), and an access token of the announcing account with the scope `write:statuses` only. Both reach the `post` step only (curl, token on stdin). Stable tags only; a missing or wrong value fails the post, never the release |
 
 The registry credentials are available to `manual` for the forced rebuild. `ci.yaml` references no secret
 (`internal/repocheck`), so a manual verification run still has none; anyone who can start a manual pipeline can

@@ -29,10 +29,16 @@ const (
 )
 
 // allWorkflows are the workflow files of .woodpecker: verification (ci), publication of a
-// release tag (release), forced rebuild of a published image (rebuild) and the scheduled
-// security check (security). TestWorkflowFilesAreTheKnownSet keeps the list complete, so a
-// new workflow cannot escape the rules that apply to every file.
-var allWorkflows = []string{"ci.yaml", "release.yaml", "rebuild.yaml", "security.yaml"}
+// release tag (release), forced rebuild of a published image (rebuild), the scheduled
+// security check (security) and the announcement of a stable release (announce).
+// TestWorkflowFilesAreTheKnownSet keeps the list complete, so a new workflow cannot escape
+// the rules that apply to every file.
+var allWorkflows = []string{"ci.yaml", "release.yaml", "rebuild.yaml", "security.yaml", "announce.yaml"}
+
+// ignoredFailures are the only steps whose failure is ignored, by workflow: the release
+// announcement runs after the release is published, and a failed post must not turn the
+// tag pipeline red (issue #54, owner decision). A check never is.
+var ignoredFailures = map[string]string{"announce.yaml": "post"}
 
 type workflowFile struct {
 	name string
@@ -413,11 +419,27 @@ func atoi(s string) int {
 
 func TestNoAutomaticRerunsAndNoIgnoredFailures(t *testing.T) {
 	for _, name := range allWorkflows {
-		body := commentFree(load(t, name).raw)
-		for _, k := range []string{"retry", "failure: ignore", "|| true", "continue-on-error"} {
+		w := load(t, name)
+		body := commentFree(w.raw)
+		for _, k := range []string{"retry", "|| true", "continue-on-error"} {
 			if strings.Contains(body, k) {
 				t.Errorf("%s must not contain %q: failing tests are never hidden", name, k)
 			}
+		}
+		allowed := 0
+		for _, s := range w.steps() {
+			f, ok := s["failure"]
+			if !ok {
+				continue
+			}
+			if ignoredFailures[name] != s["name"] || f != "ignore" {
+				t.Errorf("%s step %v sets failure: %v: only %v may ignore its failure", name, s["name"], f, ignoredFailures)
+				continue
+			}
+			allowed++
+		}
+		if n := strings.Count(body, "failure: ignore"); n != allowed {
+			t.Errorf("%s contains \"failure: ignore\" %d times, %d of them on a step allowed to ignore its failure", name, n, allowed)
 		}
 	}
 }

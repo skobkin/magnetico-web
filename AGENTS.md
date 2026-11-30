@@ -60,6 +60,6 @@ Keep comparisons grounded in identifiable versions or commits of the other proje
 | advisory locks | `internal/advisory`: the only place keys are declared (`internal/repocheck` enforces it) |
 | the web service: routes, CLI, web schema, trackers, configuration | `docs/specs/web-v1.md`, `docs/web-deployment.md` |
 | crawler-to-ingest delivery | `docs/specs/crawler-ingest-delivery-v1.md`, `docs/crawler.md` |
-| CI, release, tags, images, secrets | `docs/release-engineering.md` (its workflow invariants are pinned by `internal/repocheck`) |
+| CI, release, tags, images, secrets, the Fediverse announcement of a stable release (owner decision, #54) | `docs/release-engineering.md` (its workflow invariants are pinned by `internal/repocheck`) |
 | tests: classes, exact commands, the skip census | `docs/testing.md` |
 | the container image or its running | `docs/container.md` |
