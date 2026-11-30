@@ -204,6 +204,52 @@ test("cachedDataNeverReadsAsCurrent", () => {
   assert.deepStrictEqual(pure.freshnessCaption(undefined), { text: "", stale: false });
 });
 
+// ---- the steps of the pipeline must share one window ----
+const minuteWindow = (endISO, n = 3) => {
+  const end = Date.parse(endISO), out = [];
+  for (let i = n; i >= 1; i--) out.push(new Date(end - i * 60000).toISOString().replace(".000Z", "Z"));
+  return out;
+};
+
+test("seriesWindowIsAComparableKeyAndNullSafe", () => {
+  const a = { buckets: minuteWindow("2026-11-29T10:03:00Z") }, same = { buckets: minuteWindow("2026-11-29T10:03:00Z") };
+  assert.strictEqual(pure.seriesWindow(a), pure.seriesWindow(same));
+  assert.notStrictEqual(pure.seriesWindow(a), pure.seriesWindow({ buckets: minuteWindow("2026-11-29T10:04:00Z") }), "shifted by a bucket");
+  assert.notStrictEqual(pure.seriesWindow(a), pure.seriesWindow({ buckets: minuteWindow("2026-11-29T10:03:00Z", 2) }), "a different length");
+  for (const empty of [null, undefined, {}, { buckets: [] }]) assert.strictEqual(pure.seriesWindow(empty), null);
+});
+
+test("commonWindowIsTheLatestAndItsEndIsTheNextBucketStart", () => {
+  const old = { resolution: "minute", buckets: minuteWindow("2026-11-29T10:03:00Z") }, late = { resolution: "minute", buckets: minuteWindow("2026-11-29T10:04:00Z") };
+  assert.strictEqual(pure.windowsAligned([old, late, old]), false);
+  assert.strictEqual(pure.windowsAligned([late, { buckets: minuteWindow("2026-11-29T10:04:00Z") }]), true);
+  assert.strictEqual(pure.windowsAligned([late, {}, null]), true, "a series without buckets is not compared");
+  const c = pure.commonWindow([old, late, old]);
+  assert.strictEqual(c.index, 1);
+  assert.strictEqual(c.key, pure.seriesWindow(late));
+  assert.strictEqual(c.end, "2026-11-29T10:04:00Z", "the server reads (end - n steps, end]: the last bucket start plus one step");
+  assert.strictEqual(pure.commonWindow([{}, null]), null);
+  assert.strictEqual(pure.commonWindow([]), null);
+  assert.strictEqual(pure.windowEnd({ resolution: "5min", buckets: ["2026-11-29T10:05:00Z"] }), "2026-11-29T10:10:00Z");
+  assert.strictEqual(pure.windowEnd({ resolution: "hour", buckets: ["2026-11-29T23:00:00Z"] }), "2026-11-30T00:00:00Z");
+  assert.strictEqual(pure.windowEnd({ buckets: ["2026-11-29T10:05:00Z"] }), "", "no resolution: no end");
+  assert.strictEqual(pure.windowEnd({ resolution: "minute", buckets: [] }), "");
+});
+
+test("combinedFreshnessUsesTheOldestReadAndAnyStale", () => {
+  const f = (at, stale) => ({ fetched_at: at, stale });
+  const mixed = pure.combinedFreshness([f("2026-11-29T10:02:00Z", false), f("2026-11-29T10:00:00Z", true), f("2026-11-29T10:01:00Z", false)]);
+  assert.strictEqual(mixed.stale, true);
+  assert.ok(mixed.text.startsWith("The database could not be read just now") && mixed.text.includes("2026-11-29 10:00:00 UTC"), mixed.text);
+  const fresh = pure.combinedFreshness([f("2026-11-29T10:02:00Z", false), f("2026-11-29T10:01:00Z", false)]);
+  assert.deepStrictEqual(fresh, { text: "Data read at 2026-11-29 10:01:00 UTC.", stale: false });
+  const sparse = pure.combinedFreshness([undefined, {}, f("2026-11-29T10:02:00Z", false), null]);
+  assert.deepStrictEqual(sparse, { text: "Data read at 2026-11-29 10:02:00 UTC.", stale: false }, "entries without a read time are ignored");
+  assert.deepStrictEqual(pure.combinedFreshness([]), { text: "", stale: false });
+  assert.deepStrictEqual(pure.combinedFreshness(undefined), { text: "", stale: false });
+  assert.deepStrictEqual(pure.combinedFreshness([{}, undefined]), { text: "", stale: false });
+});
+
 // ---- the DOM part, against a tiny fake DOM ----
 class FakeElement {
   constructor(tag) {
@@ -579,6 +625,89 @@ async function domTests() {
     assert.strictEqual(cell(1, 1), "100");
     assert.strictEqual(cell(1, 2), "–", "the step before is unknown: not 100 %");
     assert.strictEqual(cell(2, 2), "50.0 %", "a known step keeps its share of the step before");
+  });
+
+  // The five groups are cached separately, so they can cover different minutes. A group whose window
+  // is not the latest is asked again with an explicit end; shares are never computed across windows.
+  const LATE = "2026-11-29T10:04:00Z", OLD = "2026-11-29T10:03:00Z";
+  const alignedSeries = (url, o) => {
+    const g = /group=([a-z]+)/.exec(url)[1], m = /end=([^&]+)/.exec(url);
+    const end = m ? decodeURIComponent(m[1]) : (o.implicitEnd[g] || LATE);
+    const counts = { dht: { dht_results: [400, 600] }, precheck: { precheck_missing: [80, 20], precheck_existing: [300, 100] }, retrieval: { leech_started: [40, 10] }, queue: {}, delivery: {} }[g];
+    const s = stepSeries(counts);
+    return Object.assign(s, { chart: g, resolution: "minute", buckets: minuteWindow(end), freshness: (o.fresh && o.fresh[g]) || { fetched_at: "2026-11-29T10:00:00Z", stale: false } });
+  };
+  const pipeEnv = async (o, respond) => {
+    const sec = new FakeElement("section"), asofEl = new FakeElement("p"), st = new FakeElement("p"), bd = new FakeElement("div"), reqs = [];
+    sec.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+    sec.found = { ".chart-controls": new FakeElement("div"), ".pipeline-body": bd, ".chart-status": st, ".chart-asof": asofEl };
+    runDom((url) => {
+      if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+      reqs.push(url);
+      const r = respond ? respond(url, o) : null;
+      return Promise.resolve(r || { ok: true, status: 200, json: () => Promise.resolve(alignedSeries(url, o)) });
+    }, undefined, undefined, { "[data-pipeline]": [sec] });
+    for (let i = 0; i < 8; i++) await tick();
+    return { reqs, body: bd, status: st, asof: asofEl };
+  };
+
+  let pe = await pipeEnv({ implicitEnd: { precheck: OLD } });
+  test("pipelineAsksAMismatchingGroupAgainWithTheCommonEnd", () => {
+    const day = pe.reqs.filter((u) => u.includes("range=day"));
+    assert.strictEqual(day.filter((u) => !u.includes("end=")).length, 5, "the first request of every group has an implicit end");
+    assert.deepStrictEqual(day.filter((u) => u.includes("end=")), ["/admin/api/crawlers/x/series?group=precheck&range=day&end=2026-11-29T10%3A04%3A00Z"],
+      "only the group that covers the older window, with the end of the latest window");
+    assert.strictEqual(pe.status.hidden, true);
+    assert.ok(pe.body.textContent.includes("Admitted by the precheck") && pe.body.textContent.includes("10.0 %"), "the table is drawn from the aligned windows: " + pe.body.textContent);
+  });
+
+  pe = await pipeEnv({ implicitEnd: {} });
+  test("pipelineWithAlignedWindowsAsksOnlyOnce", () => {
+    assert.strictEqual(pe.reqs.length, 5);
+    assert.ok(pe.reqs.every((u) => !u.includes("end=")));
+    assert.ok(pe.body.textContent.includes("DHT results"));
+  });
+
+  const misMsg = "The steps cover different periods; try again.";
+  const expectNoShares = (e, why) => {
+    assert.strictEqual(e.status.textContent, misMsg, why);
+    assert.ok(e.status.className.includes("error") && e.status.hidden === false, "an error the status role announces");
+    assert.strictEqual(e.body.children.length, 0, "no table and no share");
+    assert.strictEqual(e.asof.textContent, "");
+    assert.strictEqual(e.asof.hidden, true);
+  };
+  pe = await pipeEnv({ implicitEnd: { precheck: OLD } }, (url, o) => {
+    if (!url.includes("end=")) return null;
+    const stuck = alignedSeries(url.replace(/&end=[^&]+/, ""), { implicitEnd: { precheck: OLD } }); // the answer ignores the end
+    return { ok: true, status: 200, json: () => Promise.resolve(stuck) };
+  });
+  test("pipelineWindowsThatStayMismatchedShowNoTable", () => {
+    assert.ok(pe.reqs.some((u) => u.includes("end=")), "it did ask again");
+    expectNoShares(pe, "still different after the second request");
+  });
+
+  pe = await pipeEnv({ implicitEnd: { retrieval: OLD } }, (url) => (url.includes("end=") ? { ok: false, status: 503, json: () => Promise.resolve({}) } : null));
+  test("pipelineFailedRefetchShowsNoTable", () => expectNoShares(pe, "a failed second request"));
+
+  // Freshness is the oldest read time of all steps, and stale as soon as one is.
+  pe = await pipeEnv({ implicitEnd: {}, fresh: {
+    dht: { fetched_at: "2026-11-29T10:03:30Z", stale: false },
+    precheck: { fetched_at: "2026-11-29T09:58:00Z", stale: true },
+    retrieval: { fetched_at: "2026-11-29T10:01:00Z", stale: false },
+    queue: { fetched_at: "2026-11-29T10:02:00Z", stale: false },
+    delivery: { fetched_at: "2026-11-29T10:03:00Z", stale: false } } });
+  test("pipelineCaptionIsTheOldestReadAndStaleIfAnyStepIs", () => {
+    assert.ok(pe.asof.textContent.includes("2026-11-29 09:58:00 UTC"), pe.asof.textContent);
+    assert.ok(pe.asof.textContent.startsWith("The database could not be read just now"), pe.asof.textContent);
+    assert.ok(pe.asof.className.split(" ").includes("stale") && pe.asof.hidden === false);
+    assert.ok(pe.body.children.length > 0, "the table is drawn (last known data is shown, labelled)");
+  });
+  pe = await pipeEnv({ implicitEnd: {}, fresh: {
+    dht: { fetched_at: "2026-11-29T10:03:30Z", stale: false },
+    precheck: { fetched_at: "2026-11-29T10:01:00Z", stale: false } } });
+  test("pipelineCaptionOfFreshStepsIsTheOldestReadAndNotStale", () => {
+    assert.strictEqual(pe.asof.textContent, "Data read at 2026-11-29 10:00:00 UTC.", "the default read time of the other steps is the oldest");
+    assert.ok(!pe.asof.className.includes("stale"));
   });
 
   // The error of a failed reload stays when the group is closed and opened: the toggle redraws only

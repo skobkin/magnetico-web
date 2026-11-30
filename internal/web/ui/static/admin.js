@@ -376,6 +376,50 @@
     return count / before;
   }
 
+  // seriesWindow: a comparable key of the bucket range a series covers (first bucket, last bucket,
+  // number of buckets); null when the series has no buckets (nothing to compare).
+  function seriesWindow(series) {
+    var b = series && series.buckets;
+    if (!b || !b.length) return null;
+    return b[0] + "|" + b[b.length - 1] + "|" + b.length;
+  }
+
+  // windowEnd: the explicit `end` that makes the telemetry route answer with exactly this series'
+  // buckets: the server reads (end - n * step, end], so the end is the last bucket's start plus
+  // one resolution step, as RFC 3339 UTC. "" when it cannot be derived (no buckets, no resolution).
+  function windowEnd(series) {
+    var b = series && series.buckets, step = series && RESOLUTION_SECONDS[series.resolution];
+    if (!b || !b.length || !step) return "";
+    var ms = Date.parse(b[b.length - 1]);
+    if (isNaN(ms)) return "";
+    return new Date(ms + step * 1000).toISOString().replace(".000Z", "Z");
+  }
+
+  // commonWindow: the window the series are aligned to, the latest one (the greatest last bucket):
+  // {key, end, index}, or null when no series has a window. A series without buckets is neither
+  // compared nor chosen.
+  function commonWindow(list) {
+    var best = null, bestMs = -Infinity;
+    (list || []).forEach(function (s, i) {
+      var k = seriesWindow(s);
+      if (k === null) return;
+      var ms = Date.parse(s.buckets[s.buckets.length - 1]);
+      if (ms > bestMs) { bestMs = ms; best = { key: k, end: windowEnd(s), index: i }; }
+    });
+    return best;
+  }
+
+  // windowsAligned: every series that has a window has the same one.
+  function windowsAligned(list) {
+    var key = null, ok = true;
+    (list || []).forEach(function (s) {
+      var k = seriesWindow(s);
+      if (k === null) return;
+      if (key === null) key = k; else if (k !== key) ok = false;
+    });
+    return ok;
+  }
+
   // freshnessCaption says when the data was read and, if the refresh failed, that
   // it is the last known state. The time is the server's, in UTC.
   function freshnessCaption(f) {
@@ -383,6 +427,19 @@
     var t = String(f.fetched_at).replace("T", " ").replace(/Z$/, "").slice(0, 19) + " UTC";
     if (f.stale) return { text: "The database could not be read just now: last known data, read at " + t + ".", stale: true };
     return { text: "Data read at " + t + ".", stale: false };
+  }
+
+  // combinedFreshness: one caption for several series read at different times: the OLDEST read
+  // time, and stale as soon as any of them is stale. An entry without a read time adds none.
+  function combinedFreshness(list) {
+    var oldest = "", oldestMs = Infinity, stale = false;
+    (list || []).forEach(function (f) {
+      if (!f) return;
+      if (f.stale) stale = true;
+      var ms = f.fetched_at ? Date.parse(f.fetched_at) : NaN;
+      if (!isNaN(ms) && ms < oldestMs) { oldestMs = ms; oldest = f.fetched_at; }
+    });
+    return freshnessCaption({ fetched_at: oldest, stale: stale });
   }
 
   // seriesURL builds the request of a chart card: the statistics dashboard
@@ -403,6 +460,7 @@
     summaryText: summaryText, formatterFor: formatterFor, visibleByDefault: visibleByDefault, lineKind: lineKind, bucketEnds: bucketEnds,
     barCentres: barCentres, groupedSlot: groupedSlot, stackedSlot: stackedSlot, stackBases: stackBases, stackBands: stackBands, sameShown: sameShown, notesText: notesText, alertsOf: alertsOf, alertText: alertText, markerLines: markerLines,
     PIPELINE: PIPELINE, pipelineGroups: pipelineGroups, pipelineTotals: pipelineTotals, shareOf: shareOf, sumCounts: sumCounts,
+    seriesWindow: seriesWindow, windowEnd: windowEnd, commonWindow: commonWindow, windowsAligned: windowsAligned, combinedFreshness: combinedFreshness,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
     seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA, TELEMETRY_UNAVAILABLE: TELEMETRY_UNAVAILABLE };
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
@@ -868,6 +926,11 @@
     body.appendChild(wrap);
   }
 
+  // A share across steps is only meaningful over one period: steps that cover different periods
+  // are never shown.
+  var MISALIGNED = "The steps cover different periods; try again.";
+  function misaligned() { var e = new Error("misaligned"); e.misaligned = true; return e; }
+
   var PIPELINE_RANGES = [["hour", "Hour", "last hour"], ["day", "Day", "last day"], ["week", "Week", "last week"]];
 
   function startPipeline() {
@@ -882,13 +945,25 @@
       PIPELINE_RANGES.forEach(function (r) { buttons[r[0]].setAttribute("aria-pressed", r[0] === range[0] ? "true" : "false"); });
       say("Loading…", false);
       Promise.all(groups.map(function (g) { return seriesOnce(seriesURL(base, "telemetry", g, range[0], "")); })).then(function (list) {
+        // The groups are cached separately (server and here), so they can cover different buckets.
+        // The steps are compared with each other: ask again, with an explicit end, only the groups
+        // whose window is not the latest one.
+        var common = commonWindow(list), redo = [];
+        if (!common) return list;
+        list.forEach(function (s, i) { var k = seriesWindow(s); if (k !== null && k !== common.key) redo.push(i); });
+        if (!redo.length) return list;
+        if (!common.end) throw misaligned();
+        return Promise.all(redo.map(function (i) { return seriesOnce(seriesURL(base, "telemetry", groups[i], range[0], common.end)); })).then(function (fixed) {
+          var out = list.slice();
+          redo.forEach(function (i, j) { out[i] = fixed[j]; });
+          return out;
+        }, function () { throw misaligned(); }); // no aligned answer, whatever the reason: no table
+      }).then(function (list) {
         if (t !== token) return;
-        var by = {}, caption = { text: "", stale: false };
-        groups.forEach(function (g, i) {
-          by[g] = list[i];
-          var f = freshnessCaption(list[i].freshness);
-          if (f.text && (!caption.text || f.stale)) caption = f;
-        });
+        if (!windowsAligned(list)) throw misaligned();
+        var by = {};
+        groups.forEach(function (g, i) { by[g] = list[i]; });
+        var caption = combinedFreshness(list.map(function (s) { return s.freshness; }));
         renderPipeline(body, range[2], by);
         if (asof) { asof.textContent = caption.text; asof.className = "chart-asof" + (caption.stale ? " stale" : ""); asof.hidden = !caption.text; }
         say("", false);
@@ -896,6 +971,12 @@
         if (t !== token) return;
         while (body.firstChild) body.removeChild(body.firstChild);
         if (asof) { asof.textContent = ""; asof.hidden = true; }
+        if (err && err.misaligned) {
+          // forget these answers, or "try again" would be served the same mismatch from the memo
+          groups.forEach(function (g) { delete memo[seriesURL(base, "telemetry", g, range[0], "")]; });
+          say(MISALIGNED, true);
+          return;
+        }
         var st = failureStatus(err);
         say(st === 0 ? "Could not reach the server." : problemMessage(st, true), st !== 404);
       });
