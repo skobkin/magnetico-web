@@ -79,7 +79,8 @@ func (s *Store) Record(ctx context.Context, checkedAt time.Time, results []Check
 		for _, r := range results {
 			var latency *int32
 			if r.Latency > 0 {
-				ms := int32(min(r.Latency.Milliseconds(), 1<<31-1)) //nolint:gosec // G115: clamped above
+				// A reply under 1 ms is stored as 1 ms, like the CLI prints it.
+				ms := int32(min(max(r.Latency.Milliseconds(), 1), 1<<31-1)) //nolint:gosec // G115: clamped above
 				latency = &ms
 			}
 			var detail *string

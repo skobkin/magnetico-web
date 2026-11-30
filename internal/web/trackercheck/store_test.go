@@ -172,6 +172,14 @@ func TestStoreRecordsStreaksAsTheRuntimeRole(t *testing.T) {
 	if r, _ := e.status(e.ids[0]); r.latency != nil || r.detail != nil || r.failures != 3 {
 		t.Fatalf("row without latency or detail %+v", r)
 	}
+
+	// A latency under 1 ms is stored as 1 ms, not 0.
+	if err := s.Record(bg, t1, []Checked{{Target: targets[0], Result: Result{Outcome: OK, Latency: 300 * time.Microsecond, Attempts: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := e.status(e.ids[0]); r.latency == nil || *r.latency != 1 {
+		t.Fatalf("sub-millisecond latency stored as %v", r.latency)
+	}
 }
 
 // A tracker removed while a check ran is skipped, and removing a tracker
