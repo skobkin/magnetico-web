@@ -127,9 +127,11 @@ func newProber(policy *netpolicy.Policy, timeout time.Duration) *Prober {
 			if len(via) > maxRedirects {
 				return errTooManyRedirects
 			}
-			// The redirect target gets no announce parameters either; it is
-			// dialled through the policy again.
+			// The redirect target gets no announce parameters either, and no
+			// Referer: the previous URL may carry a passkey. It is dialled
+			// through the policy again.
 			withoutAnnounceParams(req.URL)
+			req.Header.Del("Referer")
 			return nil
 		},
 	}

@@ -570,3 +570,29 @@ func TestRemoteTextIsNeverInTheDetail(t *testing.T) {
 		t.Fatalf("UDP: result %+v", r)
 	}
 }
+
+// A redirect never carries a Referer: the previous URL may hold a passkey,
+// in its path or its query, and the target may be another host.
+func TestHTTPRedirectsSendNoReferer(t *testing.T) {
+	var referers []string
+	var final string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		referers = append(referers, r.Referer())
+		switch r.URL.Path {
+		case "/announce/secretkey":
+			http.Redirect(w, r, "/hop?passkey=secret2", http.StatusMovedPermanently)
+		case "/hop":
+			http.Redirect(w, r, final, http.StatusTemporaryRedirect)
+		default:
+			_, _ = w.Write([]byte("d14:failure reason3:note"))
+		}
+	}))
+	defer srv.Close()
+	final = srv.URL + "/final" // an absolute target, as to another host
+	if r := loopbackProber(2*time.Second).Probe(context.Background(), srv.URL+"/announce/secretkey?passkey=secret1"); r.Outcome != OK {
+		t.Fatalf("result %+v", r)
+	}
+	if len(referers) != 3 || strings.Join(referers, "") != "" {
+		t.Fatalf("referers %q", referers)
+	}
+}
