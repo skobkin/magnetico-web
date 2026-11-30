@@ -146,7 +146,9 @@ func MustMarshal(v any) []byte {
 // behaviour (inspired by Rust's serde here).
 func Unmarshal(data []byte, v any) (err error) {
 	buf := bytes.NewReader(data)
-	dec := Decoder{r: buf}
+	// No string can be longer than the input, so a larger declared length is refused before
+	// anything is allocated for it (a short peer blob could otherwise cost MaxStrLen bytes).
+	dec := Decoder{r: buf, MaxStrLen: min(DefaultDecodeMaxStrLen, max(int64(len(data)), 1))}
 	err = dec.Decode(v)
 	if err != nil {
 		return

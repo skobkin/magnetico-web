@@ -151,6 +151,14 @@ func TestPeerMessageSizeLimits(t *testing.T) {
 		t.Fatalf("valid header: %+v err=%v rest=%d", d, err, len(rest))
 	}
 
+	// A string length declared beyond the payload is refused before anything
+	// is allocated for it (it used to cost up to 128 MiB per header).
+	for _, hdr := range []string{"d8:msg_type134217727:", "d134217727:"} {
+		if _, _, err := decodeUmHeader([]byte(hdr)); err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+			t.Errorf("header %q: err = %v, want a length-limit error", hdr, err)
+		}
+	}
+
 	// Oversized extension handshake is rejected.
 	a2, b2 := net.Pipe()
 	defer a2.Close()

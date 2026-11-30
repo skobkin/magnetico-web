@@ -338,7 +338,10 @@ func decodeUmHeader(payload []byte) (*extDict, []byte, error) {
 	}
 	buf := bytes.NewBuffer(payload)
 	d := new(extDict)
-	if err := bencode.NewDecoder(buf).Decode(d); err != nil {
+	dec := bencode.NewDecoder(buf)
+	// No string can be longer than the payload: refuse a larger declared length before allocating it.
+	dec.MaxStrLen = max(int64(len(payload)), 1)
+	if err := dec.Decode(d); err != nil {
 		return nil, nil, fmt.Errorf("could not decode ext msg in the loop %w", err)
 	}
 	return d, buf.Bytes(), nil

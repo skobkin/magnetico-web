@@ -213,7 +213,7 @@ func (d *Decoder) parseStringLength() (int, error) {
 	length, err := strconv.ParseInt(d.buf.String(), 10, 0)
 	checkForIntParseError(err, start)
 	if int64(length) > d.getMaxStrLen() {
-		err = fmt.Errorf("parsed string length %v exceeds limit (%v)", length, DefaultDecodeMaxStrLen)
+		err = fmt.Errorf("parsed string length %v exceeds limit (%v)", length, d.getMaxStrLen())
 	}
 	d.buf.Reset()
 	return int(length), err
