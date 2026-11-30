@@ -24,7 +24,8 @@
 # What a pull request runs, and what only master, tags and manual runs add:
 #   every event       merge-target, migration-checksums, fmt, lint, vet, build, dockerfile-lint,
 #                     frontend-selftest, govulncheck, native-snapshot, native-smoke, test
-#   + race            master, tags and manual runs only (it repeats the whole suite under -race)
+#   + race            master, tags and manual runs only (the whole suite under -race); a push
+#                     to master runs the suite under race only: test skips itself there
 # Order: every light check runs side by side first; test then runs alone on the agent, and
 # migration-e2e or race (never both) alone after it.
 # The migration end-to-end tests run inside test outside pull requests; a pull request
@@ -177,6 +178,14 @@ steps:
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
       REPOCHECK_REQUIRE_TOOLS: "1"
     commands:
+      # A push to master runs the whole suite once, under -race (the race step): its pull
+      # request already ran this suite on the same merged state. Skipped in the script, not
+      # with when, because race depends on this step. Tags and manual runs run both.
+      - |
+        if [ "$CI_PIPELINE_EVENT" = "push" ]; then
+          echo "skipped: a push to master runs the whole suite under -race only (the race step)"
+          exit 0
+        fi
       - apk add --no-cache git jq
       # ci/go-test.sh: live per-package progress in the log, the whole JSON stream kept
       # in /tmp/test.json for the census, a summary of every failure, go test's status.
@@ -226,12 +235,12 @@ steps:
       - sh ci/go-test.sh migration -p 3 -count=1 -timeout 20m -run '^(TestFault|TestImportWithReadOnlySourceRole|TestMigrateTorrentsBinarySmoke|TestMigrateVerifyRetryBinarySmoke|TestMigrateExportCleanupBinarySmoke)' ./internal/e2e/cli
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/migration.json
 
-  # The whole suite under the race detector: pushes to master, tags (a release waits for
-  # it) and manual runs, never a pull request (owner decision: it doubles the
-  # pipeline). It runs last (after test, which runs after everything else), alone on the
-  # agent: -p 3 is verified for a suite that has the agent to itself. Nothing depends on
-  # it, so leaving it out of a pull request leaves no step waiting. Failures are never
-  # rerun. The image has git; jq is installed, as in test.
+  # The whole suite under the race detector: pushes to master (the only suite there: test
+  # skips itself), tags (a release waits for it) and manual runs, never a pull request
+  # (owner decision: it doubles the pipeline). It runs last (after test, which runs after
+  # everything else), alone on the agent: -p 3 is verified for a suite that has the agent
+  # to itself. Nothing depends on it, so leaving it out of a pull request leaves no step
+  # waiting. Failures are never rerun. The image has git; jq is installed, as in test.
   - name: race
     image: golang:1.27.4-trixie
     depends_on: [test]

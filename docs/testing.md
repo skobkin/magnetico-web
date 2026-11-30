@@ -8,9 +8,9 @@ documented, not re-run there (the heavy ones are manual by design).
 
 | Class | What | Runs | Gate |
 |---|---|---|---|
-| **Regular CI** | unit tests; PostgreSQL integration tests; real-binary end-to-end tests; short regression, security-regression and fault-injection tests; fuzz **seed corpora**; `govulncheck`, the native archive snapshot and its smoke test, the front-end self-tests | every pull request, push to `master`, tag and manual run (`.woodpecker/ci.yaml`) | blocks merge and release |
-| **Migration end-to-end** | the offline migrator's crash-and-resume, fault-injection and binary smoke tests in `internal/e2e/cli` | inside `test` for a push to `master`, tag and manual run; for a pull request skipped there and run by the `migration-e2e` step only when it changes migration paths | blocks the release; for a pull request, the merge when it runs |
-| **Race** | the whole suite under `-race` (step `race`) | push to `master`, tag and manual run; never a pull request (owner decision) | blocks the release |
+| **Regular CI** | unit tests; PostgreSQL integration tests; real-binary end-to-end tests; short regression, security-regression and fault-injection tests; fuzz **seed corpora**; `govulncheck`, the native archive snapshot and its smoke test, the front-end self-tests | every pull request, tag and manual run (`.woodpecker/ci.yaml`); a push to `master` runs the tests under race only (below) | blocks merge and release |
+| **Migration end-to-end** | the offline migrator's crash-and-resume, fault-injection and binary smoke tests in `internal/e2e/cli` | inside `test` for a tag and manual run, inside `race` for a push to `master`; for a pull request skipped there and run by the `migration-e2e` step only when it changes migration paths | blocks the release; for a pull request, the merge when it runs |
+| **Race** | the whole suite under `-race` (step `race`) | push to `master` (its only suite: the pull request already ran the plain one on the same merged state), tag and manual run; never a pull request (owner decision) | blocks the release |
 | **Scheduled security check** | `govulncheck` and a Trivy scan of the published release image (`.woodpecker/security.yaml`) | the cron job `security-check` | reports; a finding calls for a forced rebuild or a new release |
 | **Explicit manual only** | large synthetic dataset generation; load, capacity and memory-floor benchmarks; long soak and stress tests; extended fuzzing; the diagnostic build; live-DHT acceptance | by an operator, on a disposable database or host | never in CI |
 

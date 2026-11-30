@@ -51,7 +51,7 @@ most recently published release, not the newest stable one. No other floating al
 
 | Event | `ci.yaml` (verification) | `release.yaml` | Forgejo release | OCI publication |
 |---|---|---|---|---|
-| push to `master` | yes, every step | no | no | no |
+| push to `master` | yes, every step; the suite runs once, under `race` (`test` skips itself: the pull request ran it on the same merged state) | no | no | no |
 | push to any other branch | no (its pull request verifies it) | no | no | no |
 | pull request | yes, **merged state** (no secrets, no privilege, no registry); without `race`, and the migration end-to-end tests only when it changes migration paths | no | no | no |
 | tag matching the grammar | yes, every step | yes, after `ci` | yes | yes |
@@ -65,9 +65,10 @@ pull request alone, so no branch has two pipelines.
 ## Verification: `ci.yaml`
 
 These run in this order of dependency; none needs a secret or a privilege. All of them run for every event except
-two. `race` never runs for a pull request; it runs for `master`, tags (a release waits for it) and manual runs.
-A pull request skips the migration end-to-end tests in `test` and runs them in `migration-e2e` only when it changes
-migration paths; every other event runs them inside `test`, so `master` and a release always have them.
+two. `race` never runs for a pull request; it runs for `master`, tags (a release waits for it) and manual runs. A push
+to `master` runs the suite under `race` only: `test` skips itself there. A pull request skips the migration end-to-end
+tests in `test` and runs them in `migration-e2e` only when it changes migration paths; every other event runs them in
+its suite (`race` for `master`, `test` and `race` for a tag), so `master` and a release always have them.
 
 The clone is the plugin's default single commit (`partial: true`, which overrides `depth` with 1): only `merge-target`
 needs history, for a pull request, and fetches it there (`git fetch --unshallow`; without it the merge fails with
@@ -88,7 +89,7 @@ Nothing is kept between pipelines, so no privilege, host volume or trusted repos
 | `frontend-selftest` | the Node self-tests of the administrator charts under three time zones; plain Node in an image pinned by version and digest, **only here**, never in a build of the product |
 | `test` | the whole suite (unit, PostgreSQL integration, real-binary end-to-end, security regression, fault injection, the OpenAPI document and the real binary's responses against it, and `internal/repocheck`: the workflow files' own security properties) against a disposable PostgreSQL 17 with `MAGNETICO_TEST_REQUIRE_POSTGRES=1`, `-p 3`, `-timeout 20m`, and the skip census (a test skipped for a reason not on `ci/skip-allowlist.txt` fails the run); git and jq are installed and `REPOCHECK_REQUIRE_TOOLS=1` makes the script tests that need them fail instead of skipping; a pull request skips the migration end-to-end tests here |
 | `migration-e2e` | pull requests only: the offline migrator's end-to-end tests (`TestFault*`, the `TestMigrate*BinarySmoke` tests, `TestImportWithReadOnlySourceRole`; the pattern `test` skips for a pull request), when the pull request touches `internal/migration`, `internal/app`, `cmd/magnetico`, `opflags`, `persistence`, `codec`, the test harness, `go.mod`/`go.sum` or `ci.yaml` |
-| `race` | the whole suite with `-race` (git and jq installed, as in `test`), never for a pull request |
+| `race` | the whole suite with `-race` (git and jq installed, as in `test`), never for a pull request; the only suite of a push to `master` |
 | `govulncheck` | pinned v1.10.0 on the step's Go 1.27.4 toolchain, both tag sets |
 | `native-snapshot`, `native-smoke` | `goreleaser check`, a snapshot build of both archives and `ci/native-smoke.sh`: checksums, licence files, the uPlot script embedded in the executable, `CGO_ENABLED=0`, the right `GOARCH`, no build tags, the Go floor |
 

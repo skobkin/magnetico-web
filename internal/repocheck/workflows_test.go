@@ -657,6 +657,16 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	if cmd := strings.Join(toStrings(w.step(t, "race")["commands"]), "\n"); !strings.Contains(cmd, "-race") {
 		t.Error("the race step must run with -race")
 	}
+	// A push to master runs the suite once, under race (owner decision): test skips itself
+	// first thing for a push, and for a push only, so tags and manual runs keep both suites.
+	cmds := toStrings(w.step(t, "test")["commands"])
+	pushSkip := regexp.MustCompile(`^if \[ "\$CI_PIPELINE_EVENT" = "push" \]; then\n\s+echo "skipped: [^"\n]*"\n\s+exit 0\nfi\n?$`)
+	if len(cmds) == 0 || !pushSkip.MatchString(cmds[0]) {
+		t.Errorf("ci.yaml/test must begin by skipping itself for a push (and nothing else):\n%v", cmds)
+	}
+	if !events(w.step(t, "race")["when"])["push"] {
+		t.Error("ci.yaml/race must run on push: it is the only suite of a push to master")
+	}
 	vc := strings.Join(toStrings(w.step(t, "govulncheck")["commands"]), "\n")
 	if !regexp.MustCompile(`govulncheck@v[0-9]+\.[0-9]+\.[0-9]+`).MatchString(vc) || !strings.Contains(vc, "-tags loadtest,diag") {
 		t.Errorf("govulncheck must be pinned and cover both tag sets: %s", vc)
