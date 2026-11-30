@@ -48,6 +48,14 @@ exception to "the web service speaks no BitTorrent" (§1.2).
    - Job: each kind of failure warns once; a stored result more than 5 min in the future is ignored for scheduling.
    - `ci/image-smoke.sh` and the 09B browser harness start the web service with the check off; the boundary test also
      forbids `metadata` (the peer-wire handshake).
+8. **Owner review before merge** (2026-11-30; architecture, scope and the §8.3.6 amendments accepted):
+   - Run lock loss: `Store.Lock` returns a `RunLock` whose context ends with `ErrLockLost` when a ping of the lock's
+     session (every 30 s) fails, and results are written on that session, so a run whose session ended cannot record
+     even before the ping notices. Regression tests terminate the lock's backend in PostgreSQL.
+   - Scheduling race: the job reads the due time again once it holds the lock and skips a run that is no longer due.
+   - Probe contract: announce parameters (`info_hash`, `peer_id`, `port`, …) are removed from the stored URL's query
+     and from redirect targets; the path and other components (a passkey) are kept. The detail is classified text
+     only: a tracker's failure reason or BEP 15 error message is no longer stored, since it may echo a passkey.
 
 ## 3. Verification
 
