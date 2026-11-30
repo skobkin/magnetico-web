@@ -567,7 +567,9 @@ func TestLockLossEndsTheRun(t *testing.T) {
 
 // A scheduled run whose lock session ends records nothing: whether the loss
 // is noticed during the probes (the run is cancelled) or only when the
-// results are written (the ended session cannot write them).
+// results are written (the ended session cannot start the write; the log
+// cannot tell that apart from a loss during COMMIT, so it says the outcome
+// is unknown).
 func TestJobRecordsNothingAfterLosingTheLock(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -575,7 +577,7 @@ func TestJobRecordsNothingAfterLosingTheLock(t *testing.T) {
 		log   string
 	}{
 		{"noticed while probing", 20 * time.Millisecond, "was lost; nothing was recorded"},
-		{"noticed when recording", time.Hour, "was lost; nothing was recorded"},
+		{"noticed when recording", time.Hour, "was lost while storing the results; they may or may not have been stored"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newDB(t)

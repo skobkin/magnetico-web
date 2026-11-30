@@ -26,9 +26,13 @@ const (
 	maxClockSkew = 5 * time.Minute
 	// readFailed is the failure of the schedule read (the newest result).
 	readFailed = "reading the newest tracker check failed"
-	// lockLost is the failure of a run whose run lock's session ended: it
-	// stops and records nothing, as another check may hold the lock now.
+	// lockLost is the failure of a run whose run lock's session ended while
+	// it probed: it stops and records nothing, as another check may hold the
+	// lock now.
 	lockLost = "tracker check stopped: its database session (the run lock) was lost; nothing was recorded"
+	// lockLostWriting is the same loss while the results were being written:
+	// a loss during COMMIT leaves it unknown whether they were stored.
+	lockLostWriting = "tracker check: its database session (the run lock) was lost while storing the results; they may or may not have been stored"
 	// runTimeout bounds one run: MaxTargets / concurrency rounds of probes for
 	// each attempt plus the pauses fit in it.
 	runTimeout = 2 * time.Hour
@@ -188,7 +192,7 @@ func (j *Job) runOnce(ctx context.Context) bool {
 	if err := lock.Record(ctx, j.now(), results); err != nil {
 		switch {
 		case lock.Lost():
-			j.fail(lockLost, err)
+			j.fail(lockLostWriting, err)
 		case ctx.Err() == nil:
 			j.fail("tracker check results could not be stored", err)
 		}

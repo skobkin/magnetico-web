@@ -11,9 +11,13 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
 )
 
-// errLockLost is TrackerCheck's error when the session holding the run lock
-// ends during the run.
-var errLockLost = cmdErr("the database session holding the tracker check lock was lost; nothing was recorded")
+// TrackerCheck's errors when the session holding the run lock ends during the
+// probes, and while the results are written (a loss during COMMIT leaves the
+// outcome unknown).
+var (
+	errLockLost        = cmdErr("the database session holding the tracker check lock was lost; nothing was recorded")
+	errLockLostWriting = cmdErr("the database session holding the tracker check lock was lost while storing the results; they may or may not have been stored")
+)
 
 // TrackerCheck implements `magnetico web tracker check`: it checks every
 // tracker now (web-v1 §8.3.6), records the results for the administrator
@@ -34,8 +38,8 @@ func TrackerCheck(ctx context.Context, e *Env, attempts int) error {
 		return err
 	}
 	defer lock.Release()
-	// The run stops, and records nothing, when the session holding the lock
-	// is lost: another check may hold the lock then.
+	// The run stops when the session holding the lock is lost: another check
+	// may hold the lock then.
 	ctx = lock.Context()
 	targets, err := e.Checks.Targets(ctx)
 	if err != nil {
@@ -59,7 +63,7 @@ func TrackerCheck(ctx context.Context, e *Env, attempts int) error {
 	}
 	if err := lock.Record(ctx, time.Now(), results); err != nil {
 		if lock.Lost() {
-			return errLockLost
+			return errLockLostWriting
 		}
 		return err
 	}

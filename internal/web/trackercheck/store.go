@@ -17,8 +17,12 @@ var ErrBusy = errors.New("another tracker check is running")
 // ErrLockLost is the cause of a RunLock's context when the database session
 // that held the run lock ended (a terminated backend, a server restart, a
 // broken connection): another check may hold the lock now, so the run stops
-// and records nothing.
+// and starts no write (see RunLock.Record for a loss during the write).
 var ErrLockLost = errors.New("the database session holding the tracker check lock was lost")
+
+// ErrOutcomeUnknown accompanies ErrLockLost when the session ended while the
+// results were being written: they may or may not have been stored.
+var ErrOutcomeUnknown = errors.New("the results may or may not have been stored")
 
 // Run lock timing.
 const (
@@ -146,8 +150,8 @@ func (s *Store) NewestCheck(ctx context.Context) (time.Time, bool, error) {
 // The run uses the lock's Context, which ends with the cause ErrLockLost when
 // the lock's session is found gone (it is checked every lockCheck), and
 // records through RunLock.Record, on that same session: a session that has
-// ended cannot record, so a run never records after losing the lock, even
-// before the check notices.
+// ended cannot start a write, so a run never records after losing the lock,
+// even before the check notices.
 func (s *Store) Lock(ctx context.Context) (*RunLock, error) {
 	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
 	if err != nil {
@@ -218,8 +222,10 @@ func (l *RunLock) watch(every time.Duration) {
 }
 
 // Record stores the results of the run, checked at checkedAt, in one
-// transaction on the lock's session; ErrLockLost once the lock was found
-// lost, and an error from the connection when its session has ended.
+// transaction on the lock's session. It returns ErrLockLost without writing
+// once the lock was found lost, and an error that wraps ErrLockLost when the
+// session ends during the write: then the outcome is unknown, since a
+// session lost during COMMIT may have committed the transaction or not.
 func (l *RunLock) Record(ctx context.Context, checkedAt time.Time, results []Checked) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -229,9 +235,10 @@ func (l *RunLock) Record(ctx context.Context, checkedAt time.Time, results []Che
 	err := record(ctx, l.conn, checkedAt, results)
 	if err != nil && l.conn.IsClosed() {
 		// The session ended (pgx closes the connection on a fatal error or a
-		// broken link), and with it the lock: nothing was committed.
+		// broken link), and with it the lock; the transaction is all or
+		// nothing, but whether it committed is not known.
 		l.cancel(ErrLockLost)
-		return errors.Join(ErrLockLost, err)
+		return errors.Join(ErrLockLost, ErrOutcomeUnknown, err)
 	}
 	return err
 }
