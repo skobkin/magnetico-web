@@ -523,6 +523,14 @@ confirmed: an iterative O(n) pre-scan `bencode.CheckDepth(b, 256)` before `unmar
 over-deep metadata as invalid (counter + throttled warning). The decoder is not rewritten; the upstream
 streaming parser is not adopted in 0.8.0.
 
+*Amendment (#46, 0.9.0):* the file tree is decoded in one linear, iterative pass through
+`bencode.StreamUnmarshaler` (adapted from upstream `3b69869a`/`4bc0471c`), and the decoder no longer
+copies its capture buffer per string length (`fc91ebed`). `CheckDepth(b, 256)` stays: the rest of the
+decoder and `appendTreeFiles` still recurse per level. The file-tree parser now rejects three kinds of
+input outside BEP 3/52 that the map-based parser let through: a one-element list in place of a
+directory dict or of a directory key (the decoder's singleton-list unwrapping), and a repeated directory
+key whose earlier value is invalid (the map kept only the last value).
+
 ## 10. Configuration
 
 All operational configuration is available through environment variables (Docker-first); YAML stays
@@ -692,7 +700,7 @@ listener (0.8.0 logs a periodic counter summary every 5 min and, since #72, repo
 | `43e62e3a` dht: sample slicing `[i*20:(i+1)*20]` | still wrong in our copy | **Port in Task 06** |
 | `b999eec7` routingTable.dump counter | cap never applies in our copy | **Port in Task 06** |
 | `93c5b03a` metadata piece-index bounds | already stricter in our `applyMetadataPiece` | Skip |
-| `3b69869a`, `4bc0471c`, `fc91ebed` linear file-tree parsing, bencode perf | optimisation | Follow-up issue |
+| `3b69869a`, `4bc0471c`, `fc91ebed` linear file-tree parsing, bencode perf | optimisation | Follow-up issue; adapted in #46 (0.9.0, §9) |
 | `c98cd81a`, `700a6934` piece layers, BuildFromFilePath | not on the crawler path | Skip |
 
 No upstream history is merged and no commit is cherry-picked wholesale.
