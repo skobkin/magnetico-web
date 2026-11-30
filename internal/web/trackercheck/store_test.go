@@ -601,3 +601,28 @@ func TestJobRecordsNothingAfterLosingTheLock(t *testing.T) {
 		})
 	}
 }
+
+// The due time is read again under the lock: a check recorded between the
+// schedule read and the lock (another instance, `web tracker check`) makes
+// the run unnecessary.
+func TestJobRechecksTheScheduleUnderTheLock(t *testing.T) {
+	e := newDB(t)
+	j := testJob(e, func(context.Context, string) Result {
+		t.Error("probed although a check finished before the lock was taken")
+		return Result{Outcome: OK}
+	})
+	if d, err := j.untilDue(bg); err != nil || d > 0 {
+		t.Fatalf("never checked: due in %v (%v)", d, err)
+	}
+	// Another check finishes now, after the schedule read above.
+	targets, _ := j.store.Targets(bg)
+	if err := lockAndRecord(NewStore(e.owner), time.Now(), []Checked{{Target: targets[0], Result: Result{Outcome: Timeout, Attempts: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !j.runOnce(bg) {
+		t.Fatal("a run that is no longer due is reported as a failure: the job would retry soon")
+	}
+	if r, _ := e.status(e.ids[0]); r.outcome != "timeout" || r.failures != 1 {
+		t.Fatalf("the other check's result was overwritten: %+v", r)
+	}
+}

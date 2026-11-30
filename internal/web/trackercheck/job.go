@@ -130,9 +130,11 @@ func (j *Job) untilDue(ctx context.Context) (time.Duration, error) {
 }
 
 // runOnce makes one run and reports whether the schedule may move on: true
-// after a recorded run and after a run skipped because another check holds
-// the lock; false when the run failed (it is tried again after retryDelay,
-// or, when it had already probed, an interval after it).
+// after a recorded run, after a run skipped because another check holds the
+// lock and after one that is no longer due once the lock is taken (another
+// check recorded results meanwhile); false when the run failed (it is tried
+// again after retryDelay, or, when it had already probed, an interval after
+// it).
 func (j *Job) runOnce(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
@@ -151,6 +153,17 @@ func (j *Job) runOnce(ctx context.Context) bool {
 	}
 	defer lock.Release()
 	ctx = lock.Context()
+	// Another instance or `web tracker check` may have recorded a check
+	// between the schedule read and the lock: look again under the lock.
+	if d, err := j.untilDue(ctx); err != nil {
+		if ctx.Err() == nil {
+			j.fail(readFailed, err)
+		}
+		return false
+	} else if d > 0 {
+		j.log.Info("tracker check skipped: another check finished in the meantime")
+		return true
+	}
 	targets, err := j.store.Targets(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
