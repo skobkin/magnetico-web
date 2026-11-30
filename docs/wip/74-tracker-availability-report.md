@@ -56,6 +56,10 @@ exception to "the web service speaks no BitTorrent" (§1.2).
    - Probe contract: announce parameters (`info_hash`, `peer_id`, `port`, …) are removed from the stored URL's query
      and from redirect targets; the path and other components (a passkey) are kept. The detail is classified text
      only: a tracker's failure reason or BEP 15 error message is no longer stored, since it may echo a passkey.
+   - Second pass: releasing the lock is bounded by 2 s and cancels a session check in progress, so a run stops within
+     the 5 s background shutdown budget when PostgreSQL does not answer (tested through a TCP proxy that stops
+     forwarding); redirects carry no `Referer`; a session lost while the results are written is reported as an unknown
+     outcome, not as "nothing recorded".
 
 ## 3. Verification
 
