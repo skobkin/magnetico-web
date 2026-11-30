@@ -3,11 +3,11 @@
 //
 //	go test -json ./... | skipcensus --allow ci/skip-allowlist.txt
 //
-// Two reporting modes serve the CI steps around the census: --progress is the
+// Three reporting modes serve the CI steps around the census: --progress is the
 // live view of a running suite (one line per package as it finishes, a failed
 // test's output as soon as it fails), --failures the closing summary of every
-// failed test and package. Neither decides the outcome: go test's exit status
-// does.
+// failed test and package, --slowest N the N slowest top-level tests (names and
+// durations only). None decides the outcome: go test's exit status does.
 //
 // Every skipped test is listed with its reason. A skip passes only when the
 // allow-list has an entry whose test-name pattern and reason pattern both
@@ -49,7 +49,11 @@ func main() {
 	allowPath := flag.String("allow", "", "allow-list file: test-regexp<TAB>reason-regexp<TAB>why, one per line")
 	failures := flag.Bool("failures", false, "instead of the census, print the output of every failed test and broken package")
 	progress := flag.Bool("progress", false, "instead of the census, report each package as it finishes and each failed test as it fails")
+	slowest := flag.Int("slowest", 0, "instead of the census, list the N slowest top-level tests")
 	flag.Parse()
+	if *slowest > 0 {
+		os.Exit(runSlowest(os.Stdin, os.Stdout, *slowest))
+	}
 	if *failures {
 		os.Exit(runFailures(os.Stdin, os.Stdout))
 	}
@@ -325,5 +329,36 @@ func runProgress(stream io.Reader, out io.Writer) int {
 		fmt.Fprintln(out, "progress:", err)
 	}
 	fmt.Fprintf(out, "progress: %d packages: %d ok, %d failed, %d without tests\n", ok+failed+noTests, ok, failed, noTests)
+	return 0
+}
+
+// runSlowest lists the n slowest top-level tests of a stream (passed or failed;
+// subtests are inside their parent's time), slowest first, with their package.
+// It only reports.
+func runSlowest(stream io.Reader, out io.Writer, n int) int {
+	type result struct {
+		pkg, test string
+		elapsed   float64
+	}
+	var results []result
+	sc := bufio.NewScanner(stream)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		var e event
+		if err := json.Unmarshal([]byte(strings.TrimSpace(sc.Text())), &e); err != nil {
+			continue
+		}
+		if (e.Action == "pass" || e.Action == "fail") && e.Test != "" && !strings.Contains(e.Test, "/") {
+			results = append(results, result{e.Package, e.Test, e.Elapsed})
+		}
+	}
+	sort.SliceStable(results, func(i, j int) bool { return results[i].elapsed > results[j].elapsed })
+	if len(results) > n {
+		results = results[:n]
+	}
+	fmt.Fprintf(out, "slowest %d tests:\n", len(results))
+	for _, r := range results {
+		fmt.Fprintf(out, "%8.1fs  %s %s\n", r.elapsed, r.pkg, r.test)
+	}
 	return 0
 }

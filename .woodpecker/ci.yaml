@@ -195,6 +195,7 @@ steps:
         else
           sh ci/go-test.sh test -p 3 -count=1 -timeout 20m ./...
         fi
+      - go run ./ci/skipcensus --slowest 10 < /tmp/test.json
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/test.json
 
   # The end-to-end tests of the offline migrator (crash and resume, lost commits, source
@@ -233,6 +234,7 @@ steps:
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
     commands:
       - sh ci/go-test.sh migration -p 3 -count=1 -timeout 20m -run '^(TestFault|TestImportWithReadOnlySourceRole|TestMigrateTorrentsBinarySmoke|TestMigrateVerifyRetryBinarySmoke|TestMigrateExportCleanupBinarySmoke)' ./internal/e2e/cli
+      - go run ./ci/skipcensus --slowest 10 < /tmp/migration.json
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/migration.json
 
   # The whole suite under the race detector: pushes to master (the only suite there: test
@@ -256,6 +258,7 @@ steps:
     commands:
       - apt-get update -qq && apt-get install -y -qq --no-install-recommends jq
       - sh ci/go-test.sh race -race -p 3 -count=1 -timeout 20m ./...
+      - go run ./ci/skipcensus --slowest 10 < /tmp/race.json
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/race.json
 
   # Known vulnerabilities of the code and its dependencies (the pinned checker is run by

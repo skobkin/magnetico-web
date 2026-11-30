@@ -730,6 +730,10 @@ func TestTestStepsRequirePostgresRunTheCensusAndUseVerifiedParallelism(t *testin
 			if !strings.Contains(cmds, "skipcensus --allow ci/skip-allowlist.txt < /tmp/"+run[1]+".json") {
 				t.Errorf("ci.yaml/%s: the census must read /tmp/%s.json, the stream ci/go-test.sh kept", step, run[1])
 			}
+			// The slowest tests of the run, in the log: the data for issue #88.
+			if !strings.Contains(cmds, "skipcensus --slowest 10 < /tmp/"+run[1]+".json") {
+				t.Errorf("ci.yaml/%s must list the 10 slowest tests of /tmp/%s.json", step, run[1])
+			}
 		}
 		if strings.Contains(cmds, "go test ") {
 			t.Errorf("ci.yaml/%s runs go test directly: its log would be silent until the end", step)
