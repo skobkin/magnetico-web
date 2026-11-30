@@ -76,7 +76,7 @@ type WebTrackerCommands struct {
 	Add    WebTrackerAdd   `command:"add" description:"Add a tracker URL (default: append) and renumber."`
 	Remove WebTrackerRef   `command:"remove" description:"Remove a tracker by id (digits) or exact URL."`
 	Move   WebTrackerMove  `command:"move" description:"Move a tracker (id or exact URL) to a position."`
-	Check  WebTrackerCheck `command:"check" description:"Check now whether every tracker answers, record the results for the administrator page and print them (position, id, outcome, attempts, latency, url). Connects to every tracker."`
+	Check  WebTrackerCheck `command:"check" description:"Check now whether every tracker answers, record the results for the administrator page and print them (position, id, outcome, attempts, latency, url, detail). Connects to every tracker."`
 }
 
 type WebTrackerCheck struct {
