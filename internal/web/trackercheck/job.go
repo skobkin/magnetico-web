@@ -72,6 +72,10 @@ func tenPercent(d time.Duration) time.Duration {
 
 // Run schedules checks until ctx ends (server.AddBackground).
 func (j *Job) Run(ctx context.Context) {
+	if j.interval <= 0 {
+		j.log.Warn("tracker check not scheduled: the interval must be positive", "interval", j.interval)
+		return
+	}
 	j.offset = j.jitter(j.interval)
 	if sleep(ctx, j.first) != nil {
 		return

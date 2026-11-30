@@ -470,3 +470,26 @@ func TestJobLogsEachFailureOnce(t *testing.T) {
 		t.Fatalf("log:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+// A zero or negative interval would make Run loop without pausing: it must
+// log a warning and return without touching the store or probing.
+func TestJobRunWithoutPositiveIntervalDoesNothing(t *testing.T) {
+	for _, interval := range []time.Duration{0, -time.Minute} {
+		var buf bytes.Buffer
+		j := &Job{ // no store and no runner: any attempt to check would panic
+			interval: interval, first: time.Millisecond, now: time.Now,
+			jitter: func(d time.Duration) time.Duration { return d },
+			log:    slog.New(slog.NewTextHandler(&buf, nil)),
+		}
+		done := make(chan struct{})
+		go func() { j.Run(t.Context()); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("interval %v: Run did not return", interval)
+		}
+		if got := buf.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "not scheduled") {
+			t.Errorf("interval %v: log %q", interval, got)
+		}
+	}
+}
