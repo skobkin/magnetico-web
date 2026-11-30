@@ -219,7 +219,7 @@ func TestMergedStateIsVerifiedForPullRequests(t *testing.T) {
 			t.Errorf("merge-target lacks %q", want)
 		}
 	}
-	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "openapi", "native-snapshot", "native-smoke"} {
+	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "native-snapshot", "native-smoke"} {
 		deps, _ := dependsOn(w.step(t, name)["depends_on"])
 		if !contains(deps, "merge-target") && !transitivelyDependsOn(w, name, "merge-target") {
 			t.Errorf("step %s does not (transitively) wait for merge-target", name)
@@ -381,6 +381,24 @@ func TestEveryStepThatCompilesHonoursTheGoSecurityFloor(t *testing.T) {
 					t.Errorf("%s step %v runs GoReleaser (whose image ships Go 1.27.3 with GOTOOLCHAIN=local) without GOTOOLCHAIN=go1.27.4+auto", name, s["name"])
 				}
 			}
+		}
+	}
+}
+
+// The Go steps of ci.yaml share one module and build cache per pipeline, on the workspace
+// base volume (/woodpecker) but outside the repository tree (/woodpecker/src/...), which
+// the repository checks walk. A step left on its own container's cache downloads and
+// compiles everything again.
+func TestGoStepsShareThePipelineCaches(t *testing.T) {
+	w := load(t, "ci.yaml")
+	for _, s := range w.steps() {
+		img, _ := s["image"].(string)
+		if !strings.HasPrefix(img, "golang:") && !strings.HasPrefix(img, "golangci/golangci-lint:") && !strings.HasPrefix(img, "goreleaser/goreleaser:") {
+			continue
+		}
+		env, _ := s["environment"].(map[string]any)
+		if env["GOCACHE"] != "/woodpecker/cache/build" || env["GOMODCACHE"] != "/woodpecker/cache/mod" {
+			t.Errorf("ci.yaml/%v: GOCACHE = %v, GOMODCACHE = %v, want /woodpecker/cache/build and /woodpecker/cache/mod", s["name"], env["GOCACHE"], env["GOMODCACHE"])
 		}
 	}
 }
@@ -570,14 +588,13 @@ func TestNoWorkflowRequestsPrivilegedExecution(t *testing.T) {
 // Every gate of the project is in the verification workflow, and all of them run for every
 // event except two (owner decision): race never runs for a pull request (it does for
 // master, tags, so that a release waits for it, and manual runs), and a pull request
-// skips the migration end-to-end tests in test and runs them in migration-e2e only when it
-// changes migration paths (every other event runs them inside test).
+// skips the migration end-to-end tests in test and runs them in migration-e2e only when
+// ci/affected selects internal/e2e/cli (every other event runs them inside test).
 func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	w := load(t, "ci.yaml")
 	conditional := map[string]bool{"migration-e2e": true, "race": true}
-	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "openapi",
-		"native-snapshot", "native-smoke", "frontend-selftest", "dockerfile-lint", "workflow-invariants",
-		"migration-checksums"} {
+	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck",
+		"native-snapshot", "native-smoke", "frontend-selftest", "dockerfile-lint", "migration-checksums"} {
 		s := w.step(t, name)
 		if s["when"] != nil && !conditional[name] {
 			t.Errorf("ci.yaml/%s has a when filter: it must run for every event", name)
@@ -592,29 +609,23 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	if ev := events(w.step(t, "migration-e2e")["when"]); len(ev) != 1 || !ev["pull_request"] {
 		t.Errorf("ci.yaml/migration-e2e must run for pull requests only (other events run the tests in test): %v", ev)
 	}
-	// race never runs for a pull request; migration-e2e only behind its path filter, and
-	// then for the migration code at least.
+	// race never runs for a pull request. migration-e2e runs for every pull request and asks
+	// ci/affected first: it follows the selection test makes, which knows what the binary is
+	// built from, not a hand-kept path list that drifts from it.
 	for _, e := range w.step(t, "race")["when"].([]any) {
 		if events(e.(map[string]any))["pull_request"] {
 			t.Error("ci.yaml/race must not run for a pull request")
 		}
 	}
 	for _, e := range w.step(t, "migration-e2e")["when"].([]any) {
-		m := e.(map[string]any)
-		if !events(m)["pull_request"] {
-			continue
+		if m := e.(map[string]any); m["path"] != nil {
+			t.Errorf("ci.yaml/migration-e2e has a path filter: it must follow ci/affected instead: %v", m["path"])
 		}
-		if m["path"] == nil {
-			t.Error("ci.yaml/migration-e2e runs for every pull request: it must have a path filter")
-		} else {
-			// The legacy migrate commands run on the schema migration runner
-			// (their operational schema step and the borrowed run lock).
-			for _, p := range []string{"internal/migration/**", "internal/schemamig/**"} {
-				if !strings.Contains(text(m), p) {
-					t.Errorf("ci.yaml/migration-e2e's path filter must include %s: %v", p, m["path"])
-				}
-			}
-		}
+	}
+	mcmds := toStrings(w.step(t, "migration-e2e")["commands"])
+	ask := regexp.MustCompile(`^if \[ "\$\(go run \./ci/affected -has \./internal/e2e/cli\)" = skip \]; then echo "skipped: [^"\n]*"; exit 0; fi\n?$`)
+	if len(mcmds) == 0 || !ask.MatchString(mcmds[0]) {
+		t.Errorf("ci.yaml/migration-e2e must first skip itself when ci/affected does not select internal/e2e/cli: %q", mcmds)
 	}
 	// Nothing waits on a step that a when filter can leave out: Woodpecker does not document
 	// what a required dependency on a filtered-out step does.
@@ -630,7 +641,8 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	// with the same pattern, so no test falls between them; every other event runs the whole
 	// suite in test.
 	cmd := strings.Join(toStrings(w.step(t, "test")["commands"]), "\n")
-	pr := regexp.MustCompile(`if \[ "\$CI_PIPELINE_EVENT" = "pull_request" \]; then\s+sh ci/go-test\.sh test [^\n]*-skip ` + regexp.QuoteMeta(migrationE2E) + ` \./\.\.\.\s*\n\s*else\s+sh ci/go-test\.sh test -p 3 -count=1 -timeout 20m \./\.\.\.\s*\n`)
+	// A pull request tests the packages ci/affected lists (./... when it cannot tell).
+	pr := regexp.MustCompile(`if \[ "\$CI_PIPELINE_EVENT" = "pull_request" \]; then\s+go run \./ci/affected > /tmp/affected\.txt\n[^\n]*\n\s+sh ci/go-test\.sh test [^\n]*-skip ` + regexp.QuoteMeta(migrationE2E) + ` \$\(cat /tmp/affected\.txt\)\s*\n\s*else\s+sh ci/go-test\.sh test -p 3 -count=1 -timeout 20m \./\.\.\.\s*\n`)
 	if !pr.MatchString(cmd) {
 		t.Errorf("ci.yaml/test must skip %s for a pull request only and run the whole suite otherwise:\n%s", migrationE2E, cmd)
 	}
@@ -639,6 +651,16 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	}
 	if cmd := strings.Join(toStrings(w.step(t, "race")["commands"]), "\n"); !strings.Contains(cmd, "-race") {
 		t.Error("the race step must run with -race")
+	}
+	// A push to master runs the suite once, under race (owner decision): test skips itself
+	// first thing for a push, and for a push only, so tags and manual runs keep both suites.
+	cmds := toStrings(w.step(t, "test")["commands"])
+	pushSkip := regexp.MustCompile(`^if \[ "\$CI_PIPELINE_EVENT" = "push" \]; then\n\s+echo "skipped: [^"\n]*"\n\s+exit 0\nfi\n?$`)
+	if len(cmds) == 0 || !pushSkip.MatchString(cmds[0]) {
+		t.Errorf("ci.yaml/test must begin by skipping itself for a push (and nothing else):\n%v", cmds)
+	}
+	if !events(w.step(t, "race")["when"])["push"] {
+		t.Error("ci.yaml/race must run on push: it is the only suite of a push to master")
 	}
 	vc := strings.Join(toStrings(w.step(t, "govulncheck")["commands"]), "\n")
 	if !regexp.MustCompile(`govulncheck@v[0-9]+\.[0-9]+\.[0-9]+`).MatchString(vc) || !strings.Contains(vc, "-tags loadtest,diag") {
@@ -651,21 +673,23 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 // them on the agent, one after the other.
 func TestTimingSensitiveSuitesRunAlone(t *testing.T) {
 	ci := load(t, "ci.yaml")
-	for _, light := range []string{"fmt", "lint", "vet", "build", "dockerfile-lint"} {
-		if !transitivelyDependsOn(ci, "test", light) {
-			t.Errorf("ci.yaml: the test step must wait for %s (it must not share the agent with it)", light)
+	// Every other step runs before test, side by side (the light checks gain nothing from
+	// waiting for the suite), and test waits for all of them.
+	heavy := map[string]bool{"test": true, "migration-e2e": true, "race": true}
+	for _, s := range ci.steps() {
+		name, _ := s["name"].(string)
+		if heavy[name] {
+			continue
 		}
-	}
-	for _, after := range []string{"govulncheck", "openapi", "native-snapshot", "workflow-invariants"} {
-		if !transitivelyDependsOn(ci, after, "test") {
-			t.Errorf("ci.yaml: %s must run after the test suite, not beside it", after)
+		if !transitivelyDependsOn(ci, "test", name) {
+			t.Errorf("ci.yaml: the test step must wait for %s (it must not share the agent with it)", name)
 		}
 	}
 	// The migration end-to-end tests (pull requests) and the race suite (everything else)
 	// run after everything else: each heavy suite has the agent to itself. The two never run
 	// in the same pipeline.
 	for _, heavy := range []string{"migration-e2e", "race"} {
-		for _, before := range []string{"test", "govulncheck", "openapi", "native-smoke", "workflow-invariants", "frontend-selftest"} {
+		for _, before := range []string{"test", "govulncheck", "native-smoke", "frontend-selftest"} {
 			if !transitivelyDependsOn(ci, heavy, before) {
 				t.Errorf("ci.yaml: %s must run after %s, not beside it", heavy, before)
 			}
@@ -700,6 +724,10 @@ func TestTestStepsRequirePostgresRunTheCensusAndUseVerifiedParallelism(t *testin
 		for _, run := range m {
 			if !strings.Contains(cmds, "skipcensus --allow ci/skip-allowlist.txt < /tmp/"+run[1]+".json") {
 				t.Errorf("ci.yaml/%s: the census must read /tmp/%s.json, the stream ci/go-test.sh kept", step, run[1])
+			}
+			// The slowest tests of the run, in the log: the data for issue #88.
+			if !strings.Contains(cmds, "skipcensus --slowest 10 < /tmp/"+run[1]+".json") {
+				t.Errorf("ci.yaml/%s must list the 10 slowest tests of /tmp/%s.json", step, run[1])
 			}
 		}
 		if strings.Contains(cmds, "go test ") {

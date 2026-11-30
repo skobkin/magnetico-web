@@ -204,11 +204,57 @@ test("cachedDataNeverReadsAsCurrent", () => {
   assert.deepStrictEqual(pure.freshnessCaption(undefined), { text: "", stale: false });
 });
 
+// ---- the steps of the pipeline must share one window ----
+const minuteWindow = (endISO, n = 3) => {
+  const end = Date.parse(endISO), out = [];
+  for (let i = n; i >= 1; i--) out.push(new Date(end - i * 60000).toISOString().replace(".000Z", "Z"));
+  return out;
+};
+
+test("seriesWindowIsAComparableKeyAndNullSafe", () => {
+  const a = { buckets: minuteWindow("2026-11-29T10:03:00Z") }, same = { buckets: minuteWindow("2026-11-29T10:03:00Z") };
+  assert.strictEqual(pure.seriesWindow(a), pure.seriesWindow(same));
+  assert.notStrictEqual(pure.seriesWindow(a), pure.seriesWindow({ buckets: minuteWindow("2026-11-29T10:04:00Z") }), "shifted by a bucket");
+  assert.notStrictEqual(pure.seriesWindow(a), pure.seriesWindow({ buckets: minuteWindow("2026-11-29T10:03:00Z", 2) }), "a different length");
+  for (const empty of [null, undefined, {}, { buckets: [] }]) assert.strictEqual(pure.seriesWindow(empty), null);
+});
+
+test("commonWindowIsTheLatestAndItsEndIsTheNextBucketStart", () => {
+  const old = { resolution: "minute", buckets: minuteWindow("2026-11-29T10:03:00Z") }, late = { resolution: "minute", buckets: minuteWindow("2026-11-29T10:04:00Z") };
+  assert.strictEqual(pure.windowsAligned([old, late, old]), false);
+  assert.strictEqual(pure.windowsAligned([late, { buckets: minuteWindow("2026-11-29T10:04:00Z") }]), true);
+  assert.strictEqual(pure.windowsAligned([late, {}, null]), true, "a series without buckets is not compared");
+  const c = pure.commonWindow([old, late, old]);
+  assert.strictEqual(c.index, 1);
+  assert.strictEqual(c.key, pure.seriesWindow(late));
+  assert.strictEqual(c.end, "2026-11-29T10:04:00Z", "the server reads (end - n steps, end]: the last bucket start plus one step");
+  assert.strictEqual(pure.commonWindow([{}, null]), null);
+  assert.strictEqual(pure.commonWindow([]), null);
+  assert.strictEqual(pure.windowEnd({ resolution: "5min", buckets: ["2026-11-29T10:05:00Z"] }), "2026-11-29T10:10:00Z");
+  assert.strictEqual(pure.windowEnd({ resolution: "hour", buckets: ["2026-11-29T23:00:00Z"] }), "2026-11-30T00:00:00Z");
+  assert.strictEqual(pure.windowEnd({ buckets: ["2026-11-29T10:05:00Z"] }), "", "no resolution: no end");
+  assert.strictEqual(pure.windowEnd({ resolution: "minute", buckets: [] }), "");
+});
+
+test("combinedFreshnessUsesTheOldestReadAndAnyStale", () => {
+  const f = (at, stale) => ({ fetched_at: at, stale });
+  const mixed = pure.combinedFreshness([f("2026-11-29T10:02:00Z", false), f("2026-11-29T10:00:00Z", true), f("2026-11-29T10:01:00Z", false)]);
+  assert.strictEqual(mixed.stale, true);
+  assert.ok(mixed.text.startsWith("The database could not be read just now") && mixed.text.includes("2026-11-29 10:00:00 UTC"), mixed.text);
+  const fresh = pure.combinedFreshness([f("2026-11-29T10:02:00Z", false), f("2026-11-29T10:01:00Z", false)]);
+  assert.deepStrictEqual(fresh, { text: "Data read at 2026-11-29 10:01:00 UTC.", stale: false });
+  const sparse = pure.combinedFreshness([undefined, {}, f("2026-11-29T10:02:00Z", false), null]);
+  assert.deepStrictEqual(sparse, { text: "Data read at 2026-11-29 10:02:00 UTC.", stale: false }, "entries without a read time are ignored");
+  assert.deepStrictEqual(pure.combinedFreshness([]), { text: "", stale: false });
+  assert.deepStrictEqual(pure.combinedFreshness(undefined), { text: "", stale: false });
+  assert.deepStrictEqual(pure.combinedFreshness([{}, undefined]), { text: "", stale: false });
+});
+
 // ---- the DOM part, against a tiny fake DOM ----
 class FakeElement {
   constructor(tag) {
     this.tag = tag; this.children = []; this.attrs = {}; this.listeners = {}; this._text = ""; this.className = ""; this.hidden = false;
-    this.style = {}; this.clientWidth = 600;
+    this.style = {}; this.clientWidth = 600; this.found = {}; this.foundAll = {};
     const self = this;
     Object.defineProperty(this, "innerHTML", { set() { throw new Error("innerHTML was assigned"); }, get() { return ""; } });
     Object.defineProperty(this, "outerHTML", { set() { throw new Error("outerHTML was assigned"); } });
@@ -222,21 +268,36 @@ class FakeElement {
   getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; }
   addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
   querySelector(sel) { return this.found[sel] || null; }
+  querySelectorAll(sel) { return this.foundAll[sel] || []; }
 }
 
-function runDom(responder, attrs) {
+// A recording 2D context: what a sparkline draws, as a list of calls.
+function recorder() {
+  const log = [];
+  const ctx = { log };
+  ["clearRect", "beginPath", "moveTo", "lineTo", "stroke", "arc", "fill"].forEach((m) => { ctx[m] = (...a) => log.push([m, ...a]); });
+  return ctx;
+}
+
+function runDom(responder, attrs, found, docAll) {
   const created = [];
   const card = new FakeElement("article");
   card.attrs["data-chart"] = "throughput";
   Object.assign(card.attrs, attrs || {});
   card.found = { ".chart-status": new FakeElement("p"), ".chart-plots": new FakeElement("div"), ".chart-text": new FakeElement("pre"), ".chart-controls": new FakeElement("div"), ".chart-asof": new FakeElement("p"), ".chart-notes": new FakeElement("p") };
+  Object.assign(card.found, found || {});
   const plots = [];
   const sandbox = {
     document: {
       readyState: "complete",
       documentElement: new FakeElement("html"),
-      querySelectorAll: (sel) => (sel === "[data-chart]" ? [card] : []),
-      createElement: (tag) => { const e = new FakeElement(tag); created.push(e); return e; },
+      querySelectorAll: (sel) => (sel === "[data-chart]" ? [card] : (docAll && docAll[sel]) || []),
+      createElement: (tag) => {
+        const e = new FakeElement(tag);
+        if (tag === "canvas") { const r = recorder(); e.ctx = r; e.getContext = () => r; }
+        created.push(e);
+        return e;
+      },
       addEventListener() {},
     },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
@@ -321,6 +382,70 @@ test("ratioRangeGrowsBeyondTheCurrentLimit", () => {
   assert.ok(pure.yRange("bytes", 100)[1] > 100);
 });
 
+test("telemetryProblemBadgeCountsEventsNotGaps", () => {
+  const s = { lines: [
+    { key: "dht_results", label: "results", unit: "per_s", values: [5, 5], counts: [300, 300] },
+    { key: "dht_udp_read_errors", label: "read errors", unit: "per_s", alert: true, values: [null, 0.5], counts: [0, 30] },
+    { key: "dht_udp_write_errors", label: "write errors", unit: "per_s", alert: true, values: [0, 0], counts: [0, 0] },
+    { key: "delivery_failing", label: "share of samples in an outage", unit: "ratio", alert: true, values: [0, 0.2] },
+    { key: "send_guard_trips", label: "guard trips", unit: "per_s", alert: true, values: [null, null], counts: [null, null] },
+  ] };
+  assert.deepStrictEqual(pure.alertsOf(s), [{ label: "read errors", total: 30 }, { label: "share of samples in an outage", total: 0.2 }],
+    "a line that is not flagged, a zero and a gap raise nothing; a suppressed rate still counts its events");
+  assert.strictEqual(pure.alertText(pure.alertsOf(s)), "2 problems in this range: read errors, share of samples in an outage");
+  assert.strictEqual(pure.alertText([{ label: "guard trips", total: 1 }]), "1 problem in this range: guard trips");
+  assert.strictEqual(pure.alertText([]), "");
+  assert.deepStrictEqual(pure.alertsOf({}), []);
+  assert.deepStrictEqual(pure.alertsOf({ lines: [{ key: "x", label: "x", alert: true, values: [] }] }), []);
+});
+
+test("telemetryMarkersAreSessionStartsAndGaps", () => {
+  const s = { notes: [["session_started"], null, ["open", "spans_gap"], ["spans_gap", "session_started"], ["multiple_sessions"]] };
+  assert.deepStrictEqual(pure.markerLines(s), [{ index: 0, kind: "session" }, { index: 2, kind: "gap" }, { index: 3, kind: "session" }],
+    "a bucket with both shows the session start; other notes draw nothing");
+  assert.deepStrictEqual(pure.markerLines({}), []);
+  assert.ok(pure.notesText({ notes: [["session_started"]] }).includes("a new session began"));
+  assert.ok(pure.summaryText({ resolution: "minute", buckets: ["2026-11-29T10:00:00Z"], notes: [["session_started"]], lines: [] }).includes("[session_started]"),
+    "the text table lists the restarts, so a marker is never the only way to find one");
+});
+
+const stepSeries = (lines) => ({ lines: Object.entries(lines).map(([key, counts]) => ({ key, label: key, unit: "per_s", counts, values: counts })) });
+
+test("pipelineSumsTheCountsOfEachStepAndWhatLeftTheFlow", () => {
+  const by = {
+    dht: stepSeries({ dht_results: [500, 500, null] }),
+    precheck: stepSeries({ precheck_missing: [100, 50], precheck_unknown_response: [10, null], precheck_failed_hashes: [null, null], precheck_unsent_hashes: [0, 5],
+      precheck_existing: [300, 200], precheck_cancelled_hashes: [0, 0], precheck_dropped: [7, null] }),
+    retrieval: stepSeries({ leech_started: [90, 60], leech_busy: [20, 0], leech_gate: [null, null], retrieval_succeeded: [40, 30], retrieval_exhausted: [45, 25], retrieval_cancelled: [5, 5] }),
+    queue: stepSeries({ enqueue_appended: [60, 5], enqueue_duplicate: [5, 0] }),
+    delivery: stepSeries({ send_acked: [null, null], send_quarantined: [null, null] }),
+  };
+  const steps = pure.pipelineTotals(by), byKey = Object.fromEntries(steps.map((x) => [x.key, x]));
+  assert.deepStrictEqual(steps.map((x) => x.key), ["dht", "precheck", "started", "retrieved", "queued", "acked"]);
+  assert.strictEqual(byKey.dht.count, 1000, "a gap adds nothing");
+  assert.strictEqual(byKey.precheck.count, 165, "missing plus the fail-open admitted: 150 + 10 + 0 + 5");
+  assert.deepStrictEqual(byKey.precheck.lost, [{ label: "already stored", count: 500 }, { label: "dropped (buffer full)", count: 7 }], "a zero is left out");
+  assert.strictEqual(byKey.started.count, 150);
+  assert.deepStrictEqual(byKey.started.lost, [{ label: "dropped: leech limit", count: 20 }], "an unobserved counter is left out");
+  assert.strictEqual(byKey.retrieved.count, 70);
+  assert.strictEqual(byKey.queued.count, 65);
+  assert.strictEqual(byKey.acked.count, null, "nothing observed is not zero");
+  assert.deepStrictEqual(byKey.acked.lost, []);
+  assert.strictEqual(pure.pipelineTotals({})[0].count, null, "a group that did not load has no count");
+  assert.deepStrictEqual(pure.pipelineGroups(), ["dht", "precheck", "retrieval", "queue", "delivery"], "each group is asked for once");
+  assert.strictEqual(pure.sumCounts({ counts: [null, 0, null] }), 0, "a measured zero stays zero");
+  assert.strictEqual(pure.sumCounts({ counts: [null] }), null);
+});
+
+test("pipelineShareIsOfTheStepBefore", () => {
+  assert.strictEqual(pure.shareOf(50, 200), 0.25);
+  assert.strictEqual(pure.shareOf(300, 200), 1.5, "the steps are not conserved: more than the step before is shown as it is");
+  assert.strictEqual(pure.shareOf(0, 200), 0);
+  assert.strictEqual(pure.shareOf(null, 200), null);
+  assert.strictEqual(pure.shareOf(5, null), null);
+  assert.strictEqual(pure.shareOf(5, 0), null, "no division by zero");
+});
+
 async function domTests() {
   const hostile = { chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial,
     previous: "2026-11-23", lines: [{ key: "h", label: "<img src=x onerror=alert(1)>", unit: "records", group: "<script>alert(2)</script>", values: [1, null, 2, 3] }] };
@@ -378,6 +503,345 @@ async function domTests() {
     assert.strictEqual(env.plots.length, 1);
     assert.ok(env.card.found[".chart-asof"].textContent.startsWith("The database could not be read just now: last known data"));
     assert.ok(env.card.found[".chart-asof"].className.includes("stale"));
+  });
+
+  // A collapsed group fetches and shows its badge but draws no plot until it is opened; markers and
+  // the problem badge come from the series.
+  const telMarked = { chart: "dht", granularity: "hour", resolution: "minute", period: "latest", buckets: tel.buckets, partial: [false, false, false],
+    notes: [["session_started"], null, ["spans_gap"]],
+    lines: [{ key: "dht_results", label: "results", unit: "per_s", group: "results per second", values: [1, 2, 3], counts: [60, 120, 180] },
+      { key: "dht_udp_read_errors", label: "read errors", unit: "per_s", group: "events per second", alert: true, values: [0, 1, 0], counts: [0, 60, 0] }] };
+  const group = new FakeElement("details");
+  group.open = false;
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telMarked) }), telAttrs,
+    { "details.chart-group": group, ".chart-badge": new FakeElement("span"), ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  test("collapsedGroupShowsItsBadgeAndDrawsNothingUntilOpened", () => {
+    assert.strictEqual(env.card.found[".chart-badge"].textContent, "1 problem in this range: read errors");
+    assert.strictEqual(env.card.found[".chart-badge"].hidden, false);
+    assert.strictEqual(env.plots.length, 0, "no plot is drawn into a closed group, which has no width");
+    assert.ok(env.card.found[".chart-text"].textContent.includes("[session_started]"), "the text table is filled");
+    group.open = true;
+    group.listeners.toggle.forEach((f) => f());
+    assert.strictEqual(env.plots.length, 2, "the group is drawn when it is opened");
+    const marks = env.card.found[".chart-markers"];
+    assert.strictEqual(marks.hidden, false);
+    assert.ok(marks.textContent.includes("a session began") && marks.textContent.includes("covered a gap"), marks.textContent);
+    assert.ok(marks.children.some((c) => c.className === "marker-swatch dashed"), "the gap key is dashed, the session key solid");
+    assert.ok(marks.children.some((c) => c.className === "marker-swatch"));
+    assert.ok(typeof env.plots[0].opts.hooks.draw[0] === "function", "markers are drawn over the series");
+  });
+
+  // The overview: sparklines behind the headline values (one request per chart group) and the
+  // pipeline table with its own range.
+  // The harness always has the default statistics card, whose request has no group.
+  const noGroup = () => ({ chart: "x", granularity: "day", period: "2026-11-24", buckets: series.buckets, partial: series.partial, lines: [] });
+  const seriesFor = (url) => {
+    if (!/group=/.test(url)) return noGroup();
+    const g = /group=([a-z]+)/.exec(url)[1];
+    const lines = { dht: ["dht_results"], retrieval: ["retrieval_succeeded", "saturation"], queue: ["enqueue_appended", "queue_records"] }[g] || [];
+    return { chart: g, granularity: "hour", resolution: "minute", period: "latest", buckets: tel.buckets, partial: [false, false, false],
+      freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: false },
+      lines: lines.map((k) => ({ key: k, label: k, unit: "per_s", group: g, values: [1, null, 3], counts: [60, null, 180] })) };
+  };
+  const box = new FakeElement("dl"), spark = () => { const e = new FakeElement("span"); return e; };
+  box.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+  const mkTile = (key, group) => { const t = new FakeElement("div"); t.attrs["data-tile"] = key; t.attrs["data-group"] = group; t.found[".spark"] = spark(); return t; };
+  const tiles = [mkTile("dht_results", "dht"), mkTile("retrieval_succeeded", "retrieval"), mkTile("saturation", "retrieval"), mkTile("enqueue_appended", "queue"), mkTile("unknown_key", "queue")];
+  box.foundAll["[data-tile]"] = tiles;
+  const note = new FakeElement("p"); note.hidden = true;
+  urls = [];
+  env = runDom((url) => { urls.push(url); return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(seriesFor(url)) }); }, undefined, undefined,
+    { ".stat-tiles": [box], ".spark-note": [note] });
+  await tick(); await tick(); await tick();
+  test("overviewTilesGetALastHourSparklineEachGroupAskedOnce", () => {
+    assert.deepStrictEqual(urls.filter((u) => u.includes("group=")).sort(), [
+      "/admin/api/crawlers/x/series?group=dht&range=hour", "/admin/api/crawlers/x/series?group=queue&range=hour", "/admin/api/crawlers/x/series?group=retrieval&range=hour"]);
+    const canvases = tiles.map((t) => t.found[".spark"].children[0]);
+    assert.deepStrictEqual(canvases.map((c) => !!c), [true, true, true, true, false], "a tile whose line is not in the series gets no sparkline");
+    assert.ok(canvases[0].attrs["aria-hidden"] === "true", "decoration, hidden from assistive technology");
+    const calls = canvases[0].ctx.log.map((c) => c[0]);
+    assert.ok(calls.includes("arc") && !calls.includes("stroke"), "two values around a gap are two dots, never a line through the gap: " + calls);
+    assert.strictEqual(note.hidden, false);
+  });
+
+  const pipeAll = new FakeElement("section");
+  pipeAll.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+  const bar = new FakeElement("div"), body = new FakeElement("div"), status = new FakeElement("p"), asof = new FakeElement("p");
+  pipeAll.found = { ".chart-controls": bar, ".pipeline-body": body, ".chart-status": status, ".chart-asof": asof };
+  urls = [];
+  env = runDom((url) => {
+    urls.push(url);
+    if (url.includes("range=week")) return Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) });
+    if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+    const g = /group=([a-z]+)/.exec(url)[1];
+    const counts = { dht: { dht_results: [400, 600] }, precheck: { precheck_missing: [80, 20], precheck_existing: [300, 100] }, retrieval: { leech_started: [40, 10] },
+      queue: {}, delivery: {} }[g];
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(Object.assign(stepSeries(counts), { freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: false } })) });
+  }, undefined, undefined, { "[data-pipeline]": [pipeAll] });
+  await tick(); await tick(); await tick();
+  test("pipelineTableShowsStepsSharesAndDrops", () => {
+    assert.strictEqual(urls.filter((u) => u.includes("range=day")).length, 5, "the five groups, for the default day");
+    assert.deepStrictEqual(bar.children.map((b) => b.textContent), ["Hour", "Day", "Week"]);
+    assert.deepStrictEqual(bar.children.map((b) => b.attrs["aria-pressed"]), ["false", "true", "false"]);
+    const text = body.textContent;
+    for (const want of ["DHT results", "1,000", "100.0 %", "Admitted by the precheck", "100", "10.0 %", "already stored 400", "Retrieval started", "50", "50.0 %"]) assert.ok(text.includes(want), want + " in " + text);
+    assert.ok(text.includes("–"), "a step without observations is a dash, not 0");
+    const wrap = body.children[0], table = wrap.children[0];
+    assert.ok(wrap.attrs.role === "region" && wrap.attrs.tabindex === "0" && wrap.attrs["aria-label"], "a named, focusable scroll region");
+    assert.strictEqual(table.tag, "table");
+    const headers = table.children[1].children[0].children;
+    assert.ok(headers.every((h) => h.tag === "th" && h.attrs.scope === "col"), "a real table with column headers");
+    assert.ok(table.children[2].children.every((r) => r.children[0].tag === "th" && r.children[0].attrs.scope === "row"), "and row headers");
+    assert.strictEqual(status.hidden, true);
+    assert.ok(asof.textContent.startsWith("Data read at"));
+    // an unreadable range shows the message and no table, never partial numbers
+    bar.children[2].listeners.click[0]();
+  });
+  await tick(); await tick(); await tick();
+  test("pipelineUnavailableRangeIsAnErrorWithoutNumbers", () => {
+    assert.strictEqual(status.textContent, pure.TELEMETRY_UNAVAILABLE);
+    assert.ok(status.className.includes("error"));
+    assert.strictEqual(body.children.length, 0);
+    assert.deepStrictEqual(bar.children.map((b) => b.attrs["aria-pressed"]), ["false", "false", "true"]);
+  });
+
+  // Only the first step is the whole: a step after one that was not observed has no known share.
+  const pipeGap = new FakeElement("section"), gapBody = new FakeElement("div");
+  pipeGap.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+  pipeGap.found = { ".chart-controls": new FakeElement("div"), ".pipeline-body": gapBody, ".chart-status": new FakeElement("p"), ".chart-asof": new FakeElement("p") };
+  env = runDom((url) => {
+    if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+    const g = /group=([a-z]+)/.exec(url)[1];
+    const counts = { dht: { dht_results: [null, null] }, precheck: { precheck_missing: [80, 20] }, retrieval: { leech_started: [40, 10] }, queue: {}, delivery: {} }[g];
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(stepSeries(counts)) });
+  }, undefined, undefined, { "[data-pipeline]": [pipeGap] });
+  await tick(); await tick(); await tick();
+  test("pipelineShareAfterAnUnobservedStepIsADashNotTheWhole", () => {
+    const rows = gapBody.children[0].children[0].children[2].children;
+    const cell = (r, c) => rows[r].children[c].textContent;
+    assert.strictEqual(cell(0, 1), "–", "DHT results were not observed");
+    assert.strictEqual(cell(0, 2), "–", "nothing to take a share of");
+    assert.strictEqual(cell(1, 1), "100");
+    assert.strictEqual(cell(1, 2), "–", "the step before is unknown: not 100 %");
+    assert.strictEqual(cell(2, 2), "50.0 %", "a known step keeps its share of the step before");
+  });
+
+  // The five groups are cached separately, so they can cover different minutes. A group whose window
+  // is not the latest is asked again with an explicit end; shares are never computed across windows.
+  const LATE = "2026-11-29T10:04:00Z", OLD = "2026-11-29T10:03:00Z";
+  const alignedSeries = (url, o) => {
+    const g = /group=([a-z]+)/.exec(url)[1], m = /end=([^&]+)/.exec(url);
+    const end = m ? decodeURIComponent(m[1]) : (o.implicitEnd[g] || LATE);
+    const counts = { dht: { dht_results: [400, 600] }, precheck: { precheck_missing: [80, 20], precheck_existing: [300, 100] }, retrieval: { leech_started: [40, 10] }, queue: {}, delivery: {} }[g];
+    const s = stepSeries(counts);
+    return Object.assign(s, { chart: g, resolution: "minute", buckets: minuteWindow(end), freshness: (o.fresh && o.fresh[g]) || { fetched_at: "2026-11-29T10:00:00Z", stale: false } });
+  };
+  const pipeEnv = async (o, respond) => {
+    const sec = new FakeElement("section"), asofEl = new FakeElement("p"), st = new FakeElement("p"), bd = new FakeElement("div"), reqs = [];
+    sec.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+    sec.found = { ".chart-controls": new FakeElement("div"), ".pipeline-body": bd, ".chart-status": st, ".chart-asof": asofEl };
+    runDom((url) => {
+      if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+      reqs.push(url);
+      const r = respond ? respond(url, o) : null;
+      return Promise.resolve(r || { ok: true, status: 200, json: () => Promise.resolve(alignedSeries(url, o)) });
+    }, undefined, undefined, { "[data-pipeline]": [sec] });
+    for (let i = 0; i < 8; i++) await tick();
+    return { reqs, body: bd, status: st, asof: asofEl };
+  };
+
+  let pe = await pipeEnv({ implicitEnd: { precheck: OLD } });
+  test("pipelineAsksAMismatchingGroupAgainWithTheCommonEnd", () => {
+    const day = pe.reqs.filter((u) => u.includes("range=day"));
+    assert.strictEqual(day.filter((u) => !u.includes("end=")).length, 5, "the first request of every group has an implicit end");
+    assert.deepStrictEqual(day.filter((u) => u.includes("end=")), ["/admin/api/crawlers/x/series?group=precheck&range=day&end=2026-11-29T10%3A04%3A00Z"],
+      "only the group that covers the older window, with the end of the latest window");
+    assert.strictEqual(pe.status.hidden, true);
+    assert.ok(pe.body.textContent.includes("Admitted by the precheck") && pe.body.textContent.includes("10.0 %"), "the table is drawn from the aligned windows: " + pe.body.textContent);
+  });
+
+  pe = await pipeEnv({ implicitEnd: {} });
+  test("pipelineWithAlignedWindowsAsksOnlyOnce", () => {
+    assert.strictEqual(pe.reqs.length, 5);
+    assert.ok(pe.reqs.every((u) => !u.includes("end=")));
+    assert.ok(pe.body.textContent.includes("DHT results"));
+  });
+
+  const misMsg = "The steps cover different periods; try again.";
+  const expectNoShares = (e, why) => {
+    assert.strictEqual(e.status.textContent, misMsg, why);
+    assert.ok(e.status.className.includes("error") && e.status.hidden === false, "an error the status role announces");
+    assert.strictEqual(e.body.children.length, 0, "no table and no share");
+    assert.strictEqual(e.asof.textContent, "");
+    assert.strictEqual(e.asof.hidden, true);
+  };
+  pe = await pipeEnv({ implicitEnd: { precheck: OLD } }, (url, o) => {
+    if (!url.includes("end=")) return null;
+    const stuck = alignedSeries(url.replace(/&end=[^&]+/, ""), { implicitEnd: { precheck: OLD } }); // the answer ignores the end
+    return { ok: true, status: 200, json: () => Promise.resolve(stuck) };
+  });
+  test("pipelineWindowsThatStayMismatchedShowNoTable", () => {
+    assert.ok(pe.reqs.some((u) => u.includes("end=")), "it did ask again");
+    expectNoShares(pe, "still different after the second request");
+  });
+
+  pe = await pipeEnv({ implicitEnd: { retrieval: OLD } }, (url) => (url.includes("end=") ? { ok: false, status: 503, json: () => Promise.resolve({}) } : null));
+  test("pipelineFailedRefetchShowsNoTable", () => expectNoShares(pe, "a failed second request"));
+
+  // Freshness is the oldest read time of all steps, and stale as soon as one is.
+  pe = await pipeEnv({ implicitEnd: {}, fresh: {
+    dht: { fetched_at: "2026-11-29T10:03:30Z", stale: false },
+    precheck: { fetched_at: "2026-11-29T09:58:00Z", stale: true },
+    retrieval: { fetched_at: "2026-11-29T10:01:00Z", stale: false },
+    queue: { fetched_at: "2026-11-29T10:02:00Z", stale: false },
+    delivery: { fetched_at: "2026-11-29T10:03:00Z", stale: false } } });
+  test("pipelineCaptionIsTheOldestReadAndStaleIfAnyStepIs", () => {
+    assert.ok(pe.asof.textContent.includes("2026-11-29 09:58:00 UTC"), pe.asof.textContent);
+    assert.ok(pe.asof.textContent.startsWith("The database could not be read just now"), pe.asof.textContent);
+    assert.ok(pe.asof.className.split(" ").includes("stale") && pe.asof.hidden === false);
+    assert.ok(pe.body.children.length > 0, "the table is drawn (last known data is shown, labelled)");
+  });
+  pe = await pipeEnv({ implicitEnd: {}, fresh: {
+    dht: { fetched_at: "2026-11-29T10:03:30Z", stale: false },
+    precheck: { fetched_at: "2026-11-29T10:01:00Z", stale: false } } });
+  test("pipelineCaptionOfFreshStepsIsTheOldestReadAndNotStale", () => {
+    assert.strictEqual(pe.asof.textContent, "Data read at 2026-11-29 10:00:00 UTC.", "the default read time of the other steps is the oldest");
+    assert.ok(!pe.asof.className.includes("stale"));
+  });
+
+  // The error of a failed reload stays when the group is closed and opened: the toggle redraws only
+  // a series that is still the current answer.
+  let calls = 0;
+  const retryGroup = new FakeElement("details");
+  retryGroup.open = true;
+  env = runDom(() => { calls++; return Promise.resolve(calls === 1 ? { ok: true, status: 200, json: () => Promise.resolve(telMarked) } : { ok: false, status: 503, json: () => Promise.resolve({}) }); }, telAttrs,
+    { "details.chart-group": retryGroup, ".chart-badge": new FakeElement("span"), ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  env.card.found[".chart-controls"].children[0].listeners.click[0](); // a range button: the reload fails
+  await tick(); await tick();
+  test("anErrorAfterAFailedReloadSurvivesClosingAndOpeningTheGroup", () => {
+    const st = env.card.found[".chart-status"], drawn = env.plots.length;
+    assert.strictEqual(st.textContent, pure.TELEMETRY_UNAVAILABLE);
+    retryGroup.open = false; retryGroup.listeners.toggle.forEach((f) => f());
+    retryGroup.open = true; retryGroup.listeners.toggle.forEach((f) => f());
+    assert.strictEqual(env.plots.length, drawn, "the previous series is not drawn again");
+    assert.strictEqual(st.textContent, pure.TELEMETRY_UNAVAILABLE, "the error is still shown");
+  });
+
+  // Last known data under the tiles says so, with its fetch time, like a chart does.
+  const staleBox = new FakeElement("dl"), staleTile = new FakeElement("div"), staleNote = new FakeElement("p");
+  staleBox.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+  staleTile.attrs["data-tile"] = "dht_results"; staleTile.attrs["data-group"] = "dht"; staleTile.found[".spark"] = new FakeElement("span");
+  staleBox.foundAll["[data-tile]"] = [staleTile];
+  staleNote.textContent = "The line under a value is the last hour."; staleNote.hidden = true;
+  env = runDom((url) => {
+    if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+    const s = seriesFor(url);
+    s.freshness = { fetched_at: "2026-11-29T10:00:00Z", stale: true };
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(s) });
+  }, undefined, undefined, { ".stat-tiles": [staleBox], ".spark-note": [staleNote] });
+  await tick(); await tick(); await tick();
+  test("staleSparklinesSayTheyAreLastKnownData", () => {
+    assert.ok(staleTile.found[".spark"].children[0], "the line is still drawn");
+    assert.strictEqual(staleNote.hidden, false);
+    assert.ok(staleNote.textContent.startsWith("The line under a value is the last hour."), staleNote.textContent);
+    assert.ok(staleNote.textContent.includes("last known data, read at 2026-11-29 10:00:00 UTC"), staleNote.textContent);
+  });
+
+  // A late failure of an old request must not evict the newer entry of the same URL.
+  {
+    const realNow = Date.now, held = [];
+    let clock = realNow(), groupCalls = 0, reloaded = 0;
+    Date.now = () => clock;
+    try {
+      const sec = new FakeElement("section"), ctl = new FakeElement("div");
+      sec.attrs["data-series-url"] = "/admin/api/crawlers/x/series";
+      sec.found = { ".chart-controls": ctl, ".pipeline-body": new FakeElement("div"), ".chart-status": new FakeElement("p"), ".chart-asof": new FakeElement("p") };
+      runDom((url) => {
+        if (!/group=/.test(url)) return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(noGroup()) });
+        groupCalls++;
+        if (groupCalls <= 5) return new Promise((resolve, reject) => held.push(reject)); // the first load stalls
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(stepSeries({})) });
+      }, undefined, undefined, { "[data-pipeline]": [sec] });
+      await tick();
+      clock += 31000; // past the 30 s a request is shared
+      ctl.children[1].listeners.click[0](); // Day again: a new request per group replaces each entry
+      await tick(); await tick();
+      reloaded = groupCalls;
+      held.forEach((reject) => reject(new Error("late")));
+      await tick(); await tick();
+      ctl.children[1].listeners.click[0](); // Day once more: answered from the newer entries
+      await tick(); await tick();
+    } finally {
+      Date.now = realNow;
+    }
+    test("aLateFailureOfAnOldRequestKeepsTheNewerEntry", () => {
+      assert.strictEqual(reloaded, 10, "the stalled load and the reload asked once per group");
+      assert.strictEqual(groupCalls, 10, "no new request: the newer entries were not evicted");
+    });
+  }
+
+  // Last known data says so in the heading of its group, which a collapsed group would otherwise hide.
+  const staleBadge = new FakeElement("span"), staleBadgeGroup = new FakeElement("details");
+  staleBadgeGroup.open = false;
+  const telMarkedStale = Object.assign({}, telMarked, { freshness: { fetched_at: "2026-11-29T10:00:00Z", stale: true } });
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telMarkedStale) }), telAttrs,
+    { "details.chart-group": staleBadgeGroup, ".chart-badge": staleBadge, ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  test("lastKnownDataSaysSoInTheHeadingOfACollapsedGroup", () => {
+    assert.strictEqual(staleBadge.textContent, "1 problem in this range: read errors (last known data)");
+    assert.strictEqual(staleBadge.hidden, false);
+  });
+  const staleQuiet = new FakeElement("span");
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telStale) }), telAttrs,
+    { "details.chart-group": staleBadgeGroup, ".chart-badge": staleQuiet, ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  test("staleDataWithoutProblemsStillSaysItIsLastKnownData", () => {
+    assert.strictEqual(staleQuiet.textContent, "Last known data");
+    assert.strictEqual(staleQuiet.hidden, false);
+  });
+
+  // A card with nothing to draw does not explain vertical lines it does not draw.
+  const emptyMarks = new FakeElement("p"), emptyGroup = new FakeElement("details");
+  emptyGroup.open = true;
+  const telNoValues = Object.assign({}, telMarked, { lines: [{ key: "dht_results", label: "results", unit: "per_s", group: "results per second", values: [null, null, null], counts: [60, 120, 180] }] });
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telNoValues) }), telAttrs,
+    { "details.chart-group": emptyGroup, ".chart-badge": new FakeElement("span"), ".chart-markers": emptyMarks });
+  await tick(); await tick();
+  test("aCardWithNothingToDrawShowsNoMarkerKey", () => {
+    assert.strictEqual(env.card.found[".chart-status"].textContent, pure.NO_DATA);
+    assert.strictEqual(emptyMarks.hidden, true);
+  });
+
+  // A group that cannot be read says so in its heading, also while it is collapsed; "no data for that
+  // period" is not a problem.
+  const quietGroup = new FakeElement("details"), quietBadge = new FakeElement("span");
+  quietGroup.open = false;
+  env = runDom(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }), telAttrs,
+    { "details.chart-group": quietGroup, ".chart-badge": quietBadge, ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  test("aGroupThatCannotBeReadSaysSoInItsHeadingWhileCollapsed", () => {
+    assert.strictEqual(quietBadge.textContent, "Data unavailable");
+    assert.strictEqual(quietBadge.hidden, false);
+  });
+  const noDataBadge = new FakeElement("span");
+  env = runDom(() => Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) }), telAttrs,
+    { "details.chart-group": quietGroup, ".chart-badge": noDataBadge, ".chart-markers": new FakeElement("p") });
+  await tick(); await tick();
+  test("noDataForAPeriodRaisesNoBadge", () => {
+    assert.strictEqual(noDataBadge.hidden, true);
+  });
+
+  // The statistics dashboard keeps its plot height; the denser plots are the crawler page's.
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(series) }));
+  await tick(); await tick();
+  const dashHeight = env.plots.length ? env.plots[0].opts.height : null;
+  env = runDom(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(telMarked) }), telAttrs);
+  await tick(); await tick();
+  test("denserPlotsAreTheCrawlerPagesNotTheDashboards", () => {
+    assert.strictEqual(dashHeight, 220);
+    assert.strictEqual(env.plots[0].opts.height, 180);
   });
 
   env = runDom(() => Promise.reject(new Error("network")));

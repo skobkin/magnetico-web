@@ -177,14 +177,18 @@ func TestSecurityCheckIsScheduledCheapAndPinned(t *testing.T) {
 	}
 }
 
-// The script tests skip where git or jq is missing (the test step); workflow-invariants must
-// run them, or nothing would.
+// The script tests skip where git or jq is missing; the suites of ci.yaml install both and
+// set REPOCHECK_REQUIRE_TOOLS=1, so there a missing tool fails instead of skipping. test
+// (alpine) installs git and jq; race (Debian, which ships git) installs jq.
 func TestScriptTestsRunSomewhere(t *testing.T) {
-	s := load(t, "ci.yaml").step(t, "workflow-invariants")
-	env, _ := s["environment"].(map[string]any)
-	cmd := strings.Join(toStrings(s["commands"]), "\n")
-	if env["REPOCHECK_REQUIRE_TOOLS"] != "1" || !strings.Contains(cmd, "apk add --no-cache git jq") || !strings.Contains(cmd, "./internal/repocheck") {
-		t.Errorf("workflow-invariants must install git and jq and run ./internal/repocheck with REPOCHECK_REQUIRE_TOOLS=1:\n%s", text(s))
+	w := load(t, "ci.yaml")
+	for step, install := range map[string]string{"test": "apk add --no-cache git jq", "race": "apt-get install -y -qq --no-install-recommends jq"} {
+		s := w.step(t, step)
+		env, _ := s["environment"].(map[string]any)
+		cmd := strings.Join(toStrings(s["commands"]), "\n")
+		if env["REPOCHECK_REQUIRE_TOOLS"] != "1" || !strings.Contains(cmd, install) {
+			t.Errorf("ci.yaml/%s must run %q and set REPOCHECK_REQUIRE_TOOLS=1:\n%s", step, install, text(s))
+		}
 	}
 }
 

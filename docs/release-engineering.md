@@ -51,9 +51,9 @@ most recently published release, not the newest stable one. No other floating al
 
 | Event | `ci.yaml` (verification) | `release.yaml` | Forgejo release | OCI publication |
 |---|---|---|---|---|
-| push to `master` | yes, every step | no | no | no |
+| push to `master` | yes, every step; the suite runs once, under `race` (`test` skips itself: the pull request ran it on the same merged state) | no | no | no |
 | push to any other branch | no (its pull request verifies it) | no | no | no |
-| pull request | yes, **merged state** (no secrets, no privilege, no registry); without `race`, and the migration end-to-end tests only when it changes migration paths | no | no | no |
+| pull request | yes, **merged state** (no secrets, no privilege, no registry); without `race`, and the migration end-to-end tests only when `ci/affected` selects `internal/e2e/cli` | no | no | no |
 | tag matching the grammar | yes, every step | yes, after `ci` | yes | yes |
 | manual run | yes, every step | no | no | no |
 | manual run with `FORCE_REBUILD=true` | no | no | no | `rebuild.yaml`: the image of a published release, rebuilt (see below) |
@@ -65,14 +65,20 @@ pull request alone, so no branch has two pipelines.
 ## Verification: `ci.yaml`
 
 These run in this order of dependency; none needs a secret or a privilege. All of them run for every event except
-two. `race` never runs for a pull request; it runs for `master`, tags (a release waits for it) and manual runs.
-A pull request skips the migration end-to-end tests in `test` and runs them in `migration-e2e` only when it changes
-migration paths; every other event runs them inside `test`, so `master` and a release always have them.
+two. `race` never runs for a pull request; it runs for `master`, tags (a release waits for it) and manual runs. A push
+to `master` runs the suite under `race` only: `test` skips itself there. A pull request skips the migration end-to-end
+tests in `test` and runs them in `migration-e2e` only when `ci/affected` selects their package, `internal/e2e/cli` (the
+selection `test` makes, `./...` when it cannot tell); every other event runs them in
+its suite (`race` for `master`, `test` and `race` for a tag), so `master` and a release always have them.
 
 The clone is the plugin's default single commit (`partial: true`, which overrides `depth` with 1): only `merge-target`
 needs history, for a pull request, and fetches it there (`git fetch --unshallow`; without it the merge fails with
 "refusing to merge unrelated histories"). `release.yaml` clones the whole history (`depth: 0`, `partial: false`) for
 GoReleaser's changelog.
+
+The Go steps share one module and build cache per pipeline (`GOMODCACHE`, `GOCACHE` under `/woodpecker/cache`, on the
+workspace base volume, outside the repository tree): a module is downloaded and a package compiled once per pipeline.
+Nothing is kept between pipelines, so no privilege, host volume or trusted repository is needed.
 
 | Step | What it checks |
 |---|---|
@@ -82,18 +88,32 @@ GoReleaser's changelog.
 | `vet`, `build` | `go vet` for both tag sets (`loadtest,diag` must stay compilable), a static build, `--version` |
 | `dockerfile-lint` | `hadolint` |
 | `frontend-selftest` | the Node self-tests of the administrator charts under three time zones; plain Node in an image pinned by version and digest, **only here**, never in a build of the product |
-| `test` | the whole suite (unit, PostgreSQL integration, real-binary end-to-end, security regression, fault injection) against a disposable PostgreSQL 17 with `MAGNETICO_TEST_REQUIRE_POSTGRES=1`, `-p 3`, `-timeout 20m`, and the skip census (a test skipped for a reason not on `ci/skip-allowlist.txt` fails the run); a pull request skips the migration end-to-end tests here |
-| `migration-e2e` | pull requests only: the offline migrator's end-to-end tests (`TestFault*`, the `TestMigrate*BinarySmoke` tests, `TestImportWithReadOnlySourceRole`; the pattern `test` skips for a pull request), when the pull request touches `internal/migration`, `internal/app`, `cmd/magnetico`, `opflags`, `persistence`, `codec`, the test harness, `go.mod`/`go.sum` or `ci.yaml` |
-| `race` | the whole suite with `-race`, never for a pull request |
+| `test` | the whole suite (unit, PostgreSQL integration, real-binary end-to-end, security regression, fault injection, the OpenAPI document and the real binary's responses against it, and `internal/repocheck`: the workflow files' own security properties) against a disposable PostgreSQL 17 with `MAGNETICO_TEST_REQUIRE_POSTGRES=1`, `-p 3`, `-timeout 20m`, and the skip census (a test skipped for a reason not on `ci/skip-allowlist.txt` fails the run); git and jq are installed and `REPOCHECK_REQUIRE_TOOLS=1` makes the script tests that need them fail instead of skipping; a pull request skips the migration end-to-end tests here |
+| `migration-e2e` | pull requests only: the offline migrator's end-to-end tests (`TestFault*`, the `TestMigrate*BinarySmoke` tests, `TestImportWithReadOnlySourceRole`; the pattern `test` skips for a pull request), when `ci/affected` selects `internal/e2e/cli`: anything the binary is built from, the package's own files, or a change it cannot place; otherwise it logs `skipped:` |
+| `race` | the whole suite with `-race` (git and jq installed, as in `test`), never for a pull request; the only suite of a push to `master` |
 | `govulncheck` | pinned v1.10.0 on the step's Go 1.27.4 toolchain, both tag sets |
-| `openapi` | the OpenAPI document and the real binary's responses against it |
 | `native-snapshot`, `native-smoke` | `goreleaser check`, a snapshot build of both archives and `ci/native-smoke.sh`: checksums, licence files, the uPlot script embedded in the executable, `CGO_ENABLED=0`, the right `GOARCH`, no build tags, the Go floor |
-| `workflow-invariants` | `internal/repocheck` and the CI tools' tests: the workflow files' own security properties (no secret or privilege in `ci.yaml`, tag-only release, the release tag plus `latest`, the Go floor, ...) |
 
-Timing-sensitive suites run alone: `-p 3` is verified for a quiet agent and failures are never rerun, so `test` waits for
-lint, vet, build, the Dockerfile and checksum checks, the lighter checks run after `test`, and `migration-e2e` (pull requests)
-or `race` (everything else) last. No step depends on either: Woodpecker does not document what a required dependency
+Timing-sensitive suites run alone: `-p 3` is verified for a quiet agent and failures are never rerun, so every lighter
+check runs first, side by side, `test` waits for all of them, and `migration-e2e` (pull requests) or `race` (everything
+else) runs last. No step depends on either: Woodpecker does not document what a required dependency
 on a step left out by its `when` does.
+
+**What a pull request may skip.** `merge-target` writes the files the pull request changes (its merged state against
+the target) to `.git/ci-changed-files`, and `ci/changed.sh RULE` tells a step whether any of them can affect it: `fmt`,
+`lint`, `vet` and `build` skip when only `docs/` changes, `govulncheck` when no Go code and no module file changes,
+`native-snapshot` and `native-smoke` when nothing that goes into the archives changes (only `docs/`, test files, and
+test-only code). `test` runs only the packages the pull request can affect (`ci/affected`): the changed packages, every
+package importing changed code, the end-to-end tests of a binary built from changed code, and the tests that read the
+changed files from outside their own directory, declared in `ci/test-readers.txt` (a repository check fails when a test
+reads outside its directory and its package is not declared there). The tests that ask `go list` for another package's
+import graph (the layering checks of `internal/web` and `internal/ingest/stats`) run for every change, since imports
+cannot show what they inspect; the same check fails when such a test's package is not declared. `migration-e2e` follows
+the same selection: it runs when `internal/e2e/cli` is selected. A change to `docs/` alone runs the repository checks
+and the layering checks only. A skipped step logs `skipped: <why>` and succeeds, so the order above never changes. Only a pull
+request skips: a push to `master`, a tag and a manual run check everything, so a release never has a fast path and a
+wrong skip is caught on `master`. No list, an empty list, a change to `.woodpecker/`, `go.mod`/`go.sum` or the skip
+tools, or a changed file that is in no Go package and matches no line of `ci/test-readers.txt` runs everything.
 
 **Checks that cannot safely run in a pull-request workflow.** Building and running the container image needs a
 privileged Docker daemon (the buildx plugin and a `dind` service), and pull-request code runs in `ci.yaml`. They are

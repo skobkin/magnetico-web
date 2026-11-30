@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -119,6 +120,62 @@ func TestTelemetrySeriesRouteDistinguishesUnavailableFromEmpty(t *testing.T) {
 		for _, v := range l.(map[string]any)["values"].([]any) {
 			if v != nil {
 				t.Fatalf("a value without observations: %v", l)
+			}
+		}
+	}
+	// Lines that raise a problem badge say so; the others do not carry the field at all.
+	alerts := map[string]bool{}
+	for _, l := range a.body["lines"].([]any) {
+		m := l.(map[string]any)
+		alerts[m["key"].(string)] = m["alert"] == true
+	}
+	if !alerts["dht_udp_read_errors"] || !alerts["dht_udp_write_errors"] || alerts["dht_results"] || alerts["dht_routing_table_nodes"] {
+		t.Fatalf("alert flags of the DHT group: %v", alerts)
+	}
+	// Every line the overview reads exists in the series of its group: the tiles' sparklines and
+	// the pipeline's steps (their keys are read from admin.js, so a rename on either side fails here).
+	lineKeys := func(group string) map[string]bool {
+		out := map[string]bool{}
+		a := get("/admin/api/crawlers/" + c.ID + "/series?group=" + group + "&range=hour")
+		if a.status != http.StatusOK {
+			t.Fatalf("group %s: %d", group, a.status)
+		}
+		for _, l := range a.body["lines"].([]any) {
+			out[l.(map[string]any)["key"].(string)] = true
+		}
+		return out
+	}
+	for _, tl := range statTiles(stats.CrawlerTelemetry{}, &stats.TelemetryLatest{}) {
+		if !lineKeys(tl.Group)[tl.Key] {
+			t.Errorf("tile %s: no line %q in the %s series", tl.Label, tl.Key, tl.Group)
+		}
+	}
+	js, err := os.ReadFile("../ui/static/admin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := string(js)
+	block = block[strings.Index(block, "var PIPELINE = ["):]
+	block = block[:strings.Index(block, "\n  ];")]
+	steps := strings.Split(block, `{ key: "`)[1:]
+	if len(steps) != 6 {
+		t.Fatalf("%d pipeline steps in admin.js, want 6", len(steps))
+	}
+	quoted := regexp.MustCompile(`"([A-Za-z_0-9]+)"`)
+	for _, st := range steps {
+		group := regexp.MustCompile(`group: "([a-z]+)"`).FindStringSubmatch(st)[1]
+		keys := regexp.MustCompile(`(?s)keys: \[([^\]]*)\]`).FindStringSubmatch(st)[1]
+		var want []string
+		for _, m := range quoted.FindAllStringSubmatch(keys, -1) {
+			want = append(want, m[1])
+		}
+		for _, m := range regexp.MustCompile(`\["([A-Za-z_0-9]+)", "`).FindAllStringSubmatch(st, -1) {
+			want = append(want, m[1])
+		}
+		have := lineKeys(group)
+		for _, k := range want {
+			if !have[k] {
+				t.Errorf("pipeline step %.20s: no line %q in the %s series", st, k, group)
 			}
 		}
 	}

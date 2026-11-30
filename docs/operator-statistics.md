@@ -10,7 +10,7 @@ The `ingest` service counts what it does (requests, records, bytes, outcomes, ex
 |---|---|
 | Overview (`/admin`) | ingest instances; registered, enabled and recently active crawlers; rolling rates (records, new torrents, submit and existence requests, authentication lookups, cache hit rate, busy refusals and storage failures); queue and quota; storage; account counts including disabled users; the charts (throughput as grouped bars, outcomes as stacked bars, queue, traffic and efficiency, storage) by day, month and year |
 | Crawlers | every registered crawler, including those that never connected and disabled ones, with last seen, last address, last submit, its totals, its telemetry state and reported version |
-| A crawler (`/admin/crawlers/<id>`) | its registry and activity, and the telemetry the crawler reports itself (#72): state, receipt diagnostics, version and configuration, current values and charts per group (see "Crawler telemetry" below) |
+| A crawler (`/admin/crawlers/<id>`) | a summary line and three views (`?view=overview`, the default, `charts` and `details`): headline values and the hash pipeline, the charts per group, and its registry and activity with the telemetry the crawler reports itself (#72): state, receipt diagnostics, version and configuration, current values (see "Crawler telemetry" below) |
 | Quarantine | what the ingest queue set aside as permanently invalid: reason, attempts, size, age (never the payload or the hash) |
 | Users, Invitations, Trackers | read-only listings; no password, no invitation code; each tracker with its latest availability check (status with the detail as a tooltip, check time, last answer, consecutive failed runs, latency; a first failed run is a warning, two or more an error, [`web-deployment.md`](web-deployment.md) §9) |
 
@@ -71,6 +71,17 @@ for example an older release), *stopped* (its newest report was the final one of
 clock, so the web host's clock plays no part; a crawler clock that is off by more than 5 s is shown, and changes
 nothing else.
 
+**The crawler page** has a summary line under the crawler's name (activity, last seen, telemetry state, uptime,
+version, last address) and three views, chosen by `?view=` (any other value, or any other parameter, is `400`).
+The *overview*, the default, shows the headline values (the rates of the newest usable minute and the last gauges,
+a dash meaning not measured, each with a line of the last hour behind it) and the **pipeline**: the steps a hash
+passes (DHT results, admitted by the precheck, retrieval started, metadata retrieved, appended to the queue,
+acknowledged) with their counts over the last hour, day or week, each one's share of the step before and what left
+the flow on the way. The steps are not strictly conserved (DHT results include repeats, some records are still in
+flight); only the precheck's own counts add up exactly. *Charts* has one collapsible chart group per area (the
+browser remembers which are collapsed). *Details* has the registry and activity, the telemetry state with the
+receipt diagnostics, the version and configuration and the current values by group.
+
 **Charts.** Ranges hour and day use minute rows, week five-minute rows, month and year hourly rows; each range ends
 at a chosen time and moves back as far as its rows are kept. Counters are drawn as **rates per second over the
 observed report intervals**: a report's counts belong to the minute it was received in, with the time it covers,
@@ -78,9 +89,19 @@ so a rate is exact over longer ranges but a single bucket can describe an interv
 are means of the samples taken (the text below each chart gives the minimum and maximum). A bucket without a stored
 report is a gap, never zero. Notes under a chart mark buckets that are still **open**, that hold a report which
 **spans a gap** (a lost or refused report: its counts are in the next stored report's bucket, never spread over
-the missing minutes), that had **multiple sessions** (rates and gauges hidden, counts kept), **sparse samples** or a
-**saturated** sum. Saturation and queue fill are measured against the *current* limit, since no configuration
-history is kept.
+the missing minutes), that had **multiple sessions** (rates and gauges hidden, counts kept), **sparse samples**, a
+**saturated** sum, or in which a **session started** (a crawler restart). A solid vertical line marks a bucket in
+which a session started and a dashed one a report that spans a gap (a bucket with both shows the session start);
+the text table below each chart lists both notes too. Saturation and queue fill are measured against the *current*
+limit, since no configuration history is kept.
+
+**Problem badge.** A group's heading names the problems of the range shown ("N problems in this range: ..."), also
+while the group is collapsed: UDP read and write errors; failed and dropped precheck requests and results; retrieval
+drops at a full local queue; invalid, too large, failed, dropped and refused records; failed checkpoints; retryable,
+ambiguous, unauthorised and unrecognised delivery failures, guard trips and outages; failed telemetry sends. The
+leech limit and the egress filter doing their work are not problems, and a gap is neither a problem nor zero. A group
+whose data cannot be read says "Data unavailable" there instead, and data served from the last known state says "last
+known data" there too, so a collapsed group never looks healthier than it is.
 
 **Several sessions.** A bucket with reports of more than one crawler process is marked: after a restart this hides
 about one minute (and that hour's hourly rates), which is expected. If it happens all the time, more than one

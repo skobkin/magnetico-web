@@ -1,0 +1,60 @@
+# Which packages' tests a changed file can affect beyond its own package (ci/affected).
+#
+# A changed file always affects the package of the nearest directory above it that holds Go
+# files, and every package importing that one. This file adds what imports cannot show:
+#
+#   PATTERN PACKAGE...     tests that read the matching files from outside their own
+#                          directory (documents, other packages' testdata, vendored files,
+#                          whole-tree scans)
+#   @always PACKAGE...     tests that read the whole repository, or ask `go list` for the
+#                          import graph of other packages: run for every change
+#   @binary MAIN TEST...   tests that build and run the main package MAIN: affected when
+#                          anything MAIN is built from is affected
+#   @all PATTERN...        a change here can affect anything: every package
+#
+# Patterns are paths from the repository root: ** matches anything, * anything but a
+# slash. A changed file that is in no Go package and matches no pattern runs every package
+# (fail-safe), so a new kind of file is never skipped by omission. Only pull requests use
+# this; master, tags and manual runs test everything.
+#
+# internal/repocheck's TestTestReadersAreDeclared fails when a test reads a path outside
+# its directory (a "../" path or the module root), builds a binary, or runs `go list`, and
+# its package is not declared here (for `go list`: @always, or the tests of an @binary). When it fails, add the files that test reads, with its package.
+
+@all go.mod go.sum .woodpecker/** ci/go-test.sh ci/changed.sh ci/skip-allowlist.txt
+
+# The repository checks read the workflows, the scripts, the documents, the Dockerfile,
+# the release configuration and the source tree.
+@always internal/repocheck
+
+# Layering checks that ask `go list -deps` for the import graph of other packages
+# (internal/web: of ./internal/web/...; internal/ingest/stats: of the crawler's DHT path).
+# Imports cannot show that, so they run for every change; both are cheap.
+@always internal/web internal/ingest/stats
+
+# The binaries the end-to-end tests build.
+@binary cmd/magnetico internal/e2e internal/e2e/cli
+@binary internal/e2e/crawlerd internal/e2e internal/e2e/cli
+@binary internal/e2e/ingestd internal/e2e
+
+# Files outside any Go package. The repository checks cover them (@always); these lines
+# say so, so that they do not fall back to every package.
+*                                   internal/repocheck
+docs/**                             internal/repocheck
+ci/*.sh                             internal/repocheck
+third_party/**                      internal/repocheck
+
+# Source scans: non-test Go files under internal/ (internal/web/admin: only the guard
+# grants a principal; internal/web/mail: no plaintext fallback).
+internal/**.go                      internal/web/admin internal/web/mail
+
+# Documents and data read by tests of other packages.
+docs/legacy-users-audit.sql         internal/migration/users
+docs/web-deployment.md              internal/web/webschema internal/e2e/cli
+internal/web/password/testdata/**   internal/migration/users internal/web/auth internal/e2e/cli
+internal/migration/users/testdata/** internal/e2e/cli
+internal/web/pathfmt/testdata/**    internal/web/ui
+internal/web/ui/static/**           internal/web/apidocs internal/web/admin
+third_party/swagger-ui-dist-*/**    internal/web/apidocs
+third_party/uplot-*/**              internal/web/ui
+ci/go-test.sh                       ci/skipcensus

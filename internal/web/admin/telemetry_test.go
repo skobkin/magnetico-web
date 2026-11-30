@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -90,10 +91,10 @@ func detail() stats.CrawlerDetail {
 	}
 }
 
-func renderCrawler(t *testing.T, d stats.CrawlerDetail) string {
+func renderCrawler(t *testing.T, view string, d stats.CrawlerDetail) string {
 	t.Helper()
 	srv := newServer(t)
-	pg := buildCrawlerDetail(chrome{Tabs: tabs("crawlers"), Tab: "crawlers", IsAdmin: true}, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
+	pg := buildCrawlerDetail(chrome{Tabs: tabs("crawlers"), Tab: "crawlers", IsAdmin: true}, view, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
 	rec := httptest.NewRecorder()
 	if err := srv.Renderer().Render(rec, 200, "admin_crawler", pg); err != nil {
 		t.Fatal(err)
@@ -101,38 +102,176 @@ func renderCrawler(t *testing.T, d stats.CrawlerDetail) string {
 	return rec.Body.String()
 }
 
-// Privacy is scoped to telemetry data: the telemetry sections carry no
-// address, URL or path, while the registry and activity header keeps the
+// section cuts the page from the opening of the section with the id to the page
+// footer: what the view shows below its header.
+func section(t *testing.T, page, id string) string {
+	t.Helper()
+	i := strings.Index(page, `id="`+id+`"`)
+	if i < 0 {
+		t.Fatalf("no section %q", id)
+	}
+	out := page[i:]
+	if j := strings.Index(out, "Read at "); j > 0 {
+		out = out[:j]
+	}
+	return regexp.MustCompile(`<script[^>]*>`).ReplaceAllString(out, "")
+}
+
+// Privacy is scoped to telemetry data: the telemetry sections of every view carry
+// no address, URL or path, while the summary line and the registry keep the
 // authorised last address (spec §6.5).
 func TestCrawlerPagePrivacyAndContent(t *testing.T) {
-	page := renderCrawler(t, detail())
-	i := strings.Index(page, `id="telemetry"`)
-	if i < 0 {
-		t.Fatal("no telemetry section")
-	}
-	head, tele := page[:i], page[i:]
-	if j := strings.Index(tele, "Read at "); j > 0 {
-		tele = tele[:j] // the telemetry sections end before the page footer
-	}
-	if !strings.Contains(head, "203.0.113.7") {
-		t.Fatal("the existing last address is not shown in the registry header")
-	}
-	tele = regexp.MustCompile(`<script[^>]*>`).ReplaceAllString(tele, "")
-	if m := addressLike.FindString(tele); m != "" {
-		t.Fatalf("the telemetry sections contain %q", m)
-	}
-	for _, want := range []string{"reporting", "0.8.0", "63b2585c", "linux/amd64", "12.5/s", "1.0 GiB", "behind the database clock",
-		"several sessions", "data-query=\"telemetry\"", "/admin/api/crawlers/" + crawlerUUID + "/series"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page lacks %q", want)
+	for view, want := range map[string][]string{
+		viewOverview: {"DHT results", "12.5/s", "several sessions"},
+		viewCharts:   {"data-query=\"telemetry\"", "/admin/api/crawlers/" + crawlerUUID + "/series", "several sessions"},
+		viewDetails: {"reporting", "0.8.0", "63b2585c", "linux/amd64", "12.5/s", "1.0 GiB", "behind the database clock",
+			"several sessions", "203.0.113.7", "2026-01-01 00:00 UTC"},
+	} {
+		page := renderCrawler(t, view, detail())
+		for _, w := range want {
+			if !strings.Contains(page, w) {
+				t.Errorf("view %s lacks %q", view, w)
+			}
+		}
+		if !strings.Contains(page, `aria-current="page">`+strings.ToUpper(view[:1])+view[1:]) {
+			t.Errorf("view %s: its sub-tab is not the current page", view)
+		}
+		body := section(t, page, map[string]string{viewOverview: "overview", viewCharts: "charts", viewDetails: "telemetry"}[view])
+		if m := addressLike.FindString(body); m != "" {
+			t.Errorf("view %s: the telemetry sections contain %q", view, m)
 		}
 	}
-	// Unavailable telemetry: the state and the reason, no charts.
+	// The summary line carries the address, the states and the version, on every view.
+	for _, view := range []string{viewOverview, viewCharts, viewDetails} {
+		page := renderCrawler(t, view, detail())
+		i := strings.Index(page, `class="summary-line"`)
+		if i < 0 {
+			t.Fatalf("view %s: no summary line", view)
+		}
+		line := page[i : i+strings.Index(page[i:], "</ul>")]
+		for _, w := range []string{"active", "telemetry reporting", "up 1 h 0 min", "version 0.8.0", "203.0.113.7"} {
+			if !strings.Contains(line, w) {
+				t.Errorf("view %s: the summary line lacks %q: %s", view, w, line)
+			}
+		}
+	}
+	// Unavailable telemetry: the state and the reason, no charts, no tiles, on every view.
 	d := detail()
 	d.Telemetry = stats.CrawlerTelemetry{State: stats.TelemetryUnavailable, Problem: "The web database role lacks privileges on the crawler telemetry tables"}
-	page = renderCrawler(t, d)
-	if !strings.Contains(page, "lacks privileges on the crawler telemetry tables") || strings.Contains(page, "data-chart=") {
-		t.Fatal("unavailable telemetry")
+	for _, view := range []string{viewOverview, viewCharts, viewDetails} {
+		page := renderCrawler(t, view, d)
+		if !strings.Contains(page, "lacks privileges on the crawler telemetry tables") {
+			t.Errorf("view %s does not say why telemetry is unavailable", view)
+		}
+		if strings.Contains(page, "data-chart=") || strings.Contains(page, "data-tile=") {
+			t.Errorf("view %s shows charts or tiles without telemetry", view)
+		}
+		if !strings.Contains(page, "telemetry unavailable") {
+			t.Errorf("view %s: the summary line does not carry the telemetry state", view)
+		}
+	}
+}
+
+// A view shows its own sections and no others.
+func TestCrawlerViewsAreDisjoint(t *testing.T) {
+	marks := map[string]string{viewOverview: `id="overview"`, viewCharts: `id="charts"`, viewDetails: `id="registry"`}
+	for view := range marks {
+		page := renderCrawler(t, view, detail())
+		for other, mark := range marks {
+			if has := strings.Contains(page, mark); has != (other == view) {
+				t.Errorf("view %s: section %s present = %v", view, mark, has)
+			}
+		}
+	}
+	// The scripts the charts need are on the page; the details view has no chart cards.
+	if strings.Contains(renderCrawler(t, viewDetails, detail()), "data-chart=") {
+		t.Error("the details view has chart cards")
+	}
+}
+
+func TestParseCrawlerView(t *testing.T) {
+	for q, want := range map[string]string{"": viewOverview, "view=overview": viewOverview, "view=charts": viewCharts, "view=details": viewDetails} {
+		v, _ := url.ParseQuery(q)
+		if got, ok := parseCrawlerView(v); !ok || got != want {
+			t.Errorf("%q: %q %v, want %q", q, got, ok, want)
+		}
+	}
+	for _, q := range []string{"view=", "view=Charts", "view=other", "view=charts&view=details", "view=charts&x=1", "x=1", "range=day"} {
+		v, _ := url.ParseQuery(q)
+		if got, ok := parseCrawlerView(v); ok {
+			t.Errorf("%q accepted as %q", q, got)
+		}
+	}
+}
+
+// An unknown view is refused before anything is read.
+func TestCrawlerPageRefusesAnUnknownView(t *testing.T) {
+	srv := newServer(t)
+	srv.Router().SetGuard(server.Admin, withPrincipal)
+	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
+	for _, q := range []string{"?view=other", "?view=charts&view=details", "?x=1",
+		"?view=charts&%zz", "?view=%zz", "?view=details;x=1", "?view=charts&view=%zz"} {
+		req := httptest.NewRequest("GET", "https://magnet.example.org/admin/crawlers/"+crawlerUUID+q, nil)
+		req.RemoteAddr = "203.0.113.9:1"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400", q, rec.Code)
+		}
+	}
+}
+
+// Current values are grouped like the charts; a rate without activity is left out, a gauge
+// that was not measured is a dash, and a tile never turns a missing value into zero.
+func TestCurrentValuesAndTiles(t *testing.T) {
+	if len(stats.TelemetryGroups) != int(telemetry.NumGroups) {
+		t.Fatalf("%d chart groups, %d inventory groups", len(stats.TelemetryGroups), telemetry.NumGroups)
+	}
+	d := detail()
+	d.Telemetry.Rates = []stats.CurrentRate{{Key: "dht_results", Value: 12.5}, {Key: "dht_bootstraps", Value: 0}, {Key: "send_acked", Value: 3}, {Key: "cpu_ms", Value: 350}}
+	l := d.Telemetry.Latest
+	active, limit := int64(50), int64(200)
+	l.GaugeLast[telemetry.GaugeIndex("leech_active")] = &active
+	l.Config[telemetry.ConfigIndex("leech_max_active")] = limit
+
+	groups := currentValues(d.Telemetry, l)
+	if len(groups) == 0 || groups[0].Title != "DHT" {
+		t.Fatalf("groups: %+v", groups)
+	}
+	var dht []string
+	for _, it := range groups[0].Items {
+		dht = append(dht, it.Label)
+	}
+	if got := strings.Join(dht, ","); !strings.Contains(got, "dht results") || strings.Contains(got, "bootstraps") || !strings.Contains(got, "dht routing table nodes") {
+		t.Errorf("DHT items: %s", got)
+	}
+	for _, g := range groups {
+		for _, it := range g.Items {
+			if it.Label == "queue records" && it.Value != dash {
+				t.Errorf("an unmeasured gauge shows %q", it.Value)
+			}
+		}
+	}
+
+	tiles := map[string]string{}
+	for _, tl := range statTiles(d.Telemetry, l) {
+		tiles[tl.Key] = tl.Value
+	}
+	for k, want := range map[string]string{
+		"dht_results": "12.5/s", "send_acked": "3.0/s", "cpu": "0.35 cores", "saturation": "25 % (50 of 200)",
+		"enqueue_appended": dash, "queue_records": dash, "rss_bytes": dash,
+	} {
+		if tiles[k] != want {
+			t.Errorf("tile %s = %q, want %q", k, tiles[k], want)
+		}
+	}
+	// No rates at all (every recent minute had several sessions): rates are dashes, not zero.
+	d.Telemetry.Rates, d.Telemetry.RatesAt = nil, time.Time{}
+	for _, tl := range statTiles(d.Telemetry, l) {
+		if tl.Key == "dht_results" && tl.Value != dash {
+			t.Errorf("without rates the DHT tile shows %q", tl.Value)
+		}
 	}
 }
 
@@ -145,7 +284,7 @@ func TestTelemetrySeriesJSONPrivacy(t *testing.T) {
 		Lines: []stats.TelemetryLine{{Key: "dht_results", Label: "results", Unit: "per_s", Group: "results per second", Values: []*float64{&v}, Counts: []*int64{&c}}}}
 	out := telemetrySeriesJSON{Chart: "dht", Granularity: "hour", Resolution: s.Resolution, Period: "latest", Partial: s.Open, Notes: s.Notes}
 	for _, l := range s.Lines {
-		out.Lines = append(out.Lines, telemetryLineJSON{l.Key, l.Label, l.Unit, l.Group, l.Stack, l.Values, l.Counts, l.Min, l.Max})
+		out.Lines = append(out.Lines, telemetryLineJSON{l.Key, l.Label, l.Unit, l.Group, l.Stack, l.Alert, l.Values, l.Counts, l.Min, l.Max})
 	}
 	raw, err := json.Marshal(out)
 	if err != nil {
@@ -200,17 +339,33 @@ func TestCrawlerPageNumericBoundaries(t *testing.T) {
 		l.Config[i] = c.Max
 	}
 	l.UptimeMs, l.ClockSkewMs, l.Age = telemetry.MaxUptimeMs, -telemetry.ClockSkewMax, time.Duration(math.MaxInt64)
-	page := renderCrawler(t, d)
+	page := renderCrawler(t, viewDetails, d)
 	for _, want := range []string{"203613264 days", "3652 days", "30092 days behind the database clock"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %q", want)
 		}
 	}
-	if regexp.MustCompile(`>\s*-\d`).MatchString(page) {
-		t.Error("the page renders a negative number")
+	for _, view := range []string{viewOverview, viewCharts, viewDetails} {
+		if regexp.MustCompile(`>\s*-\d`).MatchString(renderCrawler(t, view, d)) {
+			t.Errorf("view %s renders a negative number", view)
+		}
 	}
 	l.ClockSkewMs = telemetry.ClockSkewMax
-	if page := renderCrawler(t, d); !strings.Contains(page, "30092 days ahead of the database clock") {
+	if page := renderCrawler(t, viewDetails, d); !strings.Contains(page, "30092 days ahead of the database clock") {
 		t.Error("the largest positive skew")
+	}
+}
+
+// A crawler that never reported has the state "no telemetry": the summary line names it once.
+func TestSummaryLineNamesTheTelemetryStateOnce(t *testing.T) {
+	d := detail()
+	d.Telemetry = stats.CrawlerTelemetry{State: stats.TelemetryNone}
+	pg := buildCrawlerDetail(chrome{Tabs: tabs("crawlers"), Tab: "crawlers", IsAdmin: true}, viewOverview, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
+	var texts []string
+	for _, it := range pg.Summary {
+		texts = append(texts, it.Text)
+	}
+	if got := strings.Join(texts, " | "); !strings.Contains(got, "no telemetry") || strings.Contains(got, "telemetry no telemetry") {
+		t.Errorf("summary line: %s", got)
 	}
 }
