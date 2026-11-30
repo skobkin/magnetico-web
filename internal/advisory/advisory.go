@@ -30,6 +30,8 @@ const (
 	IngestConsumer int64 = 7881644658832750187
 	// TrackersWrite serialises every write to magnetico_web.trackers: the web
 	// schema seed, the operator CLI and the development seed (transaction).
+	// The tracker check takes it to record its results, so that a tracker
+	// removed during a run is skipped instead of failing the foreign key.
 	// Shared on purpose.
 	TrackersWrite int64 = 7881644658832750188
 	// UsersMigration serialises concurrent `migrate users` runs (transaction).

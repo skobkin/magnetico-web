@@ -1,16 +1,19 @@
 package trackercheck
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skobkin/magnetico-web/internal/advisory"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -24,6 +27,7 @@ type dbEnv struct {
 	t       *testing.T
 	owner   *pgxpool.Pool
 	runtime *pgxpool.Pool // only the documented runtime privileges this package uses
+	role    string        // the runtime pool's role
 	ids     []int64
 }
 
@@ -55,6 +59,7 @@ func newDB(t *testing.T) *dbEnv {
 	}
 
 	role := "trk_" + pgtest.RandomSuffix()
+	e.role = role
 	q := pgtest.QuoteIdent(role)
 	e.exec(`CREATE ROLE ` + q + ` LOGIN`)
 	e.exec(`GRANT USAGE ON SCHEMA magnetico_web TO ` + q)
@@ -274,6 +279,16 @@ func TestJobSchedulesFromTheNewestCheck(t *testing.T) {
 	if d := due(); d > 0 {
 		t.Fatalf("overdue: due in %v", d)
 	}
+	// A result from a clock far ahead (another host) does not postpone the
+	// check; one within the tolerated skew counts.
+	e.exec(`UPDATE magnetico_web.tracker_status SET checked_at = now() + interval '3 hours'`)
+	if d := due(); d > 0 {
+		t.Fatalf("a result 3 h in the future postponed the check: due in %v", d)
+	}
+	e.exec(`UPDATE magnetico_web.tracker_status SET checked_at = now() + interval '2 minutes'`)
+	if d := due(); d < 61*time.Minute {
+		t.Fatalf("a result within the tolerated clock skew is ignored: due in %v", d)
+	}
 	if tenPercent(time.Hour) < 54*time.Minute || tenPercent(time.Hour) > 66*time.Minute {
 		t.Fatal("jitter outside ±10 %")
 	}
@@ -346,5 +361,112 @@ func TestJobSkipsARunWhileAnotherCheckHoldsTheLock(t *testing.T) {
 	}
 	if _, ok := e.status(e.ids[0]); ok {
 		t.Fatal("a skipped run recorded results")
+	}
+}
+
+// A tracker removed while Record runs is skipped: Record waits for a removal
+// in progress (which holds advisory.TrackersWrite, as `web tracker remove`
+// does) instead of failing the whole run on the foreign key.
+func TestRecordSkipsATrackerRemovedDuringTheTransaction(t *testing.T) {
+	e := newDB(t)
+	s := NewStore(e.runtime)
+	targets, err := s.Targets(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []Checked
+	for _, tg := range targets {
+		all = append(all, Checked{Target: tg, Result: Result{Outcome: OK, Attempts: 1}})
+	}
+	if err := s.Record(bg, time.Now(), all); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := e.owner.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(bg) }()
+	if _, err := tx.Exec(bg, `SELECT pg_advisory_xact_lock($1)`, advisory.TrackersWrite); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(bg, `DELETE FROM magnetico_web.trackers WHERE id = $1`, e.ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Record(bg, time.Now(), all) }()
+	time.Sleep(200 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("Record did not wait for the removal in progress: %v", err)
+	default:
+	}
+	if err := tx.Commit(bg); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Record failed after a concurrent removal: %v", err)
+	}
+	if _, ok := e.status(e.ids[1]); ok {
+		t.Fatal("the removed tracker has a status row")
+	}
+	for _, id := range []int64{e.ids[0], e.ids[2]} {
+		if _, ok := e.status(id); !ok {
+			t.Fatalf("tracker %d lost its result", id)
+		}
+	}
+}
+
+// A run that probed but could not store its results still counts for the
+// schedule: the trackers are not probed again every retryDelay while the
+// database refuses the writes.
+func TestJobCountsARunWhoseResultsCouldNotBeStored(t *testing.T) {
+	e := newDB(t)
+	var probes atomic.Int32
+	j := testJob(e, func(context.Context, string) Result {
+		probes.Add(1)
+		return Result{Outcome: Timeout, Detail: "no reply"}
+	})
+	e.exec(`REVOKE INSERT, UPDATE ON magnetico_web.tracker_status FROM ` + pgtest.QuoteIdent(e.role))
+	if j.runOnce(bg) {
+		t.Fatal("a run whose results were not stored is reported as recorded")
+	}
+	if n := probes.Load(); n != 3 {
+		t.Fatalf("%d probes for 3 trackers", n)
+	}
+	if d, err := j.untilDue(bg); err != nil || d < 59*time.Minute {
+		t.Fatalf("after a probed run the next one is due in %v (%v), not an interval later", d, err)
+	}
+}
+
+// Each kind of failure is one warning while it repeats (then debug lines);
+// a different failure is a new warning, and a recovery ends it.
+func TestJobLogsEachFailureOnce(t *testing.T) {
+	var buf bytes.Buffer
+	j := &Job{log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	boom := errors.New("boom")
+	j.fail(readFailed, boom)
+	j.fail(readFailed, boom)
+	j.recovered() // the read works again
+	j.fail("tracker check could not start", boom)
+	j.fail("tracker check could not start", boom)
+	j.fail(readFailed, boom)
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 3 {
+			t.Fatalf("log line %q", l)
+		}
+		got = append(got, strings.TrimPrefix(f[1], "level=")+" "+strings.SplitN(l, "msg=", 2)[1])
+	}
+	want := []string{
+		`WARN "reading the newest tracker check failed" error_type=error`,
+		`DEBUG "reading the newest tracker check failed" error_type=error`,
+		`INFO "tracker check recovered"`,
+		`WARN "tracker check could not start" error_type=error`,
+		`DEBUG "tracker check could not start" error_type=error`,
+		`WARN "reading the newest tracker check failed" error_type=error`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("log:\n%s", strings.Join(got, "\n"))
 	}
 }

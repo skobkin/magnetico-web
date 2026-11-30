@@ -1,8 +1,10 @@
 // Package trackercheck checks whether the trackers of the public tracker list
 // answer (issue #74, web-v1 §8.3.6): one protocol handshake per tracker, never
-// an announce for a real torrent. UDP trackers get the BEP 15 connect request;
-// HTTP(S) trackers get a GET of the announce URL without parameters, to which a
-// tracker answers with a bencoded dictionary (normally a "failure reason").
+// an announce for a real torrent. UDP trackers get the BEP 15 connect request
+// (at the first IPv6 and the first IPv4 address); HTTP(S) trackers get a GET of
+// the announce URL without parameters (with an empty query, "?", when it has
+// none), to which a tracker answers with a bencoded dictionary (normally a
+// "failure reason").
 // WebSocket trackers are not checked. Every connection goes through the egress
 // policy (internal/netpolicy), so a tracker that resolves to a private,
 // loopback or otherwise non-global address is refused without a packet.
@@ -23,8 +25,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -101,6 +105,8 @@ type Prober struct {
 	udpWait   time.Duration // the first UDP retransmission wait; it doubles
 	dialer    *net.Dialer
 	client    *http.Client
+	// lookup resolves a UDP tracker's host name (net.DefaultResolver).
+	lookup func(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
 // NewProber returns a Prober with the built-in egress policy (no opt-out) and
@@ -108,7 +114,8 @@ type Prober struct {
 func NewProber() *Prober { return newProber(netpolicy.Default(), DefaultTimeout) }
 
 func newProber(policy *netpolicy.Policy, timeout time.Duration) *Prober {
-	p := &Prober{policy: policy, timeout: timeout, userAgent: "magnetico-web/" + buildinfo.Info().Version, udpWait: udpFirstWait}
+	p := &Prober{policy: policy, timeout: timeout, userAgent: "magnetico-web/" + buildinfo.Info().Version, udpWait: udpFirstWait,
+		lookup: net.DefaultResolver.LookupNetIP}
 	p.dialer = &net.Dialer{ControlContext: policy.ControlContext}
 	p.client = &http.Client{
 		Transport: &http.Transport{
@@ -140,13 +147,29 @@ func (p *Prober) Probe(ctx context.Context, rawURL string) Result {
 	defer cancel()
 	switch strings.ToLower(u.Scheme) {
 	case "udp":
+		if !validPort(u.Port()) {
+			return Result{Outcome: Invalid, Detail: "the URL's port is out of range"}
+		}
 		return p.probeUDP(ctx, u)
 	case "http", "https":
-		return p.probeHTTP(ctx, rawURL)
+		if !validPort(u.Port()) {
+			return Result{Outcome: Invalid, Detail: "the URL's port is out of range"}
+		}
+		return p.probeHTTP(ctx, u)
 	case "ws", "wss":
 		return Result{Outcome: Unsupported, Detail: "WebSocket trackers are not checked"}
 	}
 	return Result{Outcome: Invalid, Detail: "unknown URL scheme"}
+}
+
+// validPort reports whether a URL's port is absent or 1-65535 (url.Parse
+// accepts any digits, and such a URL can be stored).
+func validPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n > 0
 }
 
 // BEP 15 connect request.
@@ -156,11 +179,61 @@ const (
 	actionError   = 3
 )
 
+// probeUDP probes the first IPv6 and the first IPv4 address of the tracker,
+// in the resolver's order, one after the other within the probe timeout. A
+// UDP "dial" sends nothing, so the dialer cannot notice a dead address and
+// fall back to the other family by itself; probing both keeps a broken path
+// of one family from marking a tracker dead that clients reach over the other.
 func (p *Prober) probeUDP(ctx context.Context, u *url.URL) Result {
 	if u.Port() == "" {
 		return Result{Outcome: Invalid, Detail: "a UDP tracker URL needs a port"}
 	}
-	conn, err := p.dialer.DialContext(ctx, "udp", net.JoinHostPort(u.Hostname(), u.Port()))
+	port, _ := strconv.ParseUint(u.Port(), 10, 16) // checked by validPort
+	addrs, err := p.lookup(ctx, "ip", u.Hostname())
+	if err != nil {
+		return classify(err)
+	}
+	targets := udpTargets(addrs)
+	if len(targets) == 0 {
+		return Result{Outcome: DNSError, Detail: "the host name has no address"}
+	}
+	end, _ := ctx.Deadline()
+	var res Result
+	for i, a := range targets {
+		// Each address gets an equal share of the time that is left.
+		actx, cancel := context.WithDeadline(ctx, time.Now().Add(time.Until(end)/time.Duration(len(targets)-i)))
+		r := p.probeUDPAddr(actx, netip.AddrPortFrom(a, uint16(port)))
+		cancel()
+		if r.Outcome == OK || ctx.Err() != nil {
+			return r
+		}
+		// Keep the first failure; "refused" only when every address is refused.
+		if i == 0 || res.Outcome == Refused {
+			res = r
+		}
+	}
+	return res
+}
+
+// udpTargets picks the first IPv6 and the first IPv4 address, in order.
+func udpTargets(addrs []netip.Addr) []netip.Addr {
+	var out []netip.Addr
+	var v4, v6 bool
+	for _, a := range addrs {
+		switch a = a.Unmap(); {
+		case a.Is4() && !v4:
+			v4 = true
+			out = append(out, a)
+		case a.Is6() && !v6:
+			v6 = true
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (p *Prober) probeUDPAddr(ctx context.Context, addr netip.AddrPort) Result {
+	conn, err := p.dialer.DialContext(ctx, "udp", addr.String())
 	if err != nil {
 		return classify(err)
 	}
@@ -171,24 +244,32 @@ func (p *Prober) probeUDP(ctx context.Context, u *url.URL) Result {
 	var req [16]byte
 	binary.BigEndian.PutUint64(req[0:8], udpProtocolID)
 	binary.BigEndian.PutUint32(req[8:12], actionConnect)
-	if _, err := rand.Read(req[12:16]); err != nil {
-		return Result{Outcome: Error, Detail: "no randomness for the transaction id"}
-	}
-	txID := req[12:16]
+	// Every transmission has its own transaction id, so that a late answer to
+	// an earlier one is timed from the request it answers.
+	var sent [udpMaxSends]udpSend
 	end, _ := ctx.Deadline()
 	buf := make([]byte, 2048)
 	unexpected := false
 	wait := p.udpWait
 	for send := 0; send < udpMaxSends && time.Now().Before(end); send++ {
-		sent := time.Now()
+		if _, err := rand.Read(req[12:16]); err != nil {
+			return Result{Outcome: Error, Detail: "no randomness for the transaction id"}
+		}
+		copy(sent[send].txID[:], req[12:16])
+		sent[send].at = time.Now()
 		if _, err := conn.Write(req[:]); err != nil {
 			return classify(err)
 		}
-		deadline := sent.Add(wait)
+		deadline := sent[send].at.Add(wait)
 		if send == udpMaxSends-1 || deadline.After(end) {
 			deadline = end
 		}
 		_ = conn.SetReadDeadline(deadline)
+		if ctx.Err() != nil {
+			// Cancelled before the new deadline was set: the deadline set on
+			// cancellation was just replaced, so do not wait for the new one.
+			return timeoutResult(unexpected)
+		}
 		wait *= 2
 		for {
 			n, err := conn.Read(buf)
@@ -201,20 +282,42 @@ func (p *Prober) probeUDP(ctx context.Context, u *url.URL) Result {
 				}
 				return classify(err)
 			}
-			if n < 8 || !bytes.Equal(buf[4:8], txID) {
+			at, ok := answered(buf[:n], sent[:send+1])
+			if !ok {
 				unexpected = true
 				continue
 			}
 			switch action := binary.BigEndian.Uint32(buf[0:4]); {
 			case action == actionConnect && n >= 16:
-				return Result{Outcome: OK, Latency: time.Since(sent)}
+				return Result{Outcome: OK, Latency: time.Since(at)}
 			case action == actionError:
-				return Result{Outcome: OK, Latency: time.Since(sent), Detail: clipDetail("the tracker answered with an error: " + printable(buf[8:n]))}
+				return Result{Outcome: OK, Latency: time.Since(at), Detail: clipDetail("the tracker answered with an error: " + printable(buf[8:n]))}
 			}
 			unexpected = true
 		}
 	}
 	return timeoutResult(unexpected)
+}
+
+// udpSend is one transmission of the connect request.
+type udpSend struct {
+	txID [4]byte
+	at   time.Time
+}
+
+// answered returns the time of the transmission a datagram answers (by its
+// transaction id); false for a datagram too short to carry one or for an
+// unknown id.
+func answered(reply []byte, sent []udpSend) (time.Time, bool) {
+	if len(reply) < 8 {
+		return time.Time{}, false
+	}
+	for _, s := range sent {
+		if bytes.Equal(reply[4:8], s.txID[:]) {
+			return s.at, true
+		}
+	}
+	return time.Time{}, false
 }
 
 func timeoutResult(unexpected bool) Result {
@@ -224,8 +327,15 @@ func timeoutResult(unexpected bool) Result {
 	return Result{Outcome: Timeout, Detail: "no reply"}
 }
 
-func (p *Prober) probeHTTP(ctx context.Context, rawURL string) Result {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+func (p *Prober) probeHTTP(ctx context.Context, u *url.URL) Result {
+	target := *u
+	if target.RawQuery == "" {
+		// An empty query ("announce?"), still without parameters: opentracker
+		// takes a request without '?' for a bad request and answers it with an
+		// HTML page instead of its bencoded failure reason.
+		target.ForceQuery = true
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return Result{Outcome: Invalid, Detail: "the URL cannot be requested"}
 	}
@@ -245,21 +355,56 @@ func (p *Prober) probeHTTP(ctx context.Context, rawURL string) Result {
 	if len(body) > maxBody {
 		return Result{Outcome: NotTracker, Latency: latency, Detail: fmt.Sprintf("HTTP %d with a reply larger than 64 KiB", resp.StatusCode)}
 	}
-	var v any
-	err = bencode.Unmarshal(body, &v)
-	var trailing bencode.ErrUnusedTrailingBytes
-	if err != nil && !errors.As(err, &trailing) {
-		return Result{Outcome: NotTracker, Latency: latency, Detail: fmt.Sprintf("HTTP %d without a bencoded reply", resp.StatusCode)}
-	}
-	dict, ok := v.(map[string]any)
+	reason, hasReason, ok := trackerReply(body)
 	if !ok {
-		return Result{Outcome: NotTracker, Latency: latency, Detail: fmt.Sprintf("HTTP %d with a bencoded reply that is not a dictionary", resp.StatusCode)}
+		what := "without a bencoded reply"
+		if bencodedNonDictionary(body) {
+			what = "with a bencoded reply that is not a dictionary"
+		}
+		return Result{Outcome: NotTracker, Latency: latency, Detail: fmt.Sprintf("HTTP %d %s", resp.StatusCode, what)}
 	}
 	detail := fmt.Sprintf("HTTP %d", resp.StatusCode)
-	if reason, ok := dict["failure reason"].(string); ok {
+	if hasReason {
 		detail += ", failure reason: " + printable([]byte(reason))
 	}
 	return Result{Outcome: OK, Latency: latency, Detail: clipDetail(detail)}
+}
+
+// maxReplyNesting bounds the nesting of a reply before it is decoded (the
+// decoder recurses once per level); a tracker's reply nests three levels.
+const maxReplyNesting = 16
+
+// trackerReply reports whether body is one bencoded dictionary followed by
+// nothing but white space, and returns its "failure reason" when that is a
+// string. The order of the keys is not checked: clients accept a reply
+// whose keys are not sorted, so a tracker that sends one answers.
+func trackerReply(body []byte) (reason string, hasReason, ok bool) {
+	if len(body) == 0 || body[0] != 'd' || bencode.CheckDepth(body, maxReplyNesting) != nil {
+		return "", false, false
+	}
+	dec := bencode.NewDecoder(bytes.NewReader(body))
+	dec.MaxStrLen = maxBody // a declared string length is allocated before it is read
+	var dict map[string]bencode.Bytes
+	if err := dec.Decode(&dict); err != nil || len(bytes.TrimSpace(body[dec.Offset:])) != 0 {
+		return "", false, false
+	}
+	if raw, found := dict["failure reason"]; found {
+		var v any
+		if bencode.Unmarshal(raw, &v) == nil {
+			reason, hasReason = v.(string)
+		}
+	}
+	return reason, hasReason, true
+}
+
+// bencodedNonDictionary reports whether body is a bencoded value other than a
+// dictionary (for the detail of a not_tracker result).
+func bencodedNonDictionary(body []byte) bool {
+	if len(body) == 0 || body[0] == 'd' || bencode.CheckDepth(body, maxReplyNesting) != nil {
+		return false
+	}
+	var v any
+	return bencode.Unmarshal(bytes.TrimSpace(body), &v) == nil
 }
 
 func isTimeout(err error) bool {

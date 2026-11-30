@@ -39,7 +39,9 @@ func (s *Store) Targets(ctx context.Context) ([]Target, error) {
 }
 
 // recordSQL upserts one result. A tracker removed while the check ran has no
-// row in trackers any more and is skipped (the SELECT returns nothing). An OK
+// row in trackers any more and is skipped (the SELECT returns nothing; Record
+// takes advisory.TrackersWrite first, so a removal cannot commit between the
+// SELECT and the foreign key check). An OK
 // result sets last_ok_at and resets the failure count; a failure increments
 // it; an unsupported (not checked) result leaves both as they were.
 const recordSQL = `INSERT INTO magnetico_web.tracker_status AS s
@@ -67,6 +69,12 @@ func (s *Store) Record(ctx context.Context, checkedAt time.Time, results []Check
 		return nil
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Serialise with the tracker writers (the operator CLI's remove): a
+		// removal in progress commits first and is then skipped, a later one
+		// waits for this transaction.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, advisory.TrackersWrite); err != nil {
+			return err
+		}
 		b := &pgx.Batch{}
 		for _, r := range results {
 			var latency *int32
@@ -98,31 +106,37 @@ func (s *Store) NewestCheck(ctx context.Context) (time.Time, bool, error) {
 	return *t, true, nil
 }
 
-// Lock takes the run lock (advisory.TrackerCheck, session level) on a
-// dedicated connection and returns the function that releases it; ErrBusy
-// when another check holds it. The connection stays out of the pool for the
-// whole run.
+// Lock takes the run lock (advisory.TrackerCheck, session level) and returns
+// the function that releases it; ErrBusy when another check holds it. The
+// lock is held on a dedicated connection opened outside the pool (with the
+// pool's settings): a run lasts minutes, and a pool connection held that
+// long would be missing from the connections the pool keeps free for
+// requests beside the search slots (web-v1 §2.8).
 func (s *Store) Lock(ctx context.Context) (func(), error) {
-	conn, err := s.pool.Acquire(ctx)
+	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
 	if err != nil {
 		return nil, err
 	}
+	closeConn := func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = conn.Close(c) // ending the session releases a lock it still holds
+	}
 	var ok bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, advisory.TrackerCheck).Scan(&ok); err != nil {
-		conn.Release()
+		closeConn()
 		return nil, err
 	}
 	if !ok {
-		conn.Release()
+		closeConn()
 		return nil, ErrBusy
 	}
 	return func() {
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := conn.Exec(c, `SELECT pg_advisory_unlock($1)`, advisory.TrackerCheck); err != nil {
-			// The session would keep the lock: close it instead of returning it.
-			_ = conn.Conn().Close(c)
-		}
-		conn.Release()
+		// Unlock explicitly, so that the next run never waits for the server
+		// to notice the closed session.
+		_, _ = conn.Exec(c, `SELECT pg_advisory_unlock($1)`, advisory.TrackerCheck)
+		closeConn()
 	}, nil
 }

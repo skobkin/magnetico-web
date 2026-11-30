@@ -15,9 +15,17 @@ const (
 	// FirstDelay is the shortest wait after startup: a check never runs
 	// during startup, even when one is overdue.
 	FirstDelay = 2 * time.Minute
-	// retryDelay is the wait after a run that could not start (database
-	// unavailable); the next attempt is not a full interval away.
+	// retryDelay is the wait after a run that sent no probe (database
+	// unavailable); the next attempt is not a full interval away. A run that
+	// probed counts as a run even when its results could not be stored, so a
+	// failing database never multiplies the traffic to the trackers.
 	retryDelay = 10 * time.Minute
+	// maxClockSkew is how far in the future a stored result may lie (another
+	// host's clock) and still count for the schedule; a result further ahead
+	// is ignored, so that it cannot postpone the check by the difference.
+	maxClockSkew = 5 * time.Minute
+	// readFailed is the failure of the schedule read (the newest result).
+	readFailed = "reading the newest tracker check failed"
 	// runTimeout bounds one run: MaxTargets / concurrency rounds of probes for
 	// each attempt plus the pauses fit in it.
 	runTimeout = 2 * time.Hour
@@ -41,7 +49,9 @@ type Job struct {
 	// cycle so that waking up early never draws a later due time.
 	offset  time.Duration
 	lastRun time.Time
-	failing bool
+	// failing is the message of the failure being repeated (empty: none);
+	// each kind of failure is logged once as a warning until it ends.
+	failing string
 }
 
 // NewJob returns the scheduled check over pool.
@@ -71,9 +81,12 @@ func (j *Job) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if err == nil && j.failing == readFailed {
+			j.recovered()
+		}
 		switch {
 		case err != nil:
-			j.fail("reading the newest tracker check failed", err)
+			j.fail(readFailed, err)
 			d = retryDelay
 		case d <= 0:
 			if j.runOnce(ctx) {
@@ -90,7 +103,8 @@ func (j *Job) Run(ctx context.Context) {
 
 // untilDue is the time until the next run is due: the newest stored check or
 // the last run of this process, whichever is later, plus the cycle's
-// jittered interval; zero or less when a run is due (never checked: now).
+// jittered interval; zero or less when a run is due (never checked: now). A
+// stored check more than maxClockSkew in the future is ignored.
 func (j *Job) untilDue(ctx context.Context) (time.Duration, error) {
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	newest, ok, err := j.store.NewestCheck(c)
@@ -99,7 +113,7 @@ func (j *Job) untilDue(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	last := j.lastRun
-	if ok && newest.After(last) {
+	if ok && newest.After(last) && !newest.After(j.now().Add(maxClockSkew)) {
 		last = newest
 	}
 	if last.IsZero() {
@@ -110,7 +124,8 @@ func (j *Job) untilDue(ctx context.Context) (time.Duration, error) {
 
 // runOnce makes one run and reports whether the schedule may move on: true
 // after a recorded run and after a run skipped because another check holds
-// the lock; false when the run failed (it is tried again after retryDelay).
+// the lock; false when the run failed (it is tried again after retryDelay,
+// or, when it had already probed, an interval after it).
 func (j *Job) runOnce(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
@@ -139,17 +154,16 @@ func (j *Job) runOnce(ctx context.Context) bool {
 	if err != nil {
 		return false // cancelled: shutdown or the run timeout; nothing is recorded
 	}
+	// The trackers were probed: the next run is an interval away even if the
+	// results cannot be stored.
+	j.lastRun = j.now()
 	if err := j.store.Record(ctx, j.now(), results); err != nil {
 		if ctx.Err() == nil {
 			j.fail("tracker check results could not be stored", err)
 		}
 		return false
 	}
-	j.lastRun = j.now()
-	if j.failing {
-		j.failing = false
-		j.log.Info("tracker check recovered")
-	}
+	j.recovered()
 	var ok, failed, unchecked int
 	for _, r := range results {
 		switch r.Outcome {
@@ -166,14 +180,23 @@ func (j *Job) runOnce(ctx context.Context) bool {
 	return true
 }
 
-// fail logs a failure once per failing streak (then at debug level).
+// fail logs a failure as a warning once while it repeats (then at debug
+// level); a different failure is a new warning.
 func (j *Job) fail(msg string, err error) {
-	if j.failing {
+	if j.failing == msg {
 		j.log.Debug(msg, "error_type", errType(err))
 		return
 	}
-	j.failing = true
+	j.failing = msg
 	j.log.Warn(msg, "error_type", errType(err))
+}
+
+// recovered ends the failure being repeated, if any.
+func (j *Job) recovered() {
+	if j.failing != "" {
+		j.failing = ""
+		j.log.Info("tracker check recovered")
+	}
 }
 
 // errType names an error without its text (which may carry a DSN or a URL).

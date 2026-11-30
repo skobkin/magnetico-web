@@ -155,6 +155,68 @@ func TestUDPWithoutAPortIsInvalid(t *testing.T) {
 	}
 }
 
+// A port that url.Parse accepts but no socket can use is a deterministic
+// invalid URL, not a connection failure to retry.
+func TestOutOfRangePortsAreInvalid(t *testing.T) {
+	for _, u := range []string{"udp://127.0.0.1:99999/announce", "http://127.0.0.1:70000/announce", "https://127.0.0.1:0/announce"} {
+		if r := loopbackProber(time.Second).Probe(context.Background(), u); r.Outcome != Invalid {
+			t.Fatalf("%s: result %+v", u, r)
+		}
+	}
+}
+
+// An answer to an earlier transmission is timed from that transmission, not
+// from the latest one.
+func TestUDPLateAnswerIsTimedFromItsRequest(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	go func() {
+		buf := make([]byte, 64)
+		for n := 1; ; n++ {
+			m, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n == 1 { // answered after the second transmission (100 ms) went out
+				reply := connectReply(append([]byte(nil), buf[:m]...))
+				time.AfterFunc(250*time.Millisecond, func() { _, _ = pc.WriteTo(reply, addr) })
+			}
+		}
+	}()
+	r := loopbackProber(2*time.Second).Probe(context.Background(), "udp://"+pc.LocalAddr().String()+"/announce")
+	if r.Outcome != OK || r.Latency < 240*time.Millisecond {
+		t.Fatalf("result %+v: the answer to the first request was timed from a later one", r)
+	}
+}
+
+// When the host name has an IPv6 and an IPv4 address, a silent or refused
+// IPv6 path does not hide a tracker that answers over IPv4.
+func TestUDPFallsBackToTheOtherAddressFamily(t *testing.T) {
+	u, count := udpTracker(t, func(_ int32, req []byte) [][]byte { return [][]byte{connectReply(req)} })
+	pu, err := url.Parse(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A silent listener on the IPv6 loopback, where available (otherwise the
+	// IPv6 dial or send fails, which falls back as well).
+	if pc, err := net.ListenPacket("udp6", "[::1]:"+pu.Port()); err == nil {
+		t.Cleanup(func() { _ = pc.Close() })
+	}
+	p := loopbackProber(2 * time.Second)
+	var hosts []string
+	p.lookup = func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		hosts = append(hosts, network+" "+host)
+		return []netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	r := p.Probe(context.Background(), "udp://tracker.test:"+pu.Port()+"/announce")
+	if r.Outcome != OK || count.Load() != 1 || len(hosts) != 1 || hosts[0] != "ip tracker.test" {
+		t.Fatalf("result %+v after %d IPv4 requests, lookups %v", r, count.Load(), hosts)
+	}
+}
+
 // The production policy refuses a loopback tracker before any datagram is
 // sent.
 func TestDefaultPolicyRefusesNonGlobalAddresses(t *testing.T) {
@@ -192,9 +254,9 @@ func TestHTTPBencodedRepliesMeanATracker(t *testing.T) {
 		{http.StatusOK, "d8:intervali1800ee\n", "HTTP 200"}, // trailing bytes are tolerated
 	}
 	for _, c := range cases {
-		var gotUA, gotQuery string
+		var gotUA, gotQuery, gotURI string
 		u := httpTracker(t, func(w http.ResponseWriter, r *http.Request) {
-			gotUA, gotQuery = r.UserAgent(), r.URL.RawQuery
+			gotUA, gotQuery, gotURI = r.UserAgent(), r.URL.RawQuery, r.RequestURI
 			w.WriteHeader(c.status)
 			_, _ = w.Write([]byte(c.body))
 		})
@@ -202,8 +264,29 @@ func TestHTTPBencodedRepliesMeanATracker(t *testing.T) {
 		if r.Outcome != OK || r.Detail != c.detail || r.Latency <= 0 {
 			t.Fatalf("%q: result %+v", c.body, r)
 		}
-		if !strings.HasPrefix(gotUA, "magnetico-web/") || gotQuery != "" {
-			t.Fatalf("request: user agent %q, query %q", gotUA, gotQuery)
+		// No parameters, but an empty query: opentracker refuses an announce
+		// request without '?' with an HTML page.
+		if !strings.HasPrefix(gotUA, "magnetico-web/") || gotQuery != "" || gotURI != "/announce?" {
+			t.Fatalf("request: user agent %q, query %q, request URI %q", gotUA, gotQuery, gotURI)
+		}
+	}
+}
+
+// A dictionary whose keys are not sorted, or repeat, is still a tracker's
+// answer (clients accept such replies).
+func TestHTTPUnsortedDictionariesMeanATracker(t *testing.T) {
+	for body, detail := range map[string]string{
+		"d8:intervali1800e14:failure reason17:invalid info_hashe":     "HTTP 400, failure reason: invalid info_hash",
+		"d14:failure reason1:a14:failure reason1:be":                  "HTTP 400, failure reason: b",
+		"d5:peersld4:porti1e2:ip3:abcee8:intervali9ee":                "HTTP 400",
+		"d14:failure reason17:invalid info_hash8:intervali1800ee\r\n": "HTTP 400, failure reason: invalid info_hash",
+	} {
+		u := httpTracker(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(body))
+		})
+		if r := loopbackProber(2*time.Second).Probe(context.Background(), u); r.Outcome != OK || r.Detail != detail {
+			t.Fatalf("%q: result %+v", body, r)
 		}
 	}
 }
@@ -214,6 +297,12 @@ func TestHTTPOtherRepliesAreNotATracker(t *testing.T) {
 		"list":     "li1ee",
 		"empty":    "",
 		"oversize": "d4:junk" + fmt.Sprint(maxBody) + ":" + strings.Repeat("x", maxBody) + "e",
+		// Text that merely starts like an empty dictionary ("de…").
+		"default backend": "default backend - 404",
+		"denied":          "denied",
+		"trailing junk":   "d8:intervali1800eejunk",
+		"singleton list":  "ld14:failure reason1:xee",
+		"deep nesting":    strings.Repeat("l", 1000) + strings.Repeat("e", 1000),
 	} {
 		u := httpTracker(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
 		if r := loopbackProber(2*time.Second).Probe(context.Background(), u); r.Outcome != NotTracker {
