@@ -342,11 +342,6 @@ main {
   margin:0;
   color:var(--subtext);
 }
-.page-kicker {
-  color:var(--muted);
-  font-size:11px;
-  margin-bottom:4px;
-}
 .page-title-wrap {
   min-width:0;
 }
