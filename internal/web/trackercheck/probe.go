@@ -143,6 +143,11 @@ func (p *Prober) Probe(ctx context.Context, rawURL string) Result {
 		if !validPort(u.Port()) {
 			return Result{Outcome: Invalid, Detail: "the URL's port is out of range"}
 		}
+		if !isASCII(u.Hostname()) {
+			// Go's resolver does not convert an IDN host name to punycode, so
+			// the lookup would always fail and be retried as transient.
+			return Result{Outcome: Invalid, Detail: "non-ASCII host name; store it as punycode (xn--...)"}
+		}
 		return p.probeUDP(ctx, u)
 	case "http", "https":
 		if !validPort(u.Port()) {
@@ -153,6 +158,15 @@ func (p *Prober) Probe(ctx context.Context, rawURL string) Result {
 		return Result{Outcome: Unsupported, Detail: "WebSocket trackers are not checked"}
 	}
 	return Result{Outcome: Invalid, Detail: "unknown URL scheme"}
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // validPort reports whether a URL's port is absent or 1-65535 (url.Parse

@@ -159,6 +159,23 @@ func TestUDPWithoutAPortIsInvalid(t *testing.T) {
 	}
 }
 
+// Go's resolver does not convert an IDN host name to punycode, so a UDP URL
+// with a non-ASCII host is a deterministic invalid URL, not a DNS error to
+// retry. Nothing is resolved or sent, and the detail does not echo the host.
+func TestUDPNonASCIIHostIsInvalid(t *testing.T) {
+	p := loopbackProber(time.Second)
+	p.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Error("the host name was resolved")
+		return nil, nil
+	}
+	for _, raw := range []string{"udp://трекер.рф:1337/announce", "udp://%D1%82.example:1337/announce"} {
+		r := p.Probe(context.Background(), raw)
+		if r.Outcome != Invalid || r.Detail != "non-ASCII host name; store it as punycode (xn--...)" || r.Outcome.Transient() {
+			t.Errorf("%s: result %+v", raw, r)
+		}
+	}
+}
+
 // A port that url.Parse accepts but no socket can use is a deterministic
 // invalid URL, not a connection failure to retry.
 func TestOutOfRangePortsAreInvalid(t *testing.T) {
