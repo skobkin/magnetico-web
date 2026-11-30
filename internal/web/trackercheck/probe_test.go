@@ -405,14 +405,14 @@ func TestClassifyNamesTheCauseWithoutTheErrorText(t *testing.T) {
 	}
 }
 
+// allOutcomes lists every outcome, in the order of the schema's CHECK.
+var allOutcomes = []Outcome{OK, NotTracker, Timeout, DNSError, ConnectError, Refused, Invalid, Unsupported, Error}
+
 func TestOutcomeClasses(t *testing.T) {
-	for _, o := range Outcomes {
+	for _, o := range allOutcomes {
 		final := o == OK || o == Refused || o == Invalid || o == Unsupported
 		if o.Transient() == final {
 			t.Errorf("%s: transient %v", o, o.Transient())
-		}
-		if o.Failure() != (o != OK && o != Unsupported) {
-			t.Errorf("%s: failure %v", o, o.Failure())
 		}
 	}
 }

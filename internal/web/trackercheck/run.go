@@ -40,8 +40,11 @@ type Checked struct {
 // tracker's run; otherwise the last attempt's result is kept.
 type Runner struct {
 	Probe    func(ctx context.Context, rawURL string) Result
-	Attempts int             // 1..MaxAttempts; 0 means DefaultAttempts
-	Pauses   []time.Duration // nil means DefaultPauses
+	Attempts int // 1..MaxAttempts; 0 means DefaultAttempts
+	// Pauses configures the waits before the retries (nil means
+	// DefaultPauses); it is there to be set, for example to shorten the
+	// waits.
+	Pauses []time.Duration
 	// Retrying, when set, is told before each pause how many trackers will
 	// be probed again, in which attempt, and after how long.
 	Retrying func(attempt, trackers int, pause time.Duration)

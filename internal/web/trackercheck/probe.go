@@ -55,9 +55,6 @@ const (
 	Error        Outcome = "error"         // anything else
 )
 
-// Outcomes lists every outcome, in the order of the schema's CHECK.
-var Outcomes = []Outcome{OK, NotTracker, Timeout, DNSError, ConnectError, Refused, Invalid, Unsupported, Error}
-
 // Transient reports whether another attempt may give a different outcome.
 // Deterministic outcomes (refused, invalid, unsupported) and OK are final.
 func (o Outcome) Transient() bool {
@@ -67,10 +64,6 @@ func (o Outcome) Transient() bool {
 	}
 	return false
 }
-
-// Failure reports whether the outcome counts as a failed check: everything
-// but OK and Unsupported.
-func (o Outcome) Failure() bool { return o != OK && o != Unsupported }
 
 // Result is the outcome of one probe (or, from Runner.Check, of the last
 // attempt of a run).
