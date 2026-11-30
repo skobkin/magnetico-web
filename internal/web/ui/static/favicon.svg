@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 26">
+<style>.b{fill:#e4f6ee}.m{stroke:#087b60}@media (prefers-color-scheme:dark){.b{fill:#17342d}.m{stroke:#62cbae}}</style>
+<rect class="b" width="26" height="26" rx="7"/>
+<g class="m" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="matrix(1.118 0 0 1.118 -.42 1.26)">
+<path d="M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 1 1-4 0V3H6Z"/>
+<path d="M6 7h4M14 7h4"/>
+</g>
+</svg>
