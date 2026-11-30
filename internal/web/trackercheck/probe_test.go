@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,7 +106,8 @@ func TestUDPErrorReplyStillMeansATracker(t *testing.T) {
 		return [][]byte{append(out, "go away\x00\x1b[31m"...)}
 	})
 	r := loopbackProber(2*time.Second).Probe(context.Background(), u)
-	if r.Outcome != OK || !strings.Contains(r.Detail, "go away") || strings.ContainsAny(r.Detail, "\x00\x1b") {
+	// The remote message is not kept (it is the remote side's text).
+	if r.Outcome != OK || r.Detail != "the tracker answered with a BEP 15 error response" {
 		t.Fatalf("result %+v", r)
 	}
 }
@@ -334,9 +336,9 @@ func TestHTTPBencodedRepliesMeanATracker(t *testing.T) {
 		body   string
 		detail string
 	}{
-		{http.StatusBadRequest, "d14:failure reason17:invalid info_hashe", "HTTP 400, failure reason: invalid info_hash"},
-		{http.StatusOK, "d8:intervali1800ee", "HTTP 200"},
-		{http.StatusOK, "d8:intervali1800ee\n", "HTTP 200"}, // trailing bytes are tolerated
+		{http.StatusBadRequest, "d14:failure reason17:invalid info_hashe", "HTTP 400 with a bencoded failure reason"},
+		{http.StatusOK, "d8:intervali1800ee", "HTTP 200 with a bencoded dictionary"},
+		{http.StatusOK, "d8:intervali1800ee\n", "HTTP 200 with a bencoded dictionary"}, // trailing bytes are tolerated
 	}
 	for _, c := range cases {
 		var gotUA, gotQuery, gotURI string
@@ -361,10 +363,10 @@ func TestHTTPBencodedRepliesMeanATracker(t *testing.T) {
 // answer (clients accept such replies).
 func TestHTTPUnsortedDictionariesMeanATracker(t *testing.T) {
 	for body, detail := range map[string]string{
-		"d8:intervali1800e14:failure reason17:invalid info_hashe":     "HTTP 400, failure reason: invalid info_hash",
-		"d14:failure reason1:a14:failure reason1:be":                  "HTTP 400, failure reason: b",
-		"d5:peersld4:porti1e2:ip3:abcee8:intervali9ee":                "HTTP 400",
-		"d14:failure reason17:invalid info_hash8:intervali1800ee\r\n": "HTTP 400, failure reason: invalid info_hash",
+		"d8:intervali1800e14:failure reason17:invalid info_hashe":     "HTTP 400 with a bencoded failure reason",
+		"d14:failure reason1:a14:failure reason1:be":                  "HTTP 400 with a bencoded failure reason",
+		"d5:peersld4:porti1e2:ip3:abcee8:intervali9ee":                "HTTP 400 with a bencoded dictionary",
+		"d14:failure reason17:invalid info_hash8:intervali1800ee\r\n": "HTTP 400 with a bencoded failure reason",
 	} {
 		u := httpTracker(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -498,12 +500,73 @@ func TestOutcomeClasses(t *testing.T) {
 	}
 }
 
-func TestDetailIsPrintableAndClipped(t *testing.T) {
+func TestDetailIsClipped(t *testing.T) {
 	long := strings.Repeat("é", 3*MaxDetail)
-	if got := clipDetail(printable([]byte(long))); len([]rune(got)) != MaxDetail {
+	if got := clipDetail(long); len([]rune(got)) != MaxDetail {
 		t.Fatalf("clipped to %d runes", len([]rune(got)))
 	}
-	if got := printable([]byte("a\tb\n\x00c\xff")); got != "a b ?c?" {
-		t.Fatalf("printable = %q", got)
+}
+
+// The probe never sends announce parameters, whether the stored URL carries
+// them or a redirect target does; other query components (a private
+// tracker's passkey) are kept as written.
+func TestHTTPAnnounceParametersAreNeverSent(t *testing.T) {
+	cases := []struct{ stored, want string }{
+		{"/announce", "/announce?"},
+		{"/announce?info_hash=%AA%BB&peer_id=-XX0001-&port=6881&uploaded=0&downloaded=0&left=0&event=started&compact=1", "/announce?"},
+		{"/announce?passkey=abc%2Fdef&Info_Hash=x&numwant=50&uk=1", "/announce?passkey=abc%2Fdef&uk=1"},
+		{"/a/abc123/announce?%69nfo_hash=x&key=k&trackerid=t", "/a/abc123/announce?"},
+	}
+	for _, c := range cases {
+		var got string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r.RequestURI
+			_, _ = w.Write([]byte("d14:failure reason3:note"))
+		}))
+		r := loopbackProber(2*time.Second).Probe(context.Background(), srv.URL+c.stored)
+		srv.Close()
+		if r.Outcome != OK || got != c.want {
+			t.Errorf("%s: sent %q (want %q), result %+v", c.stored, got, c.want, r)
+		}
+	}
+
+	// A redirect target with announce parameters gets them removed as well.
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.RequestURI)
+		if r.URL.Path == "/announce" {
+			http.Redirect(w, r, "/next?passkey=p1&info_hash=%AA&peer_id=x&port=1", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("d14:failure reason3:note"))
+	}))
+	defer srv.Close()
+	if r := loopbackProber(2*time.Second).Probe(context.Background(), srv.URL+"/announce?passkey=p0"); r.Outcome != OK {
+		t.Fatalf("redirect: result %+v", r)
+	}
+	if strings.Join(requests, " ") != "/announce?passkey=p0 /next?passkey=p1" {
+		t.Fatalf("redirect: requests %q", requests)
+	}
+}
+
+// What a tracker sends back is not stored: a failure reason or an error
+// response may echo the request, passkey included.
+func TestRemoteTextIsNeverInTheDetail(t *testing.T) {
+	const secret = "passkey-0123456789abcdef"
+	u := httpTracker(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("d14:failure reason" + strconv.Itoa(len("unknown "+secret)) + ":unknown " + secret + "e"))
+	})
+	if r := loopbackProber(2*time.Second).Probe(context.Background(), u+"?passkey="+secret); r.Outcome != OK || strings.Contains(r.Detail, secret) {
+		t.Fatalf("HTTP: result %+v", r)
+	}
+	udp, _ := udpTracker(t, func(_ int32, req []byte) [][]byte {
+		out := make([]byte, 8, 64)
+		binary.BigEndian.PutUint32(out[0:4], actionError)
+		copy(out[4:8], req[12:16])
+		return [][]byte{append(out, "unknown "+secret...)}
+	})
+	if r := loopbackProber(2*time.Second).Probe(context.Background(), udp); r.Outcome != OK || strings.Contains(r.Detail, secret) {
+		t.Fatalf("UDP: result %+v", r)
 	}
 }

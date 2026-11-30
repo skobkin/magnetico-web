@@ -2,9 +2,11 @@
 // answer (issue #74, web-v1 §8.3.6): one protocol handshake per tracker, never
 // an announce for a real torrent. UDP trackers get the BEP 15 connect request
 // (at the first IPv6 and the first IPv4 address); HTTP(S) trackers get a GET of
-// the announce URL without parameters (with an empty query, "?", when it has
-// none), to which a tracker answers with a bencoded dictionary (normally a
-// "failure reason").
+// the announce URL without announce parameters (any info_hash, peer_id, port
+// and the like in the stored URL or a redirect target is removed; other
+// query components, such as a private tracker's passkey, are kept; an empty
+// query, "?", is sent when none is left), to which a tracker answers with a
+// bencoded dictionary (normally a "failure reason").
 // WebSocket trackers are not checked. Every connection goes through the egress
 // policy (internal/netpolicy), so a tracker that resolves to a private,
 // loopback or otherwise non-global address is refused without a packet.
@@ -32,7 +34,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/skobkin/magnetico-web/bencode"
 	"github.com/skobkin/magnetico-web/internal/buildinfo"
@@ -72,9 +73,10 @@ type Result struct {
 	// Latency is the time from the request that was answered to its answer;
 	// zero when nothing answered.
 	Latency time.Duration
-	// Detail is a short, classified explanation (at most MaxDetail runes). It
-	// never contains the tracker URL: a private tracker's passkey may sit in
-	// its path.
+	// Detail is a short, classified explanation (at most MaxDetail runes):
+	// fixed text and numbers only. It never contains the tracker URL or text
+	// the remote side sent (a private tracker's passkey may sit in the URL,
+	// and a failure message may echo it).
 	Detail string
 	// Attempts is the number of probes the run made (Runner.Check only).
 	Attempts int
@@ -121,11 +123,14 @@ func newProber(policy *netpolicy.Policy, timeout time.Duration) *Prober {
 			DisableKeepAlives:   true,
 			ForceAttemptHTTP2:   true,
 		},
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirects {
 				return errTooManyRedirects
 			}
-			return nil // every redirect target is dialled through the policy again
+			// The redirect target gets no announce parameters either; it is
+			// dialled through the policy again.
+			withoutAnnounceParams(req.URL)
+			return nil
 		},
 	}
 	return p
@@ -311,7 +316,8 @@ func (p *Prober) probeUDPAddr(ctx context.Context, addr netip.AddrPort) Result {
 			case action == actionConnect && n >= 16:
 				return Result{Outcome: OK, Latency: time.Since(at)}
 			case action == actionError:
-				return Result{Outcome: OK, Latency: time.Since(at), Detail: clipDetail("the tracker answered with an error: " + printable(buf[8:n]))}
+				// The message itself is not kept: it is the remote side's text.
+				return Result{Outcome: OK, Latency: time.Since(at), Detail: "the tracker answered with a BEP 15 error response"}
 			}
 			unexpected = true
 		}
@@ -349,12 +355,7 @@ func timeoutResult(unexpected bool) Result {
 
 func (p *Prober) probeHTTP(ctx context.Context, u *url.URL) Result {
 	target := *u
-	if target.RawQuery == "" {
-		// An empty query ("announce?"), still without parameters: opentracker
-		// takes a request without '?' for a bad request and answers it with an
-		// HTML page instead of its bencoded failure reason.
-		target.ForceQuery = true
-	}
+	withoutAnnounceParams(&target)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return Result{Outcome: Invalid, Detail: "the URL cannot be requested"}
@@ -375,7 +376,7 @@ func (p *Prober) probeHTTP(ctx context.Context, u *url.URL) Result {
 	if len(body) > maxBody {
 		return Result{Outcome: NotTracker, Latency: latency, Detail: fmt.Sprintf("HTTP %d with a reply larger than 64 KiB", resp.StatusCode)}
 	}
-	reason, hasReason, ok := trackerReply(body)
+	hasReason, ok := trackerReply(body)
 	if !ok {
 		what := "without a bencoded reply"
 		if bencodedNonDictionary(body) {
@@ -383,11 +384,47 @@ func (p *Prober) probeHTTP(ctx context.Context, u *url.URL) Result {
 		}
 		return Result{Outcome: NotTracker, Latency: latency, Detail: fmt.Sprintf("HTTP %d %s", resp.StatusCode, what)}
 	}
-	detail := fmt.Sprintf("HTTP %d", resp.StatusCode)
+	// The failure reason itself is not kept: it is the remote side's text,
+	// and some trackers echo the request (a passkey) in it.
+	what := "a bencoded dictionary"
 	if hasReason {
-		detail += ", failure reason: " + printable([]byte(reason))
+		what = "a bencoded failure reason"
 	}
-	return Result{Outcome: OK, Latency: latency, Detail: clipDetail(detail)}
+	return Result{Outcome: OK, Latency: latency, Detail: fmt.Sprintf("HTTP %d with %s", resp.StatusCode, what)}
+}
+
+// announceParams are the announce request's parameters (BEP 3, BEP 7, BEP 23
+// and common extensions). The probe never sends them: with an info hash, a
+// peer id and a port the request would be a real announce.
+var announceParams = map[string]bool{
+	"info_hash": true, "peer_id": true, "port": true, "uploaded": true, "downloaded": true, "left": true,
+	"corrupt": true, "redundant": true, "event": true, "ip": true, "ipv4": true, "ipv6": true, "numwant": true,
+	"key": true, "trackerid": true, "compact": true, "no_peer_id": true, "supportcrypto": true,
+	"requirecrypto": true, "cryptoport": true, "localip": true,
+}
+
+// withoutAnnounceParams removes the announce parameters from u's query (by
+// name, ignoring case), keeping every other component as it is written (a
+// private tracker's passkey, for example). When no query is left it asks for
+// an empty one ("announce?"): opentracker takes a request without '?' for a
+// bad request and answers it with an HTML page instead of its bencoded
+// failure reason.
+func withoutAnnounceParams(u *url.URL) {
+	var kept []string
+	for _, part := range strings.Split(u.RawQuery, "&") {
+		if part == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(part, "=")
+		if n, err := url.QueryUnescape(name); err == nil {
+			name = n
+		}
+		if !announceParams[strings.ToLower(name)] {
+			kept = append(kept, part)
+		}
+	}
+	u.RawQuery = strings.Join(kept, "&")
+	u.ForceQuery = u.RawQuery == ""
 }
 
 // maxReplyNesting bounds the nesting of a reply before it is decoded (the
@@ -395,26 +432,26 @@ func (p *Prober) probeHTTP(ctx context.Context, u *url.URL) Result {
 const maxReplyNesting = 16
 
 // trackerReply reports whether body is one bencoded dictionary followed by
-// nothing but white space, and returns its "failure reason" when that is a
-// string. The order of the keys is not checked: clients accept a reply
-// whose keys are not sorted, so a tracker that sends one answers.
-func trackerReply(body []byte) (reason string, hasReason, ok bool) {
+// nothing but white space, and whether it has a "failure reason" string. The
+// order of the keys is not checked: clients accept a reply whose keys are
+// not sorted, so a tracker that sends one answers.
+func trackerReply(body []byte) (hasReason, ok bool) {
 	if len(body) == 0 || body[0] != 'd' || bencode.CheckDepth(body, maxReplyNesting) != nil {
-		return "", false, false
+		return false, false
 	}
 	dec := bencode.NewDecoder(bytes.NewReader(body))
 	dec.MaxStrLen = maxBody // a declared string length is allocated before it is read
 	var dict map[string]bencode.Bytes
 	if err := dec.Decode(&dict); err != nil || len(bytes.TrimSpace(body[dec.Offset:])) != 0 {
-		return "", false, false
+		return false, false
 	}
 	if raw, found := dict["failure reason"]; found {
 		var v any
 		if bencode.Unmarshal(raw, &v) == nil {
-			reason, hasReason = v.(string)
+			_, hasReason = v.(string)
 		}
 	}
-	return reason, hasReason, true
+	return hasReason, true
 }
 
 // bencodedNonDictionary reports whether body is a bencoded value other than a
@@ -487,25 +524,6 @@ func classify(err error) Result {
 // reached a plain-HTTP port. The text is only matched, never stored.
 func isHTTPOnHTTPS(err error) bool {
 	return strings.Contains(err.Error(), "server gave HTTP response to HTTPS client")
-}
-
-// printable keeps the printable runes of a remote message, collapsing
-// whitespace, so that a tracker cannot inject control characters.
-func printable(b []byte) string {
-	var sb strings.Builder
-	for _, r := range strings.ToValidUTF8(string(b), "?") {
-		switch {
-		case unicode.IsSpace(r):
-			r = ' '
-		case !unicode.IsPrint(r):
-			r = '?'
-		}
-		sb.WriteRune(r)
-		if sb.Len() > 4*MaxDetail {
-			break
-		}
-	}
-	return strings.Join(strings.Fields(sb.String()), " ")
 }
 
 func clipDetail(s string) string {
