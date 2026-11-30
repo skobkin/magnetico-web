@@ -38,8 +38,11 @@ exception to "the web service speaks no BitTorrent" (§1.2).
 7. **Review follow-up** (owner-approved amendment of web-v1 §8.3.6, 2026-11-30):
    - HTTP: `?` is added when the URL has no query, because opentracker answers without it with an HTML page; exactly one
      bencoded dictionary followed only by white space is an answer, whatever the key order, and the nesting is bounded.
-   - UDP: the first IPv6 and the first IPv4 address are tried, one transaction id per transmission, a port outside
-     1–65535 is `invalid`, and cancellation ends a probe at once.
+   - UDP: the first IPv6 and the first IPv4 address the egress policy allows are tried, one transaction id per
+     transmission, a port outside 1–65535 or a non-ASCII host is `invalid`, and cancellation ends a probe at once.
+   - Minor follow-ups: TLS failures are `connect_error` with fixed details, sub-millisecond latency is stored as 1 ms,
+     the empty-list note goes to stderr, `--help` lists all seven columns, a non-positive interval schedules nothing,
+     the "never checked" notice points to the log, and the test-only exports `Outcomes`/`Failure` are gone.
    - Store: the run lock is held on a dedicated connection outside the request pool (the plan said a pooled one), and
      `Record` takes `advisory.TrackersWrite` first, so a removal in progress cannot roll back a whole run.
    - Job: each kind of failure warns once; a stored result more than 5 min in the future is ignored for scheduling.
