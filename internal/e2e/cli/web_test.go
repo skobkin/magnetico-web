@@ -27,11 +27,11 @@ import (
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
-// webEnv is a clean MAGNETICO_* environment plus the given variables.
-// webEnv is the environment of a test binary: no MAGNETICO_* variable of the
-// caller, the scheduled tracker check off (a test web service must never probe
-// the seeded public trackers, web-v1 §12.13), then extra; a later duplicate in
-// extra wins (os/exec keeps the last value of a key).
+// webEnv returns the environment of a test binary: the caller's environment
+// without any MAGNETICO_* variable, then MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false
+// (a test web service must never probe the seeded public trackers, web-v1
+// §12.13), then extra; a later duplicate in extra wins (os/exec keeps the last
+// value of a key).
 func webEnv(extra ...string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
