@@ -32,6 +32,9 @@ steps:
       GOFLAGS: -buildvcs=false
       GOTOOLCHAIN: local
     commands:
+      # The same commands as ci.yaml/govulncheck; its skip never applies here (no pull request).
+      - |
+        if [ "$(sh ci/changed.sh govulncheck)" = skip ]; then echo "skipped: the pull request changes no Go code and no module file"; exit 0; fi
       - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags loadtest,diag ./...
 

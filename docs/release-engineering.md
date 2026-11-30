@@ -98,6 +98,15 @@ check runs first, side by side, `test` waits for all of them, and `migration-e2e
 else) runs last. No step depends on either: Woodpecker does not document what a required dependency
 on a step left out by its `when` does.
 
+**What a pull request may skip.** `merge-target` writes the files the pull request changes (its merged state against
+the target) to `.git/ci-changed-files`, and `ci/changed.sh RULE` tells a step whether any of them can affect it: `fmt`,
+`lint`, `vet` and `build` skip when only `docs/` changes, `govulncheck` when no Go code and no module file changes,
+`native-snapshot` and `native-smoke` when nothing that goes into the archives changes (only `docs/`, test files, and
+test-only code). A skipped step logs `skipped: <why>` and succeeds, so the order above never changes. Only a pull
+request skips: a push to `master`, a tag and a manual run check everything, so a release never has a fast path and a
+wrong skip is caught on `master`. No list, an empty list, or a change to `.woodpecker/` or to the skip tools runs
+everything.
+
 **Checks that cannot safely run in a pull-request workflow.** Building and running the container image needs a
 privileged Docker daemon (the buildx plugin and a `dind` service), and pull-request code runs in `ci.yaml`. They are
 therefore **not** part of it; they run on a developer machine before a tag:

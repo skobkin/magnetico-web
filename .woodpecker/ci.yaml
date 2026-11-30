@@ -84,6 +84,10 @@ steps:
         git fetch --no-tags origin "$CI_COMMIT_TARGET_BRANCH"
         git merge --no-edit FETCH_HEAD
         git log -1 --oneline
+        # What the pull request changes against its target, for ci/changed.sh: the later
+        # steps skip a check that no changed file can affect (pull requests only).
+        git diff --no-renames --name-only FETCH_HEAD HEAD > .git/ci-changed-files
+        echo "$(wc -l < .git/ci-changed-files) changed files"
 
   # Published schema migrations are immutable: every line of a migrations/checksums.txt
   # at the merge target must still be there, in order (lines may only be appended).
@@ -109,6 +113,8 @@ steps:
       GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
+      - |
+        if [ "$(sh ci/changed.sh go)" = skip ]; then echo "skipped: the pull request changes only docs/"; exit 0; fi
       - golangci-lint fmt --diff ./...
 
   - name: lint
@@ -120,6 +126,8 @@ steps:
       GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
+      - |
+        if [ "$(sh ci/changed.sh go)" = skip ]; then echo "skipped: the pull request changes only docs/"; exit 0; fi
       - golangci-lint run ./...
 
   - name: vet
@@ -130,6 +138,8 @@ steps:
       GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
+      - |
+        if [ "$(sh ci/changed.sh go)" = skip ]; then echo "skipped: the pull request changes only docs/"; exit 0; fi
       - go vet ./...
       # The opt-in code (benchmark harness, diagnostic listener) must stay compilable.
       - go vet -tags loadtest,diag ./...
@@ -142,6 +152,8 @@ steps:
       GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
+      - |
+        if [ "$(sh ci/changed.sh go)" = skip ]; then echo "skipped: the pull request changes only docs/"; exit 0; fi
       - CGO_ENABLED=0 go build -trimpath -o /tmp/magnetico ./cmd/magnetico
       - /tmp/magnetico --version
 
@@ -273,6 +285,8 @@ steps:
       GOFLAGS: -buildvcs=false
       GOTOOLCHAIN: local
     commands:
+      - |
+        if [ "$(sh ci/changed.sh govulncheck)" = skip ]; then echo "skipped: the pull request changes no Go code and no module file"; exit 0; fi
       - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags loadtest,diag ./...
 
@@ -288,6 +302,8 @@ steps:
       GOCACHE: /woodpecker/cache/build
       GOMODCACHE: /woodpecker/cache/mod
     commands:
+      - |
+        if [ "$(sh ci/changed.sh native)" = skip ]; then echo "skipped: the pull request changes nothing that goes into the archives"; exit 0; fi
       - goreleaser check
       - goreleaser release --snapshot --clean --skip=publish
       - (cd dist && sha256sum -c checksums.txt)
@@ -300,6 +316,8 @@ steps:
       GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
     commands:
+      - |
+        if [ "$(sh ci/changed.sh native)" = skip ]; then echo "skipped: the pull request changes nothing that goes into the archives"; exit 0; fi
       - sh ci/native-smoke.sh dist
 
   # The self-tests of the administrator charts' JavaScript (internal/web/ui/jstest): plain
