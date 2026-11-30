@@ -534,8 +534,13 @@ func TestTrackerCheck(t *testing.T) {
 			t.Errorf("line %d = %q", i+1, lines[i])
 		}
 	}
-	if n, _ := probes.Load("http://192.0.2.2/announce"); *n.(*int) != 3 {
-		t.Errorf("the failing tracker was probed %d times", *n.(*int))
+	n, _ := probes.Load("http://192.0.2.2/announce")
+	count, ok := n.(*int)
+	if !ok {
+		t.Fatalf("the failing tracker was never probed (probe counter %v)", n)
+	}
+	if *count != 3 {
+		t.Errorf("the failing tracker was probed %d times", *count)
 	}
 	if p := progress.String(); !strings.Contains(p, "attempt 2 of 3") || !strings.Contains(p, "1 answered, 1 failed, 1 not checked") {
 		t.Errorf("progress:\n%s", p)
