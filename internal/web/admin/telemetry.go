@@ -116,8 +116,12 @@ func (h *Handlers) crawlerPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	view, ok := parseCrawlerView(r.URL.Query())
-	if !canonicalUUID.MatchString(id) || !ok {
+	// URL.Query() drops a malformed pair, so "?view=%zz" or "?view=details;x=1" would be served as
+	// the overview: the raw query is parsed here, and a malformed one is refused like any other
+	// parameter the page does not know.
+	q, qerr := url.ParseQuery(r.URL.RawQuery)
+	view, ok := parseCrawlerView(q)
+	if !canonicalUUID.MatchString(id) || !ok || qerr != nil {
 		h.badRequest(w, r)
 		return
 	}
@@ -270,7 +274,8 @@ func buildCrawlerDetail(c chrome, view string, d stats.CrawlerDetail, f stats.Fr
 }
 
 // groupTitle is the title of an inventory group; the groups are numbered in
-// the order of stats.TelemetryGroups (a test pins that they agree).
+// the order of stats.TelemetryGroups (stats.TestTelemetryChartGroupsFollowTheInventoryGroups
+// pins that every chart line sits in the group of its inventory metric).
 func groupTitle(g telemetry.Group) string { return telemetryTitles[stats.TelemetryGroups[g]] }
 
 // gaugeValue formats the last value of a gauge by its unit; nil is not measured.
@@ -367,7 +372,11 @@ func summaryLine(pg crawlerDetailPage) []summaryItem {
 	if pg.Connected {
 		out = append(out, summaryItem{Text: "seen " + pg.LastSeen.Text})
 	}
-	out = append(out, summaryItem{Text: "telemetry " + pg.Telemetry, Class: pg.TelemetryClass})
+	state := "telemetry " + pg.Telemetry
+	if pg.Telemetry == stats.TelemetryNone.String() {
+		state = pg.Telemetry // already "no telemetry"
+	}
+	out = append(out, summaryItem{Text: state, Class: pg.TelemetryClass})
 	if pg.HasLatest {
 		out = append(out, summaryItem{Text: "up " + pg.Uptime}, summaryItem{Text: "version " + pg.Version})
 	}

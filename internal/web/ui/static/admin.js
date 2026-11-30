@@ -446,6 +446,7 @@
     this.gran = "day";
     this.period = "";
     this.series = null;
+    this.failed = false;
     this.plots = [];
     this.status = node.querySelector(".chart-status");
     this.holder = node.querySelector(".chart-plots");
@@ -528,7 +529,10 @@
       this.notes.textContent = n;
       this.notes.hidden = !n;
     }
-    this.showBadge(alertText(alertsOf(series)));
+    var badge = alertText(alertsOf(series));
+    // the caption below sits in the body of the group: a collapsed group says it in its heading
+    if (f.stale) badge = badge ? badge + " (last known data)" : "Last known data";
+    this.showBadge(badge);
     this.showMarkerKey(markerLines(series));
   };
 
@@ -563,12 +567,20 @@
   // isClosed: a collapsed group has no width to draw in; its plots are drawn when it opens.
   Card.prototype.isClosed = function () { return !!this.details && !this.details.open; };
 
+  // redraw draws the last series again (a group opened, a theme change, a resize). Not while the
+  // group is collapsed, and not after a failed load: its error stays instead of the previous series.
+  Card.prototype.redraw = function () {
+    if (this.series && !this.failed && !this.isClosed()) this.render(this.series);
+  };
+
   Card.prototype.fail = function (status) {
+    this.failed = true;
     this.destroy();
     this.text.textContent = "";
     if (this.asof) { this.asof.textContent = ""; this.asof.hidden = true; }
     if (this.notes) { this.notes.textContent = ""; this.notes.hidden = true; }
-    this.showBadge("");
+    // the message below sits in the body of the group; a collapsed group must not look like "no problems"
+    this.showBadge(status === 404 ? "" : "Data unavailable");
     this.showMarkerKey([]);
     var msg = status === 0 ? "Could not reach the server." : problemMessage(status, this.query === "telemetry");
     this.setStatus(msg, status !== 404);
@@ -576,6 +588,7 @@
 
   Card.prototype.render = function (series) {
     this.series = series;
+    this.failed = false;
     this.destroy();
     this.text.textContent = summaryText(series);
     this.showMeta(series);
@@ -586,7 +599,7 @@
       this.next.disabled = !series.next;
       this.label.textContent = series.period;
     }
-    if (!hasData(series)) { this.setStatus(NO_DATA, false); return; }
+    if (!hasData(series)) { this.showMarkerKey([]); this.setStatus(NO_DATA, false); return; }
     this.setStatus("", false);
     if (this.isClosed()) return;
     var xs = bucketSeconds(series), colors = palette(), self2 = this, idx = 0;
@@ -666,7 +679,7 @@
     var width = Math.max(canvas.clientWidth || 320, 280);
     var xRange = [xs[0], ends[ends.length - 1]];
     var opts = {
-      width: width, height: 180,
+      width: width, height: this.query === "telemetry" ? 180 : 220,
       // the clock of every axis, tick and legend is UTC, whatever the browser's zone is
       tzDate: root.uPlot && root.uPlot.tzDate ? utcTzDate(root.uPlot) : undefined,
       scales: { x: { time: true, range: function () { return xRange; } },
@@ -724,14 +737,15 @@
   // ---- overview: sparklines and the pipeline ------------------------------------
 
   // seriesOnce asks for a series once per half minute (the server caches it for a minute): the
-  // sparklines and the pipeline share their requests. A failure is not kept.
+  // sparklines (the last hour) and the pipeline's Hour range share their requests, and choosing a
+  // range again within that time asks nothing. A failure is not kept, and only by its own entry.
   var memo = {};
   function seriesOnce(url) {
     var m = memo[url], now = Date.now();
     if (m && now - m.at < 30000) return m.p;
     var p = getJSON(url);
     memo[url] = { at: now, p: p };
-    p.catch(function () { delete memo[url]; });
+    p.catch(function () { if (memo[url] && memo[url].p === p) delete memo[url]; });
     return p;
   }
 
@@ -777,6 +791,7 @@
     var box = first(".stat-tiles");
     if (!box) return;
     var base = box.getAttribute("data-series-url") || "", byGroup = {}, order = [];
+    var note = first(".spark-note"), noteText = note ? note.textContent : "", stale = [];
     var tiles = box.querySelectorAll("[data-tile]");
     for (var i = 0; i < tiles.length; i++) {
       var g = tiles[i].getAttribute("data-group");
@@ -785,6 +800,12 @@
     }
     order.forEach(function (g) {
       seriesOnce(seriesURL(base, "telemetry", g, "hour", "")).then(function (series) {
+        // last known data is drawn but says so, with its fetch time, like a chart does
+        var caption = freshnessCaption(series.freshness);
+        if (note && caption.stale && stale.indexOf(caption.text) < 0) {
+          stale.push(caption.text);
+          note.textContent = noteText + " " + stale.join(" ");
+        }
         byGroup[g].forEach(function (tile) {
           var key = tile.getAttribute("data-tile"), line = null, holder = tile.querySelector(".spark");
           (series.lines || []).forEach(function (l) { if (l.key === key) line = l; });
@@ -795,7 +816,6 @@
           var sp = { canvas: canvas, values: (line.values || []).slice() };
           sparks.push(sp);
           drawSpark(sp);
-          var note = first(".spark-note");
           if (note) note.hidden = false;
         });
       }).catch(function () { /* decoration: the value is already on the page */ });
@@ -817,13 +837,13 @@
     });
     head.appendChild(hr);
     var tbody = el("tbody"), before = null;
-    steps.forEach(function (st) {
+    steps.forEach(function (st, i) {
       var tr = el("tr"), name = td("th", st.label);
       name.setAttribute("scope", "row");
       tr.appendChild(name);
       tr.appendChild(td("td", st.count === null ? "–" : fmtNumber(st.count), "num"));
       var share = tr.appendChild(el("td")), box = el("div", "pipeline-share"), f = shareOf(st.count, before);
-      if (before === null && st.count !== null) f = 1;
+      if (i === 0 && st.count !== null) f = 1; // the first step is the whole; after an unobserved step the share is unknown
       if (f !== null) {
         var bar = el("span", "pipeline-bar"), fill = el("span");
         fill.style.width = Math.min(100, Math.round(f * 1000) / 10) + "%";
@@ -898,12 +918,12 @@
     for (var i = 0; i < nodes.length; i++) cards.push(new Card(nodes[i]));
     cards.forEach(function (c) {
       // a group that is opened again is drawn at its real width
-      if (c.details) c.details.addEventListener("toggle", function () { if (c.series && !c.isClosed()) c.render(c.series); });
+      if (c.details) c.details.addEventListener("toggle", function () { c.redraw(); });
       c.load();
     });
   }
   function retheme() {
-    cards.forEach(function (c) { if (c.series && !c.isClosed()) c.render(c.series); });
+    cards.forEach(function (c) { c.redraw(); });
     sparks.forEach(drawSpark);
   }
 

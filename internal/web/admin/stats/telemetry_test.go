@@ -577,3 +577,28 @@ func TestTelemetryAlertLines(t *testing.T) {
 		t.Errorf("alert lines:\n got %v\nwant %v", got, want)
 	}
 }
+
+// The chart groups are numbered like the inventory's groups (telemetry.Group): the Details view
+// titles its current values by the index of a metric's group, so a reordering on either side
+// would silently mislabel them.
+func TestTelemetryChartGroupsFollowTheInventoryGroups(t *testing.T) {
+	if len(TelemetryGroups) != int(telemetry.NumGroups) {
+		t.Fatalf("%d chart groups, %d inventory groups", len(TelemetryGroups), telemetry.NumGroups)
+	}
+	for g, name := range TelemetryGroups {
+		for _, l := range telemetryGroups[name] {
+			var m telemetry.Metric
+			switch l.kind {
+			case lineRate:
+				m = telemetry.Counters[telemetry.CounterIndex(l.key)]
+			case lineGauge:
+				m = telemetry.Gauges[telemetry.GaugeIndex(l.key)]
+			default:
+				continue // counts and derived lines are not inventory metrics
+			}
+			if m.Group != telemetry.Group(g) {
+				t.Errorf("%s/%s is in inventory group %d, chart group %d", name, l.key, m.Group, g)
+			}
+		}
+	}
+}

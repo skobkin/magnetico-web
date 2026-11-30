@@ -14,7 +14,7 @@
 {{if eq .View "overview"}}
 {{template "multisession" .}}
 <section class="section-card" id="overview" aria-labelledby="overview-title"><div class="section-card-head"><div><h2 id="overview-title">Now</h2>
-{{if .HasLatest}}<p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}.{{else}}No minute without several sessions has rates yet.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured, never zero.</p>
+{{if .HasLatest}}<p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}.{{else}}No usable minute has been stored yet, so there are no rates.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured, never zero.</p>
 {{else}}<p class="subtext">Telemetry: {{.Telemetry}}.</p>{{end}}</div></div><div class="section-card-body">
 {{if .HasLatest}}<dl class="stat-tiles" data-series-url="/admin/api/crawlers/{{.ID}}/series">{{range .Tiles}}<div class="stat-tile" data-tile="{{.Key}}" data-group="{{.Group}}"><dt>{{.Label}}</dt><dd><span class="stat-value">{{.Value}}</span><span class="spark" aria-hidden="true"></span></dd></div>{{end}}</dl>
 <p class="subtext spark-note" hidden>The line under a value is the last hour.</p>
@@ -26,7 +26,7 @@
 <p class="chart-status" role="status" aria-live="polite">Loading…</p>
 <div class="pipeline-body"></div>
 <p class="chart-asof" hidden></p>
-<noscript><p class="subtext">The pipeline needs JavaScript. The Charts view shows the same counts per group.</p></noscript>
+<noscript><p class="subtext">The pipeline needs JavaScript. The Details view shows the current values.</p></noscript>
 </div></section>
 {{end}}
 
@@ -56,8 +56,8 @@
 <section class="section-card" id="registry" aria-labelledby="registry-title"><div class="section-card-head"><div><h2 id="registry-title">Registry and activity</h2></div></div><div class="section-card-body">
 <dl class="kv-grid">
 <div><dt>Id</dt><dd><code>{{.ID}}</code></dd></div>
-<div><dt>State</dt><dd><span class="status {{.StateClass}}">{{.State}}</span>{{if .Disabled}} since {{.Disabled}}{{end}}</dd></div>
-<div><dt>Registered</dt><dd>{{.Created}}</dd></div>
+<div><dt>State</dt><dd><span class="status {{.StateClass}}">{{.State}}</span>{{if .Disabled}} since {{.Disabled}} UTC{{end}}</dd></div>
+<div><dt>Registered</dt><dd>{{.Created}} UTC</dd></div>
 {{if .Connected}}
 <div><dt>Last seen</dt><dd><span class="tip" title="{{.LastSeen.Title}}">{{.LastSeen.Text}}</span></dd></div>
 <div><dt>Last address</dt><dd>{{.LastIP}}</dd></div>
@@ -92,7 +92,7 @@
 </dl>
 </div></section>
 
-<section class="section-card wide" id="current" aria-labelledby="current-title"><div class="section-card-head"><div><h2 id="current-title">Current values</h2><p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}; counters without activity are omitted.{{else}}There are no rates: no minute without several sessions has been stored yet.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured in the last report, never zero.</p></div></div><div class="section-card-body">
+<section class="section-card wide" id="current" aria-labelledby="current-title"><div class="section-card-head"><div><h2 id="current-title">Current values</h2><p class="subtext">{{if .RatesAt}}Rates are per second over the minute {{.RatesAt}}; counters without activity are omitted.{{else}}There are no rates: no usable minute has been stored yet.{{end}} Other values are from the last report ({{.ReportedAt}}). A dash means not measured in the last report, never zero.</p></div></div><div class="section-card-body">
 <div class="group-grid">{{range .Current}}<div><h3 class="subhead">{{.Title}}</h3>
 <dl class="kv-grid">{{range .Items}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl></div>{{end}}</div>
 </div></section>

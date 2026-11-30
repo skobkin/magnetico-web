@@ -125,7 +125,7 @@ func TestCrawlerPagePrivacyAndContent(t *testing.T) {
 		viewOverview: {"DHT results", "12.5/s", "several sessions"},
 		viewCharts:   {"data-query=\"telemetry\"", "/admin/api/crawlers/" + crawlerUUID + "/series", "several sessions"},
 		viewDetails: {"reporting", "0.8.0", "63b2585c", "linux/amd64", "12.5/s", "1.0 GiB", "behind the database clock",
-			"several sessions", "203.0.113.7"},
+			"several sessions", "203.0.113.7", "2026-01-01 00:00 UTC"},
 	} {
 		page := renderCrawler(t, view, detail())
 		for _, w := range want {
@@ -137,9 +137,6 @@ func TestCrawlerPagePrivacyAndContent(t *testing.T) {
 			t.Errorf("view %s: its sub-tab is not the current page", view)
 		}
 		body := section(t, page, map[string]string{viewOverview: "overview", viewCharts: "charts", viewDetails: "telemetry"}[view])
-		if view == viewDetails {
-			body = body[:strings.Index(body, `id="configuration"`)]
-		}
 		if m := addressLike.FindString(body); m != "" {
 			t.Errorf("view %s: the telemetry sections contain %q", view, m)
 		}
@@ -163,7 +160,7 @@ func TestCrawlerPagePrivacyAndContent(t *testing.T) {
 	d.Telemetry = stats.CrawlerTelemetry{State: stats.TelemetryUnavailable, Problem: "The web database role lacks privileges on the crawler telemetry tables"}
 	for _, view := range []string{viewOverview, viewCharts, viewDetails} {
 		page := renderCrawler(t, view, d)
-		if view != viewDetails && !strings.Contains(page, "lacks privileges on the crawler telemetry tables") {
+		if !strings.Contains(page, "lacks privileges on the crawler telemetry tables") {
 			t.Errorf("view %s does not say why telemetry is unavailable", view)
 		}
 		if strings.Contains(page, "data-chart=") || strings.Contains(page, "data-tile=") {
@@ -213,7 +210,8 @@ func TestCrawlerPageRefusesAnUnknownView(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
 	Install(srv, stats.NewService(nil), data.New(nil))
-	for _, q := range []string{"?view=other", "?view=charts&view=details", "?x=1"} {
+	for _, q := range []string{"?view=other", "?view=charts&view=details", "?x=1",
+		"?view=charts&%zz", "?view=%zz", "?view=details;x=1", "?view=charts&view=%zz"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org/admin/crawlers/"+crawlerUUID+q, nil)
 		req.RemoteAddr = "203.0.113.9:1"
 		rec := httptest.NewRecorder()
@@ -355,5 +353,19 @@ func TestCrawlerPageNumericBoundaries(t *testing.T) {
 	l.ClockSkewMs = telemetry.ClockSkewMax
 	if page := renderCrawler(t, viewDetails, d); !strings.Contains(page, "30092 days ahead of the database clock") {
 		t.Error("the largest positive skew")
+	}
+}
+
+// A crawler that never reported has the state "no telemetry": the summary line names it once.
+func TestSummaryLineNamesTheTelemetryStateOnce(t *testing.T) {
+	d := detail()
+	d.Telemetry = stats.CrawlerTelemetry{State: stats.TelemetryNone}
+	pg := buildCrawlerDetail(chrome{Tabs: tabs("crawlers"), Tab: "crawlers", IsAdmin: true}, viewOverview, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
+	var texts []string
+	for _, it := range pg.Summary {
+		texts = append(texts, it.Text)
+	}
+	if got := strings.Join(texts, " | "); !strings.Contains(got, "no telemetry") || strings.Contains(got, "telemetry no telemetry") {
+		t.Errorf("summary line: %s", got)
 	}
 }
