@@ -106,8 +106,11 @@ the target) to `.git/ci-changed-files`, and `ci/changed.sh RULE` tells a step wh
 test-only code). `test` runs only the packages the pull request can affect (`ci/affected`): the changed packages, every
 package importing changed code, the end-to-end tests of a binary built from changed code, and the tests that read the
 changed files from outside their own directory, declared in `ci/test-readers.txt` (a repository check fails when a test
-reads outside its directory and its package is not declared there). A change to `docs/` alone runs the repository
-checks only. A skipped step logs `skipped: <why>` and succeeds, so the order above never changes. Only a pull
+reads outside its directory and its package is not declared there). The tests that ask `go list` for another package's
+import graph (the layering checks of `internal/web` and `internal/ingest/stats`) run for every change, since imports
+cannot show what they inspect; the same check fails when such a test's package is not declared. `migration-e2e` follows
+the same selection: it runs when `internal/e2e/cli` is selected. A change to `docs/` alone runs the repository checks
+and the layering checks only. A skipped step logs `skipped: <why>` and succeeds, so the order above never changes. Only a pull
 request skips: a push to `master`, a tag and a manual run check everything, so a release never has a fast path and a
 wrong skip is caught on `master`. No list, an empty list, a change to `.woodpecker/`, `go.mod`/`go.sum` or the skip
 tools, or a changed file that is in no Go package and matches no line of `ci/test-readers.txt` runs everything.

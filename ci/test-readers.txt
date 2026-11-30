@@ -6,7 +6,8 @@
 #   PATTERN PACKAGE...     tests that read the matching files from outside their own
 #                          directory (documents, other packages' testdata, vendored files,
 #                          whole-tree scans)
-#   @always PACKAGE...     tests that read the whole repository: run for every change
+#   @always PACKAGE...     tests that read the whole repository, or ask `go list` for the
+#                          import graph of other packages: run for every change
 #   @binary MAIN TEST...   tests that build and run the main package MAIN: affected when
 #                          anything MAIN is built from is affected
 #   @all PATTERN...        a change here can affect anything: every package
@@ -17,14 +18,19 @@
 # this; master, tags and manual runs test everything.
 #
 # internal/repocheck's TestTestReadersAreDeclared fails when a test reads a path outside
-# its directory (a "../" path or the module root) or builds a binary, and its package is
-# not declared here. When it fails, add the files that test reads, with its package.
+# its directory (a "../" path or the module root), builds a binary, or runs `go list`, and
+# its package is not declared here (for `go list`: @always, or the tests of an @binary). When it fails, add the files that test reads, with its package.
 
 @all go.mod go.sum .woodpecker/** ci/go-test.sh ci/changed.sh ci/skip-allowlist.txt
 
 # The repository checks read the workflows, the scripts, the documents, the Dockerfile,
 # the release configuration and the source tree.
 @always internal/repocheck
+
+# Layering checks that ask `go list -deps` for the import graph of other packages
+# (internal/web: of ./internal/web/...; internal/ingest/stats: of the crawler's DHT path).
+# Imports cannot show that, so they run for every change; both are cheap.
+@always internal/web internal/ingest/stats
 
 # The binaries the end-to-end tests build.
 @binary cmd/magnetico internal/e2e internal/e2e/cli
