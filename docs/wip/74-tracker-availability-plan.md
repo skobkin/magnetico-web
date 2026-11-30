@@ -71,7 +71,7 @@ Behaviour by scheme:
 - `Load` (trackers LEFT JOIN status).
 - `Record(ctx, results)`: one transaction that upserts each row, sets `last_ok_at` on `ok`, increments or resets `consecutive_failures`, and leaves both untouched for `unsupported`.
 - `NewestCheck(ctx)` for scheduling.
-- `TryRunLock`: a session-level `pg_try_advisory_lock` on a dedicated pooled connection, held for the whole run, so the scheduled job and the CLI never overlap.
+- `TryRunLock`: a session-level `pg_try_advisory_lock` on a dedicated connection (implemented outside the pool after review; see the report), held for the whole run, so the scheduled job and the CLI never overlap.
 
 ### `job.go`
 

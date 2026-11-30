@@ -27,12 +27,24 @@ exception to "the web service speaks no BitTorrent" (§1.2).
 4. `TrackerCheckOn` is the parsed switch, so the zero value of an options literal that skips validation runs **no** scheduled check. Code paths that construct options by hand therefore never probe.
 5. The job re-reads the stored results after every wait, with one jittered interval per cycle (`ce3aa6e1`). The first
    version ran a check after a failed read of the schedule even when the last check was recent, and it did not notice
-   a `web tracker check` run during its wait. A failed run is retried after 10 min and does not count as a run.
+   a `web tracker check` run during its wait. A run that fails before it probes is retried after 10 min and does not
+   count as a run; a run that probed counts even when its results cannot be stored (review follow-up), so a database
+   that refuses writes does not make the job probe every tracker every few minutes.
 6. Added beyond the plan:
    - the trackers row of `docs/operator-statistics.md`;
    - an outbound-traffic note in `docs/container.md`;
    - the schema-migration e2e tests now follow the release's web migrations (`laterIDs`) instead of assuming the baseline alone;
    - the RC2 adoption unit test accepts the objects of later migrations.
+7. **Review follow-up** (owner-approved amendment of web-v1 §8.3.6, 2026-11-30):
+   - HTTP: `?` is added when the URL has no query, because opentracker answers without it with an HTML page; exactly one
+     bencoded dictionary followed only by white space is an answer, whatever the key order, and the nesting is bounded.
+   - UDP: the first IPv6 and the first IPv4 address are tried, one transaction id per transmission, a port outside
+     1–65535 is `invalid`, and cancellation ends a probe at once.
+   - Store: the run lock is held on a dedicated connection outside the request pool (the plan said a pooled one), and
+     `Record` takes `advisory.TrackersWrite` first, so a removal in progress cannot roll back a whole run.
+   - Job: each kind of failure warns once; a stored result more than 5 min in the future is ignored for scheduling.
+   - `ci/image-smoke.sh` and the 09B browser harness start the web service with the check off; the boundary test also
+     forbids `metadata` (the peer-wire handshake).
 
 ## 3. Verification
 
