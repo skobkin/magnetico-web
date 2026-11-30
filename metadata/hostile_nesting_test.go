@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,7 +67,8 @@ func hostilePayload(kind string, depth int) []byte {
 		// a "file tree" directory filled with file entries to about
 		// MAX_METADATA_SIZE under depth single-entry directories; each file
 		// entry nests two more levels, so depth 252 is the deepest chain
-		// that bencode.CheckDepth lets through
+		// that bencode.CheckDepth lets through. The v1 layer (one 1-byte
+		// file) is valid, so only a complete decode passes validation.
 		b.WriteString("d9:file tree")
 		b.WriteString(strings.Repeat("d1:a", depth))
 		b.WriteString("d")
@@ -76,9 +78,23 @@ func hostilePayload(kind string, depth int) []byte {
 		}
 		b.WriteString("e")
 		b.WriteString(strings.Repeat("e", depth))
-		b.WriteString("4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
+		b.WriteString("6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
 	}
 	return b.Bytes()
+}
+
+// raceEnabled reports whether this test binary was built with -race.
+func raceEnabled() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "-race" {
+			return s.Value == "true"
+		}
+	}
+	return false
 }
 
 // TestHostileNestingChild is the child half; it only runs when re-executed by
@@ -145,19 +161,24 @@ func TestHostileNesting(t *testing.T) {
 		kind  string
 		depth int
 		deep  bool // must be rejected as over-deep
+		valid bool // must be decoded completely and accepted
 	}{
-		{"unknown-list", 200, false},
-		{"unknown-list", 257, true},
-		{"unknown-list", 100_000, true},
-		{"unknown-list", 4_000_000, true},
-		{"unknown-dict", 1_000_000, true},
-		{"file-tree", 200, false},
-		{"file-tree", 1_000, true},
-		{"file-tree", 10_000, true},
-		{"file-tree", 100_000, true},
-		{"file-tree-wide", 0, false},
-		{"file-tree-wide", 252, false},
+		{"unknown-list", 200, false, false},
+		{"unknown-list", 257, true, false},
+		{"unknown-list", 100_000, true, false},
+		{"unknown-list", 4_000_000, true, false},
+		{"unknown-dict", 1_000_000, true, false},
+		{"file-tree", 200, false, false},
+		{"file-tree", 1_000, true, false},
+		{"file-tree", 10_000, true, false},
+		{"file-tree", 100_000, true, false},
+		{"file-tree-wide", 0, false, true},
+		{"file-tree-wide", 252, false, true},
 	}
+	// The race detector slows the 10 MiB decodes several-fold, close to the
+	// budget on a loaded runner; the plain suite enforces it, and
+	// hostileTimeout still stops CPU exhaustion under -race.
+	budgeted := !raceEnabled()
 	for _, c := range cases {
 		o := runHostile(t, c.kind, c.depth)
 		first := ""
@@ -173,11 +194,14 @@ func TestHostileNesting(t *testing.T) {
 			t.Errorf("%s depth=%d: process crashed or exceeded %v\n%s", c.kind, c.depth, hostileTimeout, first)
 			continue
 		}
-		if o.wall > 5*time.Second {
+		if budgeted && o.wall > 5*time.Second {
 			t.Errorf("%s depth=%d: took %v", c.kind, c.depth, o.wall)
 		}
 		if got := strings.Contains(o.out, "deep=true"); got != c.deep {
 			t.Errorf("%s depth=%d: rejected-as-too-deep = %v, want %v", c.kind, c.depth, got, c.deep)
+		}
+		if c.valid && !strings.Contains(o.out, "err=false") {
+			t.Errorf("%s depth=%d: rejected, want a complete decode\n%s", c.kind, c.depth, first)
 		}
 	}
 }

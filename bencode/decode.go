@@ -542,6 +542,7 @@ func (d *Decoder) readOneValue() bool {
 		if b >= '0' && b <= '9' {
 			start := d.buf.Len() - 1
 			d.readUntil(':')
+			// Adapted from tgragnato/magnetico commit fc91ebed.
 			length, err := strconv.ParseInt(string(d.buf.Bytes()[start:]), 10, 64)
 			checkForIntParseError(err, d.Offset-1)
 
@@ -579,7 +580,7 @@ func (d *Decoder) parseUnmarshaler(v reflect.Value) bool {
 	m := v.Interface().(Unmarshaler)
 	err := m.UnmarshalBencode(d.buf.Bytes())
 	if err != nil {
-		panic(&UnmarshalerError{v.Type(), err})
+		panic(&UnmarshalerError{Type: v.Type(), Err: err})
 	}
 	return true
 }
@@ -597,8 +598,9 @@ func (d *Decoder) parseValue(v reflect.Value) (bool, error) {
 		v = v.Elem()
 	}
 
+	// Adapted from tgragnato/magnetico commit 4bc0471c.
 	if s, ok := asStreamUnmarshaler(v); ok {
-		return d.parseStream(s, v)
+		return d.parseStream(s)
 	}
 
 	if d.parseUnmarshaler(v) {

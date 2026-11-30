@@ -15,10 +15,13 @@ const smallKeyLen = 512
 
 // StreamUnmarshaler is an optional alternative to Unmarshaler. The Decoder hands the type a Stream
 // positioned at the start of its value, so it can be decoded in place without first buffering the
-// whole value. It takes precedence over Unmarshaler.
+// whole value. It takes precedence over Unmarshaler, also when it is promoted from an embedded field.
+// On success the method must have consumed exactly one complete value: the Decoder does not check.
 type StreamUnmarshaler interface {
 	UnmarshalBencodeStream(*Stream) error
 }
+
+var streamUnmarshalerType = reflect.TypeFor[StreamUnmarshaler]()
 
 // Stream gives a StreamUnmarshaler error-returning, reflection-free access to the Decoder input.
 type Stream struct {
@@ -77,9 +80,17 @@ func (s *Stream) NextKey() (key string, ok bool, err error) {
 	return string(b), true, nil
 }
 
-// Decode decodes the next value into v, as Decoder.Decode does.
+// Decode decodes the next value into v, as Decoder.Decode does. The value lies inside the one being
+// streamed, so running out of input is always an unexpected EOF.
 func (s *Stream) Decode(v any) error {
-	return s.d.Decode(v)
+	// A raw value captured for an Unmarshaler stays in the buffer, and integer and interface parses
+	// append to it without resetting it first.
+	s.d.buf.Reset()
+	err := s.d.Decode(v)
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 func (d *Decoder) nextByte() (byte, error) {
@@ -100,7 +111,8 @@ func (d *Decoder) readStringLength(first byte) (int, error) {
 	if first < '0' || first > '9' {
 		return 0, &SyntaxError{Offset: start, What: fmt.Errorf("expected string, got %+q", first)}
 	}
-	maxLen := d.getMaxStrLen()
+	// The length is returned as an int, so the limit must also fit one on 32-bit platforms.
+	maxLen := min(d.getMaxStrLen(), math.MaxInt)
 	n := int64(first - '0')
 	for {
 		b, err := d.nextByte()
@@ -126,22 +138,26 @@ func (d *Decoder) readStringLength(first byte) (int, error) {
 	}
 }
 
+// Matches on the static type, as parseUnmarshaler does, never on the value an interface holds. Checking
+// the type first also keeps Interface from boxing a copy of every value the Decoder parses.
 func asStreamUnmarshaler(v reflect.Value) (StreamUnmarshaler, bool) {
-	if v.CanInterface() {
-		if s, ok := v.Interface().(StreamUnmarshaler); ok {
-			return s, true
-		}
+	if v.Kind() == reflect.Interface || !v.CanInterface() {
+		return nil, false
 	}
-	if v.CanAddr() {
-		if s, ok := v.Addr().Interface().(StreamUnmarshaler); ok {
-			return s, true
-		}
+	t := v.Type()
+	if t.Implements(streamUnmarshalerType) {
+		s, ok := v.Interface().(StreamUnmarshaler)
+		return s, ok
+	}
+	if v.CanAddr() && reflect.PointerTo(t).Implements(streamUnmarshalerType) {
+		s, ok := v.Addr().Interface().(StreamUnmarshaler)
+		return s, ok
 	}
 	return nil, false
 }
 
 // Same contract as parseValue: false means the end marker was found and nothing was decoded.
-func (d *Decoder) parseStream(s StreamUnmarshaler, v reflect.Value) (bool, error) {
+func (d *Decoder) parseStream(s StreamUnmarshaler) (bool, error) {
 	b, err := d.r.ReadByte()
 	if err != nil {
 		return false, err
@@ -154,7 +170,7 @@ func (d *Decoder) parseStream(s StreamUnmarshaler, v reflect.Value) (bool, error
 		return false, err
 	}
 	if err := s.UnmarshalBencodeStream(&Stream{d}); err != nil {
-		return false, &UnmarshalerError{v.Type(), err}
+		return false, &UnmarshalerError{Type: reflect.TypeOf(s), Err: err, Method: "UnmarshalBencodeStream"}
 	}
 	return true, nil
 }

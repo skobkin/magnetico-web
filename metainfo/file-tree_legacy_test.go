@@ -26,13 +26,14 @@ func legacyUnmarshalFileTree(b []byte, strictDirs bool) (FileTree, error) {
 }
 
 // errLegacyStrict marks input that the strict variant of the legacy parser
-// refuses: a directory that is not a dict (the decoder unwraps one-element
-// lists, so the legacy parser accepted "l<dict>e"), or a repeated key in a
-// directory (the legacy map kept, and validated, only the last value).
-var errLegacyStrict = errors.New("legacy file tree: non-dict directory or repeated key")
+// refuses: a directory that is not a dict or a directory key that is not a
+// byte string (the decoder unwraps one-element lists, so the legacy parser
+// accepted "l<dict>e" as a directory and "l<string>e" as a key), or a repeated
+// key in a directory (the legacy map kept, and validated, only the last value).
+var errLegacyStrict = errors.New("legacy file tree: non-dict directory, non-string key or repeated key")
 
 func legacyParseFileTree(ft *FileTree, b []byte, strictDirs bool) error {
-	if strictDirs && (len(b) == 0 || b[0] != 'd' || !legacyDictKeysUnique(b)) {
+	if strictDirs && (len(b) == 0 || b[0] != 'd' || !legacyDictKeysStrict(b)) {
 		return errLegacyStrict
 	}
 	var dir map[string]bencode.Bytes
@@ -56,14 +57,19 @@ func legacyParseFileTree(ft *FileTree, b []byte, strictDirs bool) error {
 	return nil
 }
 
-// legacyDictKeysUnique reports whether the dict b repeats a key; malformed
-// input reports true and is left to the parser.
-func legacyDictKeysUnique(b []byte) bool {
+// legacyDictKeysStrict reports whether every key of the dict b is a byte
+// string and unique; input malformed in any other way reports true and is
+// left to the parser.
+func legacyDictKeysStrict(b []byte) bool {
 	dec := bencode.NewDecoder(bytes.NewReader(b[1:]))
 	seen := make(map[string]bool)
 	for {
-		if off := 1 + int(dec.Offset); off >= len(b) || b[off] == 'e' {
+		off := 1 + int(dec.Offset)
+		if off >= len(b) || b[off] == 'e' {
 			return true
+		}
+		if b[off] < '0' || b[off] > '9' {
+			return false
 		}
 		var key string
 		if dec.Decode(&key) != nil {
@@ -82,8 +88,8 @@ func legacyDictKeysUnique(b []byte) bool {
 
 // Whatever the linear parser accepts, the legacy parser accepted, with the
 // same tree: no silent normalisation of peer-supplied metadata. The linear
-// parser rejects more only in the errLegacyStrict classes, both outside
-// BEP 3/52 (dict keys are unique, file tree nodes are dicts).
+// parser rejects more only in the errLegacyStrict classes, all outside
+// BEP 3/52 (dict keys are unique byte strings, file tree nodes are dicts).
 func FuzzFileTreeLegacyEquivalence(f *testing.F) {
 	matches, err := filepath.Glob(filepath.FromSlash("testdata/*.torrent"))
 	if err != nil {
@@ -117,6 +123,7 @@ func FuzzFileTreeLegacyEquivalence(f *testing.F) {
 		"", "e", "i1e", "le", "d", "d1:a", "d1:adeee", "d5:abe", "dex", // malformed
 		"di1ed0:d6:lengthi1eeee",                          // non-string key
 		"ldee", "d1:aldeee", "d1:alld0:d6:lengthi1eeeeee", // one-element lists as directories
+		"dl1:aedee", "dl0:ed6:lengthi1eee", "d1:adl1:bed0:d6:lengthi1eeeee", // one-element lists as keys
 		"d0:d6:lengthi01ee0:d6:lengthi1eee", // invalid repeated properties
 		"d1:ad1:ai1ee1:adee",                // invalid repeated directory
 	} {
@@ -137,7 +144,7 @@ func FuzzFileTreeLegacyEquivalence(f *testing.F) {
 		}
 		if wantErr == nil {
 			// Rejecting what the legacy parser accepted is allowed only for
-			// the two documented classes of non-conforming input.
+			// the documented classes of non-conforming input.
 			if _, strictErr := legacyUnmarshalFileTree(b, true); !errors.Is(strictErr, errLegacyStrict) {
 				t.Fatalf("input %q: linear error %v, legacy accepted %+v", b, gotErr, want)
 			}

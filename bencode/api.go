@@ -87,14 +87,21 @@ func (e *MarshalerError) Error() string {
 }
 
 // A non-nil error was returned after calling UnmarshalBencode on a type which
-// implements the Unmarshaler interface.
+// implements the Unmarshaler interface, or UnmarshalBencodeStream on a type
+// which implements the StreamUnmarshaler interface.
 type UnmarshalerError struct {
 	Type reflect.Type
 	Err  error
+	// Method names the method that failed; empty means UnmarshalBencode.
+	Method string
 }
 
 func (e *UnmarshalerError) Error() string {
-	return "bencode: error calling UnmarshalBencode for type " + e.Type.String() + ": " + e.Err.Error()
+	method := e.Method
+	if method == "" {
+		method = "UnmarshalBencode"
+	}
+	return "bencode: error calling " + method + " for type " + e.Type.String() + ": " + e.Err.Error()
 }
 
 //----------------------------------------------------------------------------

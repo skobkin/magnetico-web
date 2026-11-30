@@ -170,6 +170,7 @@ go test -fuzz='^Fuzz$'        -fuzztime=10m ./bencode
 go test -fuzz=FuzzInterfaceRoundTrip -fuzztime=10m ./bencode
 go test -fuzz=FuzzCheckDepth  -fuzztime=10m ./bencode
 go test -fuzz='^Fuzz$'        -fuzztime=10m ./metainfo
+go test -fuzz=FuzzFileTreeLegacyEquivalence -fuzztime=10m ./metainfo
 
 # Diagnostic build (never shipped): serves goroutine/heap/pool statistics as JSON on a loopback address
 go build -tags diag -o magnetico-diag ./cmd/magnetico
