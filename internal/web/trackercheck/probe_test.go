@@ -2,9 +2,13 @@ package trackercheck
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -353,6 +357,30 @@ func TestWebSocketTrackersAreNotChecked(t *testing.T) {
 	}
 }
 
+// An https:// URL on a plain-HTTP port is a failed handshake, not an
+// unexpected error; a certificate the client does not trust is named apart.
+// The fixed details never echo the URL or host.
+func TestHTTPSFailuresAreConnectErrors(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(plain.Close)
+	tlsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	tlsSrv.Config.ErrorLog = log.New(io.Discard, "", 0) // the expected handshake failure
+	tlsSrv.StartTLS()
+	t.Cleanup(tlsSrv.Close)
+	cases := []struct {
+		name, url, detail string
+	}{
+		{"plain HTTP port", "https://" + plain.Listener.Addr().String() + "/announce", "TLS handshake failed (not an HTTPS server?)"},
+		{"untrusted certificate", tlsSrv.URL + "/announce", "the TLS certificate was not accepted"},
+	}
+	for _, c := range cases {
+		r := loopbackProber(2*time.Second).Probe(context.Background(), c.url)
+		if r.Outcome != ConnectError || r.Detail != c.detail {
+			t.Errorf("%s: result %+v, want %s %q", c.name, r, ConnectError, c.detail)
+		}
+	}
+}
+
 func TestClassifyNamesTheCauseWithoutTheErrorText(t *testing.T) {
 	secret := "https://private.example.org/0123456789abcdef/announce"
 	cases := []struct {
@@ -364,6 +392,9 @@ func TestClassifyNamesTheCauseWithoutTheErrorText(t *testing.T) {
 		{&url.Error{Op: "Get", URL: secret, Err: fmt.Errorf("dial: %w", netpolicy.ErrRefused)}, Refused},
 		{&url.Error{Op: "Get", URL: secret, Err: context.DeadlineExceeded}, Timeout},
 		{&net.OpError{Op: "dial", Err: errors.New("weird")}, ConnectError},
+		{&url.Error{Op: "Get", URL: secret, Err: errors.New("http: server gave HTTP response to HTTPS client")}, ConnectError},
+		{&url.Error{Op: "Get", URL: secret, Err: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}}, ConnectError},
+		{&url.Error{Op: "Get", URL: secret, Err: &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}}, ConnectError},
 		{errors.New(secret), Error},
 	}
 	for _, c := range cases {

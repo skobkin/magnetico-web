@@ -423,6 +423,7 @@ func classify(err error) Result {
 	var unknownAuth x509.UnknownAuthorityError
 	var hostErr x509.HostnameError
 	var recordErr tls.RecordHeaderError
+	var alertErr tls.AlertError
 	switch {
 	case errors.Is(err, netpolicy.ErrRefused):
 		return Result{Outcome: Refused, Detail: "the address is refused by the egress policy (not globally reachable)"}
@@ -449,9 +450,9 @@ func classify(err error) Result {
 	case errors.Is(err, syscall.ENETUNREACH):
 		return Result{Outcome: ConnectError, Detail: "network unreachable"}
 	case errors.As(err, &certErr), errors.As(err, &unknownAuth), errors.As(err, &hostErr):
-		return Result{Outcome: ConnectError, Detail: "the TLS certificate is not valid"}
-	case errors.As(err, &recordErr):
-		return Result{Outcome: ConnectError, Detail: "the TLS handshake failed"}
+		return Result{Outcome: ConnectError, Detail: "the TLS certificate was not accepted"}
+	case errors.As(err, &recordErr), errors.As(err, &alertErr), isHTTPOnHTTPS(err):
+		return Result{Outcome: ConnectError, Detail: "TLS handshake failed (not an HTTPS server?)"}
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return Result{Outcome: ConnectError, Detail: "the connection was closed early"}
 	}
@@ -460,6 +461,12 @@ func classify(err error) Result {
 		return Result{Outcome: ConnectError, Detail: "the connection failed"}
 	}
 	return Result{Outcome: Error, Detail: "unexpected error"}
+}
+
+// isHTTPOnHTTPS reports net/http's untyped error for an https:// URL that
+// reached a plain-HTTP port. The text is only matched, never stored.
+func isHTTPOnHTTPS(err error) bool {
+	return strings.Contains(err.Error(), "server gave HTTP response to HTTPS client")
 }
 
 // printable keeps the printable runes of a remote message, collapsing
