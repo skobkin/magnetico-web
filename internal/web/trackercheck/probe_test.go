@@ -238,6 +238,70 @@ func TestUDPFallsBackToTheOtherAddressFamily(t *testing.T) {
 	}
 }
 
+// denyingProber returns a prober whose policy allows everything but the
+// listed loopback addresses, and whose resolver returns addrs for any host.
+func denyingProber(timeout time.Duration, addrs []netip.Addr, denied ...string) *Prober {
+	var deny []netip.Prefix
+	for _, d := range denied {
+		deny = append(deny, netip.MustParsePrefix(d))
+	}
+	p := newProber(netpolicy.New(netpolicy.Options{AllowNonGlobal: true, Deny: deny}), timeout)
+	p.udpWait = 100 * time.Millisecond
+	p.lookup = func(context.Context, string, string) ([]netip.Addr, error) { return addrs, nil }
+	return p
+}
+
+// listenLoopback2 serves BEP 15 on 127.0.0.2 and returns its port and the
+// request counter.
+func listenLoopback2(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("no 127.0.0.2 on this host: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var count atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			count.Add(1)
+			_, _ = pc.WriteTo(connectReply(buf[:n]), addr)
+		}
+	}()
+	_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
+	return port, &count
+}
+
+// A refused address in front of an allowed one does not hide the allowed
+// one: the policy is applied before the first address of a family is picked.
+func TestUDPSkipsAddressesThePolicyRefuses(t *testing.T) {
+	port, count := listenLoopback2(t)
+	p := denyingProber(2*time.Second, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}, "127.0.0.1/32")
+	r := p.Probe(context.Background(), "udp://tracker.test:"+port+"/announce")
+	if r.Outcome != OK || count.Load() != 1 {
+		t.Fatalf("result %+v after %d requests", r, count.Load())
+	}
+}
+
+// When the policy refuses every address the result is "refused" and nothing
+// is sent.
+func TestUDPAllAddressesRefusedIsRefused(t *testing.T) {
+	port, count := listenLoopback2(t)
+	p := denyingProber(2*time.Second, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}, "127.0.0.0/24")
+	r := p.Probe(context.Background(), "udp://tracker.test:"+port+"/announce")
+	if r.Outcome != Refused || r.Detail != refusedResult.Detail {
+		t.Fatalf("result %+v", r)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if count.Load() != 0 {
+		t.Fatalf("the fake tracker received %d datagrams", count.Load())
+	}
+}
+
 // The production policy refuses a loopback tracker before any datagram is
 // sent.
 func TestDefaultPolicyRefusesNonGlobalAddresses(t *testing.T) {

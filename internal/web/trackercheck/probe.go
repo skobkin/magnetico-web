@@ -80,6 +80,9 @@ type Result struct {
 	Attempts int
 }
 
+// refusedResult is the result for an address the egress policy refuses.
+var refusedResult = Result{Outcome: Refused, Detail: "the address is refused by the egress policy (not globally reachable)"}
+
 // Probe limits.
 const (
 	DefaultTimeout = 15 * time.Second
@@ -186,11 +189,12 @@ const (
 	actionError   = 3
 )
 
-// probeUDP probes the first IPv6 and the first IPv4 address of the tracker,
-// in the resolver's order, one after the other within the probe timeout. A
-// UDP "dial" sends nothing, so the dialer cannot notice a dead address and
-// fall back to the other family by itself; probing both keeps a broken path
-// of one family from marking a tracker dead that clients reach over the other.
+// probeUDP probes the first allowed IPv6 and the first allowed IPv4 address of
+// the tracker, in the resolver's order, one after the other within the probe
+// timeout. A UDP "dial" sends nothing, so the dialer cannot notice a dead
+// address and fall back to the other family by itself; probing both keeps a
+// broken path of one family from marking a tracker dead that clients reach
+// over the other.
 func (p *Prober) probeUDP(ctx context.Context, u *url.URL) Result {
 	if u.Port() == "" {
 		return Result{Outcome: Invalid, Detail: "a UDP tracker URL needs a port"}
@@ -200,9 +204,12 @@ func (p *Prober) probeUDP(ctx context.Context, u *url.URL) Result {
 	if err != nil {
 		return classify(err)
 	}
-	targets := udpTargets(addrs)
-	if len(targets) == 0 {
+	if len(addrs) == 0 {
 		return Result{Outcome: DNSError, Detail: "the host name has no address"}
+	}
+	targets := udpTargets(addrs, p.policy)
+	if len(targets) == 0 {
+		return refusedResult
 	}
 	end, _ := ctx.Deadline()
 	var res Result
@@ -222,11 +229,17 @@ func (p *Prober) probeUDP(ctx context.Context, u *url.URL) Result {
 	return res
 }
 
-// udpTargets picks the first IPv6 and the first IPv4 address, in order.
-func udpTargets(addrs []netip.Addr) []netip.Addr {
+// udpTargets picks the first IPv6 and the first IPv4 address that the policy
+// allows, in order; an address it refuses is skipped, as the HTTP dialer
+// skips it, so that a public address behind a private one is still probed.
+// The dial goes through the policy's ControlContext as well.
+func udpTargets(addrs []netip.Addr, policy *netpolicy.Policy) []netip.Addr {
 	var out []netip.Addr
 	var v4, v6 bool
 	for _, a := range addrs {
+		if !policy.Allowed(a) {
+			continue
+		}
 		switch a = a.Unmap(); {
 		case a.Is4() && !v4:
 			v4 = true
@@ -433,7 +446,7 @@ func classify(err error) Result {
 	var alertErr tls.AlertError
 	switch {
 	case errors.Is(err, netpolicy.ErrRefused):
-		return Result{Outcome: Refused, Detail: "the address is refused by the egress policy (not globally reachable)"}
+		return refusedResult
 	case errors.As(err, &dnsErr):
 		switch {
 		case dnsErr.IsNotFound:
