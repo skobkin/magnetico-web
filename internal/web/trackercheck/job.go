@@ -26,6 +26,9 @@ const (
 	maxClockSkew = 5 * time.Minute
 	// readFailed is the failure of the schedule read (the newest result).
 	readFailed = "reading the newest tracker check failed"
+	// lockLost is the failure of a run whose run lock's session ended: it
+	// stops and records nothing, as another check may hold the lock now.
+	lockLost = "tracker check stopped: its database session (the run lock) was lost; nothing was recorded"
 	// runTimeout bounds one run: MaxTargets / concurrency rounds of probes for
 	// each attempt plus the pauses fit in it.
 	runTimeout = 2 * time.Hour
@@ -134,7 +137,7 @@ func (j *Job) runOnce(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 	started := j.now()
-	unlock, err := j.store.Lock(ctx)
+	lock, err := j.store.Lock(ctx)
 	if errors.Is(err, ErrBusy) {
 		j.lastRun = started
 		j.log.Info("tracker check skipped: another check is running")
@@ -146,7 +149,8 @@ func (j *Job) runOnce(ctx context.Context) bool {
 		}
 		return false
 	}
-	defer unlock()
+	defer lock.Release()
+	ctx = lock.Context()
 	targets, err := j.store.Targets(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -155,14 +159,24 @@ func (j *Job) runOnce(ctx context.Context) bool {
 		return false
 	}
 	results, err := j.runner.Check(ctx, targets)
+	if lock.Lost() {
+		// Probes were sent: like a run whose results could not be stored, it
+		// counts for the schedule.
+		j.lastRun = j.now()
+		j.fail(lockLost, ErrLockLost)
+		return false
+	}
 	if err != nil {
 		return false // cancelled: shutdown or the run timeout; nothing is recorded
 	}
 	// The trackers were probed: the next run is an interval away even if the
 	// results cannot be stored.
 	j.lastRun = j.now()
-	if err := j.store.Record(ctx, j.now(), results); err != nil {
-		if ctx.Err() == nil {
+	if err := lock.Record(ctx, j.now(), results); err != nil {
+		switch {
+		case lock.Lost():
+			j.fail(lockLost, err)
+		case ctx.Err() == nil:
 			j.fail("tracker check results could not be stored", err)
 		}
 		return false

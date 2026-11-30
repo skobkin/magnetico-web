@@ -3,6 +3,7 @@ package trackercheck
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,12 +14,25 @@ import (
 // ErrBusy is returned by Store.Lock when another check holds the run lock.
 var ErrBusy = errors.New("another tracker check is running")
 
-// Store reads the tracker list and records check results in
-// magnetico_web.tracker_status (one row per tracker: the latest result, the
-// last success and the number of consecutive failed runs).
-type Store struct{ pool *pgxpool.Pool }
+// ErrLockLost is the cause of a RunLock's context when the database session
+// that held the run lock ended (a terminated backend, a server restart, a
+// broken connection): another check may hold the lock now, so the run stops
+// and records nothing.
+var ErrLockLost = errors.New("the database session holding the tracker check lock was lost")
 
-func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+// lockCheckEvery is how often a held run lock's session is checked.
+const lockCheckEvery = 30 * time.Second
+
+// Store reads the tracker list and takes the run lock, under which a run's
+// results are recorded in magnetico_web.tracker_status (one row per tracker:
+// the latest result, the last success and the number of consecutive failed
+// runs).
+type Store struct {
+	pool      *pgxpool.Pool
+	lockCheck time.Duration // how often a held lock's session is checked
+}
+
+func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, lockCheck: lockCheckEvery} }
 
 // Targets returns the tracker list in order (at most MaxTargets).
 func (s *Store) Targets(ctx context.Context) ([]Target, error) {
@@ -62,13 +76,19 @@ ON CONFLICT (tracker_id) DO UPDATE SET
         WHEN EXCLUDED.outcome = 'unsupported' THEN s.consecutive_failures
         ELSE s.consecutive_failures + 1 END`
 
-// Record stores the results of one run, checked at checkedAt, in one
-// transaction.
-func (s *Store) Record(ctx context.Context, checkedAt time.Time, results []Checked) error {
+// beginner is a connection or a pool.
+type beginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// record stores the results of one run, checked at checkedAt, in one
+// transaction on db. Runs record through RunLock.Record, on the session that
+// holds the run lock.
+func record(ctx context.Context, db beginner, checkedAt time.Time, results []Checked) error {
 	if len(results) == 0 {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		// Serialise with the tracker writers (the operator CLI's remove): a
 		// removal in progress commits first and is then skipped, a later one
 		// waits for this transaction.
@@ -107,37 +127,117 @@ func (s *Store) NewestCheck(ctx context.Context) (time.Time, bool, error) {
 	return *t, true, nil
 }
 
-// Lock takes the run lock (advisory.TrackerCheck, session level) and returns
-// the function that releases it; ErrBusy when another check holds it. The
-// lock is held on a dedicated connection opened outside the pool (with the
-// pool's settings): a run lasts minutes, and a pool connection held that
-// long would be missing from the connections the pool keeps free for
-// requests beside the search slots (web-v1 §2.8).
-func (s *Store) Lock(ctx context.Context) (func(), error) {
+// Lock takes the run lock (advisory.TrackerCheck, session level); ErrBusy
+// when another check holds it. The lock is held on a dedicated connection
+// opened outside the pool (with the pool's settings): a run lasts minutes,
+// and a pool connection held that long would be missing from the connections
+// the pool keeps free for requests beside the search slots (web-v1 §2.8).
+//
+// The run uses the lock's Context, which ends with the cause ErrLockLost when
+// the lock's session is found gone (it is checked every lockCheck), and
+// records through RunLock.Record, on that same session: a session that has
+// ended cannot record, so a run never records after losing the lock, even
+// before the check notices.
+func (s *Store) Lock(ctx context.Context) (*RunLock, error) {
 	conn, err := pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig.Copy())
 	if err != nil {
 		return nil, err
 	}
-	closeConn := func() {
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = conn.Close(c) // ending the session releases a lock it still holds
-	}
 	var ok bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, advisory.TrackerCheck).Scan(&ok); err != nil {
-		closeConn()
+		closeConn(conn)
 		return nil, err
 	}
 	if !ok {
-		closeConn()
+		closeConn(conn)
 		return nil, ErrBusy
 	}
-	return func() {
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		// Unlock explicitly, so that the next run never waits for the server
-		// to notice the closed session.
-		_, _ = conn.Exec(c, `SELECT pg_advisory_unlock($1)`, advisory.TrackerCheck)
-		closeConn()
-	}, nil
+	l := &RunLock{conn: conn, watched: make(chan struct{})}
+	l.ctx, l.cancel = context.WithCancelCause(ctx)
+	go l.watch(s.lockCheck)
+	return l, nil
+}
+
+// RunLock is a held run lock.
+type RunLock struct {
+	mu      sync.Mutex // the connection serves one query at a time
+	conn    *pgx.Conn
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	watched chan struct{} // closed when watch returns
+}
+
+// Context is the run's context: Lock's context, ended with the cause
+// ErrLockLost when the lock's session is lost.
+func (l *RunLock) Context() context.Context { return l.ctx }
+
+// Lost reports whether the run lock was found lost.
+func (l *RunLock) Lost() bool { return errors.Is(context.Cause(l.ctx), ErrLockLost) }
+
+// watch checks the lock's session every interval until the run ends. A
+// session that is alive still holds its session-level lock; one that does not
+// answer within the timeout is taken for lost (pgx closes a connection whose
+// query was abandoned, which ends the session and its lock in any case).
+func (l *RunLock) watch(every time.Duration) {
+	defer close(l.watched)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-t.C:
+		}
+		l.mu.Lock()
+		// Not ended by the run's end: a ping cut short would close the
+		// connection and look like a loss.
+		c, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 10*time.Second)
+		err := l.conn.Ping(c)
+		cancel()
+		l.mu.Unlock()
+		if err != nil {
+			l.cancel(ErrLockLost)
+			return
+		}
+	}
+}
+
+// Record stores the results of the run, checked at checkedAt, in one
+// transaction on the lock's session; ErrLockLost once the lock was found
+// lost, and an error from the connection when its session has ended.
+func (l *RunLock) Record(ctx context.Context, checkedAt time.Time, results []Checked) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.Lost() {
+		return ErrLockLost
+	}
+	err := record(ctx, l.conn, checkedAt, results)
+	if err != nil && l.conn.IsClosed() {
+		// The session ended (pgx closes the connection on a fatal error or a
+		// broken link), and with it the lock: nothing was committed.
+		l.cancel(ErrLockLost)
+		return errors.Join(ErrLockLost, err)
+	}
+	return err
+}
+
+// Release releases the lock and closes its connection.
+func (l *RunLock) Release() {
+	l.cancel(context.Canceled)
+	<-l.watched
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Unlock explicitly, so that the next run never waits for the server to
+	// notice the closed session.
+	_, _ = l.conn.Exec(c, `SELECT pg_advisory_unlock($1)`, advisory.TrackerCheck)
+	closeConn(l.conn)
+}
+
+// closeConn closes conn; ending the session releases a lock it still holds.
+func closeConn(conn *pgx.Conn) {
+	c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = conn.Close(c)
 }

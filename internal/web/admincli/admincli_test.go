@@ -550,11 +550,11 @@ func TestTrackerCheck(t *testing.T) {
 		t.Fatalf("recorded %d rows with %d failures: %v", recorded, failures, err)
 	}
 
-	unlock, err := e.Checks.Lock(ctx)
+	lock, err := e.Checks.Lock(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
+	defer lock.Release()
 	var ce *CommandError
 	if err := TrackerCheck(ctx, e, 1); !errors.As(err, &ce) || !strings.Contains(err.Error(), "another tracker check is running") {
 		t.Fatalf("concurrent check: %v", err)

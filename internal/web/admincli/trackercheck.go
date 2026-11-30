@@ -11,6 +11,10 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
 )
 
+// errLockLost is TrackerCheck's error when the session holding the run lock
+// ends during the run.
+var errLockLost = cmdErr("the database session holding the tracker check lock was lost; nothing was recorded")
+
 // TrackerCheck implements `magnetico web tracker check`: it checks every
 // tracker now (web-v1 §8.3.6), records the results for the administrator
 // trackers page, as the scheduled check does, and prints one line per
@@ -22,14 +26,17 @@ func TrackerCheck(ctx context.Context, e *Env, attempts int) error {
 	if progress == nil {
 		progress = io.Discard
 	}
-	unlock, err := e.Checks.Lock(ctx)
+	lock, err := e.Checks.Lock(ctx)
 	if errors.Is(err, trackercheck.ErrBusy) {
 		return cmdErr("another tracker check is running (the web service's scheduled check or another command); try again later")
 	}
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer lock.Release()
+	// The run stops, and records nothing, when the session holding the lock
+	// is lost: another check may hold the lock then.
+	ctx = lock.Context()
 	targets, err := e.Checks.Targets(ctx)
 	if err != nil {
 		return err
@@ -44,10 +51,16 @@ func TrackerCheck(ctx context.Context, e *Env, attempts int) error {
 		_, _ = fmt.Fprintf(progress, "%d tracker(s) did not answer; attempt %d of %d in %s\n", trackers, attempt, attempts, pause)
 	}
 	results, err := runner.Check(ctx, targets)
+	if lock.Lost() {
+		return errLockLost
+	}
 	if err != nil {
 		return err
 	}
-	if err := e.Checks.Record(ctx, time.Now(), results); err != nil {
+	if err := lock.Record(ctx, time.Now(), results); err != nil {
+		if lock.Lost() {
+			return errLockLost
+		}
 		return err
 	}
 	var ok, failed, unchecked int

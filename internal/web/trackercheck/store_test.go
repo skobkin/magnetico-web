@@ -94,6 +94,17 @@ func (e *dbEnv) exec(sql string, args ...any) {
 	}
 }
 
+// lockAndRecord records results as a run does: under the run lock, on its
+// session.
+func lockAndRecord(s *Store, at time.Time, results []Checked) error {
+	lock, err := s.Lock(bg)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return lock.Record(bg, at, results)
+}
+
 type statusRow struct {
 	checkedAt time.Time
 	outcome   string
@@ -135,7 +146,7 @@ func TestStoreRecordsStreaksAsTheRuntimeRole(t *testing.T) {
 		for i, o := range outcomes {
 			res = append(res, Checked{Target: targets[i], Result: Result{Outcome: o, Latency: 42 * time.Millisecond, Detail: string(o), Attempts: 2}})
 		}
-		if err := s.Record(bg, at, res); err != nil {
+		if err := lockAndRecord(s, at, res); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,7 +177,7 @@ func TestStoreRecordsStreaksAsTheRuntimeRole(t *testing.T) {
 	}
 
 	// A result without latency or detail stores NULLs.
-	if err := s.Record(bg, t1, []Checked{{Target: targets[0], Result: Result{Outcome: Timeout, Attempts: 1}}}); err != nil {
+	if err := lockAndRecord(s, t1, []Checked{{Target: targets[0], Result: Result{Outcome: Timeout, Attempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := e.status(e.ids[0]); r.latency != nil || r.detail != nil || r.failures != 3 {
@@ -174,7 +185,7 @@ func TestStoreRecordsStreaksAsTheRuntimeRole(t *testing.T) {
 	}
 
 	// A latency under 1 ms is stored as 1 ms, not 0.
-	if err := s.Record(bg, t1, []Checked{{Target: targets[0], Result: Result{Outcome: OK, Latency: 300 * time.Microsecond, Attempts: 1}}}); err != nil {
+	if err := lockAndRecord(s, t1, []Checked{{Target: targets[0], Result: Result{Outcome: OK, Latency: 300 * time.Microsecond, Attempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := e.status(e.ids[0]); r.latency == nil || *r.latency != 1 {
@@ -192,7 +203,7 @@ func TestRemovedTrackersLoseTheirStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}, {Target: targets[1], Result: Result{Outcome: OK, Attempts: 1}}}
-	if err := s.Record(bg, time.Now(), all); err != nil {
+	if err := lockAndRecord(s, time.Now(), all); err != nil {
 		t.Fatal(err)
 	}
 	role := "op_" + pgtest.RandomSuffix()
@@ -215,7 +226,7 @@ func TestRemovedTrackersLoseTheirStatus(t *testing.T) {
 		t.Fatal("the removed tracker kept its status row")
 	}
 	e.exec(`DELETE FROM magnetico_web.trackers WHERE id = $1`, e.ids[1])
-	if err := s.Record(bg, time.Now(), all); err != nil {
+	if err := lockAndRecord(s, time.Now(), all); err != nil {
 		t.Fatalf("recording removed trackers: %v", err)
 	}
 	var n int
@@ -227,19 +238,19 @@ func TestRemovedTrackersLoseTheirStatus(t *testing.T) {
 func TestLockIsExclusive(t *testing.T) {
 	e := newDB(t)
 	s := NewStore(e.runtime)
-	unlock, err := s.Lock(bg)
+	lock, err := s.Lock(bg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Lock(bg); !errors.Is(err, ErrBusy) {
 		t.Fatalf("second lock: %v", err)
 	}
-	unlock()
+	lock.Release()
 	again, err := s.Lock(bg)
 	if err != nil {
 		t.Fatalf("lock after unlock: %v", err)
 	}
-	again()
+	again.Release()
 }
 
 func testJob(e *dbEnv, probe func(context.Context, string) Result) *Job {
@@ -266,7 +277,7 @@ func TestJobSchedulesFromTheNewestCheck(t *testing.T) {
 	targets, _ := j.store.Targets(bg)
 	record := func(i int, at time.Time) {
 		t.Helper()
-		if err := j.store.Record(bg, at, []Checked{{Target: targets[i], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
+		if err := lockAndRecord(j.store, at, []Checked{{Target: targets[i], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -342,7 +353,7 @@ func TestJobWaitsForAResultRecordedElsewhere(t *testing.T) {
 		return Result{Outcome: OK}
 	})
 	targets, _ := j.store.Targets(bg)
-	if err := j.store.Record(bg, time.Now(), []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
+	if err := lockAndRecord(j.store, time.Now(), []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(bg, 300*time.Millisecond)
@@ -356,11 +367,11 @@ func TestJobSkipsARunWhileAnotherCheckHoldsTheLock(t *testing.T) {
 		t.Error("probed while another check held the lock")
 		return Result{Outcome: OK}
 	})
-	unlock, err := NewStore(e.owner).Lock(bg)
+	lock, err := NewStore(e.owner).Lock(bg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
+	defer lock.Release()
 	if !j.runOnce(bg) {
 		t.Fatal("a skipped run is reported as a failure: the job would retry soon")
 	}
@@ -386,7 +397,7 @@ func TestRecordSkipsATrackerRemovedDuringTheTransaction(t *testing.T) {
 	for _, tg := range targets {
 		all = append(all, Checked{Target: tg, Result: Result{Outcome: OK, Attempts: 1}})
 	}
-	if err := s.Record(bg, time.Now(), all); err != nil {
+	if err := lockAndRecord(s, time.Now(), all); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := e.owner.Begin(bg)
@@ -401,7 +412,7 @@ func TestRecordSkipsATrackerRemovedDuringTheTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- s.Record(bg, time.Now(), all) }()
+	go func() { done <- lockAndRecord(s, time.Now(), all) }()
 	time.Sleep(200 * time.Millisecond)
 	select {
 	case err := <-done:
@@ -499,5 +510,94 @@ func TestJobRunWithoutPositiveIntervalDoesNothing(t *testing.T) {
 		if got := buf.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "not scheduled") {
 			t.Errorf("interval %v: log %q", interval, got)
 		}
+	}
+}
+
+// killLockSession terminates the backend that holds the run lock, as a
+// server restart, an administrator or a broken link would end it.
+func (e *dbEnv) killLockSession() {
+	e.t.Helper()
+	var n int
+	if err := e.owner.QueryRow(bg, `SELECT count(pg_terminate_backend(pid)) FROM pg_locks
+WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1`,
+		advisory.TrackerCheck).Scan(&n); err != nil || n != 1 {
+		e.t.Fatalf("terminated %d lock sessions: %v", n, err)
+	}
+}
+
+// A run lock whose session ends ends the run's context with ErrLockLost,
+// refuses to record, and leaves the lock free for another check.
+func TestLockLossEndsTheRun(t *testing.T) {
+	e := newDB(t)
+	s := NewStore(e.runtime)
+	s.lockCheck = 20 * time.Millisecond
+	targets, err := s.Targets(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := s.Lock(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	e.killLockSession()
+	select {
+	case <-lock.Context().Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the lost lock was not noticed")
+	}
+	if !errors.Is(context.Cause(lock.Context()), ErrLockLost) || !lock.Lost() {
+		t.Fatalf("cause %v", context.Cause(lock.Context()))
+	}
+	if err := lock.Record(bg, time.Now(), []Checked{{Target: targets[0], Result: Result{Outcome: OK, Attempts: 1}}}); !errors.Is(err, ErrLockLost) {
+		t.Fatalf("Record after the loss: %v", err)
+	}
+	if _, ok := e.status(e.ids[0]); ok {
+		t.Fatal("recorded after the lock was lost")
+	}
+	other, err := NewStore(e.runtime).Lock(bg)
+	if err != nil {
+		t.Fatalf("the lost lock is not free: %v", err)
+	}
+	other.Release()
+}
+
+// A scheduled run whose lock session ends records nothing: whether the loss
+// is noticed during the probes (the run is cancelled) or only when the
+// results are written (the ended session cannot write them).
+func TestJobRecordsNothingAfterLosingTheLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		check time.Duration
+	}{{"noticed while probing", 20 * time.Millisecond}, {"noticed when recording", time.Hour}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDB(t)
+			var killed atomic.Bool
+			j := testJob(e, func(ctx context.Context, _ string) Result {
+				if killed.CompareAndSwap(false, true) {
+					e.killLockSession()
+				}
+				if tc.check < time.Hour {
+					<-ctx.Done() // the run is cancelled once the loss is noticed
+				}
+				return Result{Outcome: OK}
+			})
+			j.store.lockCheck = tc.check
+			var buf bytes.Buffer
+			j.log = slog.New(slog.NewTextHandler(&buf, nil))
+			if j.runOnce(bg) {
+				t.Fatal("a run that lost its lock is reported as recorded")
+			}
+			var n int
+			if err := e.owner.QueryRow(bg, `SELECT count(*) FROM magnetico_web.tracker_status`).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("%d rows recorded after the lock was lost (%v)", n, err)
+			}
+			if !strings.Contains(buf.String(), "the run lock) was lost") {
+				t.Errorf("log %q", buf.String())
+			}
+			if j.lastRun.IsZero() {
+				t.Error("a run that probed does not count for the schedule")
+			}
+		})
 	}
 }
