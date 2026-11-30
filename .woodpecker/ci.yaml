@@ -29,8 +29,8 @@
 # Order: every light check runs side by side first; test then runs alone on the agent, and
 # migration-e2e or race (never both) alone after it.
 # The migration end-to-end tests run inside test outside pull requests; a pull request
-# skips them there and runs them in migration-e2e only when it changes the migration code
-# or what it is built on (the step's path filter).
+# skips them there and runs them in migration-e2e only when ci/affected selects their
+# package, internal/e2e/cli.
 when:
   - event: push
     branch: master
@@ -216,33 +216,17 @@ steps:
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/test.json
 
   # The end-to-end tests of the offline migrator (crash and resume, lost commits, source
-  # drift, lock exclusion, the binary smoke tests): the slowest tests of the suite, and
-  # only migration code and what it is built on can change their outcome. A pull request
-  # runs them here, only when such a path changes; every other event runs them inside
-  # test (master runs them after the merge either way). They run after test, which runs
-  # after everything else: alone on the agent. Nothing depends on this step. The -run
-  # pattern is the test step's -skip pattern.
+  # drift, lock exclusion, the binary smoke tests): part of internal/e2e/cli. A pull
+  # request runs them here when ci/affected selects that package, the same selection test
+  # makes (./... when it cannot tell); every other event runs them inside test, or race
+  # for a push. If ci/affected fails, the answer is not "skip": they run. They run after
+  # test, which runs after everything else: alone on the agent. Nothing depends on this
+  # step. The -run pattern is the test step's -skip pattern.
   - name: migration-e2e
     image: golang:1.27.4-alpine
     depends_on: [test]
     when:
       - event: pull_request
-        path:
-          include:
-            - 'internal/migration/**'
-            - 'internal/app/**'
-            - 'cmd/magnetico/**'
-            - 'opflags/**'
-            - 'persistence/**'
-            - 'internal/schemamig/**'
-            - 'codec/**'
-            - 'internal/pgtest/**'
-            - 'internal/testkit/**'
-            - 'internal/e2e/cli/migrate_*'
-            - 'internal/e2e/cli/pgmain_test.go'
-            - 'go.mod'
-            - 'go.sum'
-            - '.woodpecker/ci.yaml'
     environment:
       GOCACHE: /woodpecker/cache/build
       GOMODCACHE: /woodpecker/cache/mod
@@ -250,6 +234,8 @@ steps:
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
     commands:
+      - |
+        if [ "$(go run ./ci/affected -has ./internal/e2e/cli)" = skip ]; then echo "skipped: the pull request does not affect internal/e2e/cli (ci/affected)"; exit 0; fi
       - sh ci/go-test.sh migration -p 3 -count=1 -timeout 20m -run '^(TestFault|TestImportWithReadOnlySourceRole|TestMigrateTorrentsBinarySmoke|TestMigrateVerifyRetryBinarySmoke|TestMigrateExportCleanupBinarySmoke)' ./internal/e2e/cli
       - go run ./ci/skipcensus --slowest 10 < /tmp/migration.json
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/migration.json

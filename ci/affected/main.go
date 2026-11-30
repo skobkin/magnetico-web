@@ -1,7 +1,11 @@
 // Command affected prints the Go packages whose tests a pull request can affect, one
 // ./path per line, or the single line ./... when it cannot tell.
 //
-//	go run ./ci/affected [-changed .git/ci-changed-files] [-readers ci/test-readers.txt]
+//	go run ./ci/affected [-changed .git/ci-changed-files] [-readers ci/test-readers.txt] [-has PKG]
+//
+// With -has, it prints "run" when the selection includes the package PKG (./... included
+// every package) and "skip" otherwise: a step that runs part of PKG's tests asks this, so
+// that it follows the same selection as the test step.
 //
 // The changed files are the list merge-target writes (the pull request's merged state
 // against its target). A changed file affects:
@@ -42,9 +46,18 @@ func main() {
 	changed := flag.String("changed", ".git/ci-changed-files", "the list of changed files, one path per line")
 	readers := flag.String("readers", "ci/test-readers.txt", "the readers file")
 	root := flag.String("root", ".", "the module root")
+	has := flag.String("has", "", "print run or skip: whether the selection includes this package")
 	flag.Parse()
 	pkgs, why := affected(*root, *changed, *readers)
 	fmt.Fprintln(os.Stderr, "affected:", why)
+	if *has != "" {
+		if includes(pkgs, *has) {
+			fmt.Println("run")
+		} else {
+			fmt.Println("skip")
+		}
+		return
+	}
 	for _, p := range pkgs {
 		fmt.Println(p)
 	}
@@ -52,6 +65,18 @@ func main() {
 
 // all is the answer when the tool cannot tell.
 var all = []string{"./..."}
+
+// includes reports whether a selection tests the package pkg (a path from the module
+// root, with or without the leading ./): every selection that cannot tell (./...) does.
+func includes(pkgs []string, pkg string) bool {
+	pkg = "./" + strings.TrimPrefix(path.Clean(strings.TrimPrefix(pkg, "./")), "./")
+	for _, p := range pkgs {
+		if p == "./..." || p == pkg {
+			return true
+		}
+	}
+	return false
+}
 
 type rule struct {
 	pattern *regexp.Regexp

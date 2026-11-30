@@ -588,8 +588,8 @@ func TestNoWorkflowRequestsPrivilegedExecution(t *testing.T) {
 // Every gate of the project is in the verification workflow, and all of them run for every
 // event except two (owner decision): race never runs for a pull request (it does for
 // master, tags, so that a release waits for it, and manual runs), and a pull request
-// skips the migration end-to-end tests in test and runs them in migration-e2e only when it
-// changes migration paths (every other event runs them inside test).
+// skips the migration end-to-end tests in test and runs them in migration-e2e only when
+// ci/affected selects internal/e2e/cli (every other event runs them inside test).
 func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	w := load(t, "ci.yaml")
 	conditional := map[string]bool{"migration-e2e": true, "race": true}
@@ -609,29 +609,23 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	if ev := events(w.step(t, "migration-e2e")["when"]); len(ev) != 1 || !ev["pull_request"] {
 		t.Errorf("ci.yaml/migration-e2e must run for pull requests only (other events run the tests in test): %v", ev)
 	}
-	// race never runs for a pull request; migration-e2e only behind its path filter, and
-	// then for the migration code at least.
+	// race never runs for a pull request. migration-e2e runs for every pull request and asks
+	// ci/affected first: it follows the selection test makes, which knows what the binary is
+	// built from, not a hand-kept path list that drifts from it.
 	for _, e := range w.step(t, "race")["when"].([]any) {
 		if events(e.(map[string]any))["pull_request"] {
 			t.Error("ci.yaml/race must not run for a pull request")
 		}
 	}
 	for _, e := range w.step(t, "migration-e2e")["when"].([]any) {
-		m := e.(map[string]any)
-		if !events(m)["pull_request"] {
-			continue
+		if m := e.(map[string]any); m["path"] != nil {
+			t.Errorf("ci.yaml/migration-e2e has a path filter: it must follow ci/affected instead: %v", m["path"])
 		}
-		if m["path"] == nil {
-			t.Error("ci.yaml/migration-e2e runs for every pull request: it must have a path filter")
-		} else {
-			// The legacy migrate commands run on the schema migration runner
-			// (their operational schema step and the borrowed run lock).
-			for _, p := range []string{"internal/migration/**", "internal/schemamig/**"} {
-				if !strings.Contains(text(m), p) {
-					t.Errorf("ci.yaml/migration-e2e's path filter must include %s: %v", p, m["path"])
-				}
-			}
-		}
+	}
+	mcmds := toStrings(w.step(t, "migration-e2e")["commands"])
+	ask := regexp.MustCompile(`^if \[ "\$\(go run \./ci/affected -has \./internal/e2e/cli\)" = skip \]; then echo "skipped: [^"\n]*"; exit 0; fi\n?$`)
+	if len(mcmds) == 0 || !ask.MatchString(mcmds[0]) {
+		t.Errorf("ci.yaml/migration-e2e must first skip itself when ci/affected does not select internal/e2e/cli: %q", mcmds)
 	}
 	// Nothing waits on a step that a when filter can leave out: Woodpecker does not document
 	// what a required dependency on a filtered-out step does.

@@ -120,6 +120,40 @@ func TestAffectedFailsSafe(t *testing.T) {
 	}
 }
 
+// -has: a step that runs part of a package's tests (migration-e2e: part of
+// internal/e2e/cli) follows the same selection, and runs whenever the selection cannot tell.
+func TestHas(t *testing.T) {
+	root := fixture(t, readers)
+	for _, c := range []struct {
+		name    string
+		changed []string
+		want    bool
+	}{
+		{"what the binary is built from", []string{"lib/lib.go"}, true},
+		{"an embedded file of it", []string{"lib/static/a.js"}, true},
+		{"the package's own test file", []string{"e2e/e2e_test.go"}, true},
+		{"another package's test", []string{"lib/lib_test.go"}, false},
+		{"a document", []string{"docs/guide.md"}, false},
+		{"code the binary is not built from", []string{"tool/tool.go"}, false},
+		{"no list", nil, true},
+		{"an unknown file", []string{"README.md"}, true},
+		{"the tool itself", []string{"ci/affected/main.go"}, true},
+	} {
+		list := filepath.Join(t.TempDir(), "changed")
+		if c.changed != nil {
+			if err := os.WriteFile(list, []byte(strings.Join(c.changed, "\n")+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pkgs, why := affected(root, list, filepath.Join(root, "readers.txt"))
+		for _, name := range []string{"e2e", "./e2e", "./e2e/"} {
+			if got := includes(pkgs, name); got != c.want {
+				t.Errorf("%s: includes(%v, %s) = %v (%s), want %v", c.name, pkgs, name, got, why, c.want)
+			}
+		}
+	}
+}
+
 func TestGlob(t *testing.T) {
 	for _, c := range []struct {
 		pattern, path string
