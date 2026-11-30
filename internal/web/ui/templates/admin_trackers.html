@@ -5,7 +5,7 @@
 <div class="page-intro"><div class="page-title-wrap"><h1>Trackers</h1><p>The public tracker list added to magnet links and the latest availability check of each tracker · read-only (managed with <code>magnetico web tracker</code>; check now with <code>magnetico web tracker check</code>)</p></div></div>
 {{template "admintabs" .}}
 {{if .CheckDisabled}}<div class="notice" role="status">{{template "icon" "info"}}<span>The scheduled availability check is turned off (<code>MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false</code>): the results below come only from <code>magnetico web tracker check</code>.</span></div>{{end}}
-{{if .NeverChecked}}<div class="notice" role="status">{{template "icon" "info"}}<span>No availability check has run yet: the first scheduled check runs a few minutes after the web service starts.</span></div>{{end}}
+{{if .NeverChecked}}<div class="notice" role="status">{{template "icon" "info"}}<span>No availability check has completed yet. The first scheduled check runs a few minutes after the web service starts; if this notice stays, the web service log shows why (tracker check warnings).</span></div>{{end}}
 {{with .StaleSince}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>The newest check result is from {{.}}, more than twice the check interval ago: the scheduled check may be failing (see the web service log).</span></div>{{end}}
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}

@@ -78,7 +78,8 @@ func TestTrackersPageShowsTheAvailabilityCheck(t *testing.T) {
 	}
 	c := chrome{Tab: "trackers", IsAdmin: true, Tabs: tabs("trackers")}
 	notice(buildTrackersPage(c, rows, TrackerCheck{Interval: 24 * time.Hour}, now), "MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false")
-	notice(buildTrackersPage(c, rows[5:], tc, now), "No availability check has run yet")
+	notice(buildTrackersPage(c, rows[5:], tc, now), "No availability check has completed yet")
+	notice(buildTrackersPage(c, rows[5:], tc, now), "tracker check warnings")
 	stale := buildTrackersPage(c, rows, tc, now.Add(72*time.Hour))
 	if stale.StaleSince != readAt(day) {
 		t.Fatalf("stale since %q", stale.StaleSince)
