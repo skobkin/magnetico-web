@@ -74,6 +74,10 @@ needs history, for a pull request, and fetches it there (`git fetch --unshallow`
 "refusing to merge unrelated histories"). `release.yaml` clones the whole history (`depth: 0`, `partial: false`) for
 GoReleaser's changelog.
 
+The Go steps share one module and build cache per pipeline (`GOMODCACHE`, `GOCACHE` under `/woodpecker/cache`, on the
+workspace base volume, outside the repository tree): a module is downloaded and a package compiled once per pipeline.
+Nothing is kept between pipelines, so no privilege, host volume or trusted repository is needed.
+
 | Step | What it checks |
 |---|---|
 | `merge-target` | a pull request is tested **merged** into its target branch (a conflict fails) |
@@ -82,17 +86,15 @@ GoReleaser's changelog.
 | `vet`, `build` | `go vet` for both tag sets (`loadtest,diag` must stay compilable), a static build, `--version` |
 | `dockerfile-lint` | `hadolint` |
 | `frontend-selftest` | the Node self-tests of the administrator charts under three time zones; plain Node in an image pinned by version and digest, **only here**, never in a build of the product |
-| `test` | the whole suite (unit, PostgreSQL integration, real-binary end-to-end, security regression, fault injection) against a disposable PostgreSQL 17 with `MAGNETICO_TEST_REQUIRE_POSTGRES=1`, `-p 3`, `-timeout 20m`, and the skip census (a test skipped for a reason not on `ci/skip-allowlist.txt` fails the run); a pull request skips the migration end-to-end tests here |
+| `test` | the whole suite (unit, PostgreSQL integration, real-binary end-to-end, security regression, fault injection, the OpenAPI document and the real binary's responses against it, and `internal/repocheck`: the workflow files' own security properties) against a disposable PostgreSQL 17 with `MAGNETICO_TEST_REQUIRE_POSTGRES=1`, `-p 3`, `-timeout 20m`, and the skip census (a test skipped for a reason not on `ci/skip-allowlist.txt` fails the run); git and jq are installed and `REPOCHECK_REQUIRE_TOOLS=1` makes the script tests that need them fail instead of skipping; a pull request skips the migration end-to-end tests here |
 | `migration-e2e` | pull requests only: the offline migrator's end-to-end tests (`TestFault*`, the `TestMigrate*BinarySmoke` tests, `TestImportWithReadOnlySourceRole`; the pattern `test` skips for a pull request), when the pull request touches `internal/migration`, `internal/app`, `cmd/magnetico`, `opflags`, `persistence`, `codec`, the test harness, `go.mod`/`go.sum` or `ci.yaml` |
-| `race` | the whole suite with `-race`, never for a pull request |
+| `race` | the whole suite with `-race` (git and jq installed, as in `test`), never for a pull request |
 | `govulncheck` | pinned v1.10.0 on the step's Go 1.27.4 toolchain, both tag sets |
-| `openapi` | the OpenAPI document and the real binary's responses against it |
 | `native-snapshot`, `native-smoke` | `goreleaser check`, a snapshot build of both archives and `ci/native-smoke.sh`: checksums, licence files, the uPlot script embedded in the executable, `CGO_ENABLED=0`, the right `GOARCH`, no build tags, the Go floor |
-| `workflow-invariants` | `internal/repocheck` and the CI tools' tests: the workflow files' own security properties (no secret or privilege in `ci.yaml`, tag-only release, the release tag plus `latest`, the Go floor, ...) |
 
-Timing-sensitive suites run alone: `-p 3` is verified for a quiet agent and failures are never rerun, so `test` waits for
-lint, vet, build, the Dockerfile and checksum checks, the lighter checks run after `test`, and `migration-e2e` (pull requests)
-or `race` (everything else) last. No step depends on either: Woodpecker does not document what a required dependency
+Timing-sensitive suites run alone: `-p 3` is verified for a quiet agent and failures are never rerun, so every lighter
+check runs first, side by side, `test` waits for all of them, and `migration-e2e` (pull requests) or `race` (everything
+else) runs last. No step depends on either: Woodpecker does not document what a required dependency
 on a step left out by its `when` does.
 
 **Checks that cannot safely run in a pull-request workflow.** Building and running the container image needs a

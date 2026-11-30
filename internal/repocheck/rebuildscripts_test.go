@@ -14,9 +14,8 @@ import (
 
 // Tests of ci/release-tag.sh, ci/prepare-rebuild.sh and ci/scan-release-image.sh. They use
 // a real git repository and the real jq, and stub the network (curl) and the scanner
-// (trivy). The main test step's image has neither git nor jq, so there they skip (listed in
-// ci/skip-allowlist.txt); workflow-invariants installs both and sets
-// REPOCHECK_REQUIRE_TOOLS=1, so there a missing tool fails instead of skipping.
+// (trivy). Where git or jq is missing (a developer machine) they skip; the CI suites install
+// both and set REPOCHECK_REQUIRE_TOOLS=1, so there a missing tool fails instead of skipping.
 func requireTools(t *testing.T, tools ...string) {
 	t.Helper()
 	for _, tool := range tools {

@@ -219,7 +219,7 @@ func TestMergedStateIsVerifiedForPullRequests(t *testing.T) {
 			t.Errorf("merge-target lacks %q", want)
 		}
 	}
-	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "openapi", "native-snapshot", "native-smoke"} {
+	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "native-snapshot", "native-smoke"} {
 		deps, _ := dependsOn(w.step(t, name)["depends_on"])
 		if !contains(deps, "merge-target") && !transitivelyDependsOn(w, name, "merge-target") {
 			t.Errorf("step %s does not (transitively) wait for merge-target", name)
@@ -593,9 +593,8 @@ func TestNoWorkflowRequestsPrivilegedExecution(t *testing.T) {
 func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	w := load(t, "ci.yaml")
 	conditional := map[string]bool{"migration-e2e": true, "race": true}
-	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck", "openapi",
-		"native-snapshot", "native-smoke", "frontend-selftest", "dockerfile-lint", "workflow-invariants",
-		"migration-checksums"} {
+	for _, name := range []string{"fmt", "lint", "vet", "build", "test", "migration-e2e", "race", "govulncheck",
+		"native-snapshot", "native-smoke", "frontend-selftest", "dockerfile-lint", "migration-checksums"} {
 		s := w.step(t, name)
 		if s["when"] != nil && !conditional[name] {
 			t.Errorf("ci.yaml/%s has a when filter: it must run for every event", name)
@@ -669,21 +668,23 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 // them on the agent, one after the other.
 func TestTimingSensitiveSuitesRunAlone(t *testing.T) {
 	ci := load(t, "ci.yaml")
-	for _, light := range []string{"fmt", "lint", "vet", "build", "dockerfile-lint"} {
-		if !transitivelyDependsOn(ci, "test", light) {
-			t.Errorf("ci.yaml: the test step must wait for %s (it must not share the agent with it)", light)
+	// Every other step runs before test, side by side (the light checks gain nothing from
+	// waiting for the suite), and test waits for all of them.
+	heavy := map[string]bool{"test": true, "migration-e2e": true, "race": true}
+	for _, s := range ci.steps() {
+		name, _ := s["name"].(string)
+		if heavy[name] {
+			continue
 		}
-	}
-	for _, after := range []string{"govulncheck", "openapi", "native-snapshot", "workflow-invariants"} {
-		if !transitivelyDependsOn(ci, after, "test") {
-			t.Errorf("ci.yaml: %s must run after the test suite, not beside it", after)
+		if !transitivelyDependsOn(ci, "test", name) {
+			t.Errorf("ci.yaml: the test step must wait for %s (it must not share the agent with it)", name)
 		}
 	}
 	// The migration end-to-end tests (pull requests) and the race suite (everything else)
 	// run after everything else: each heavy suite has the agent to itself. The two never run
 	// in the same pipeline.
 	for _, heavy := range []string{"migration-e2e", "race"} {
-		for _, before := range []string{"test", "govulncheck", "openapi", "native-smoke", "workflow-invariants", "frontend-selftest"} {
+		for _, before := range []string{"test", "govulncheck", "native-smoke", "frontend-selftest"} {
 			if !transitivelyDependsOn(ci, heavy, before) {
 				t.Errorf("ci.yaml: %s must run after %s, not beside it", heavy, before)
 			}

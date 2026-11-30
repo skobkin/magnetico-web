@@ -1,6 +1,6 @@
 # Verification workflow: every gate of the project runs here: format, lint, vet, build, the
 # append-only check of published schema migrations, the test suite against a disposable
-# PostgreSQL 17, govulncheck, OpenAPI consistency, the
+# PostgreSQL 17 (OpenAPI consistency and the workflow invariants included), govulncheck, the
 # Dockerfile lint, a snapshot build of the native archives with their smoke test and the
 # frontend self-tests for every pull request; the migration end-to-end tests and the
 # race-enabled suite where they matter (see the steps' when).
@@ -23,9 +23,10 @@
 #
 # What a pull request runs, and what only master, tags and manual runs add:
 #   every event       merge-target, migration-checksums, fmt, lint, vet, build, dockerfile-lint,
-#                     frontend-selftest, test, govulncheck, openapi, native-snapshot,
-#                     native-smoke, workflow-invariants
+#                     frontend-selftest, govulncheck, native-snapshot, native-smoke, test
 #   + race            master, tags and manual runs only (it repeats the whole suite under -race)
+# Order: every light check runs side by side first; test then runs alone on the agent, and
+# migration-e2e or race (never both) alone after it.
 # The migration end-to-end tests run inside test outside pull requests; a pull request
 # skips them there and runs them in migration-e2e only when it changes the migration code
 # or what it is built on (the step's path filter).
@@ -159,18 +160,24 @@ steps:
   # MAGNETICO_TEST_REQUIRE_POSTGRES=1 makes an unreachable database a failure, and
   # skipcensus fails the run when any test was skipped for a reason that is not on
   # ci/skip-allowlist.txt: a green run cannot be a run of silently skipped tests.
+  #
+  # The tests of the rebuild and scan scripts and of the workflow files (internal/repocheck)
+  # need git and jq, which the image lacks: they are installed here, and
+  # REPOCHECK_REQUIRE_TOOLS=1 makes a missing one a failure instead of a skip.
   - name: test
     image: golang:1.27.4-alpine
     # Runs alone on the agent: -p 3 is verified for that condition, and failures are
-    # never rerun, so lint, vet, build and the Dockerfile check finish first.
-    depends_on: [wait-postgres, fmt, lint, vet, build, dockerfile-lint, migration-checksums]
+    # never rerun, so every other check of the pipeline finishes first.
+    depends_on: [wait-postgres, fmt, lint, vet, build, dockerfile-lint, migration-checksums, govulncheck, native-smoke, frontend-selftest]
     environment:
       GOCACHE: /woodpecker/cache/build
       GOMODCACHE: /woodpecker/cache/mod
       GOFLAGS: -buildvcs=false
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
+      REPOCHECK_REQUIRE_TOOLS: "1"
     commands:
+      - apk add --no-cache git jq
       # ci/go-test.sh: live per-package progress in the log, the whole JSON stream kept
       # in /tmp/test.json for the census, a summary of every failure, go test's status.
       - |
@@ -185,12 +192,12 @@ steps:
   # drift, lock exclusion, the binary smoke tests): the slowest tests of the suite, and
   # only migration code and what it is built on can change their outcome. A pull request
   # runs them here, only when such a path changes; every other event runs them inside
-  # test (master runs them after the merge either way). They run after everything else of
-  # the pull request, alone on the agent. Nothing depends on this step. The -run pattern
-  # is the test step's -skip pattern.
+  # test (master runs them after the merge either way). They run after test, which runs
+  # after everything else: alone on the agent. Nothing depends on this step. The -run
+  # pattern is the test step's -skip pattern.
   - name: migration-e2e
     image: golang:1.27.4-alpine
-    depends_on: [test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest]
+    depends_on: [test]
     when:
       - event: pull_request
         path:
@@ -221,12 +228,13 @@ steps:
 
   # The whole suite under the race detector: pushes to master, tags (a release waits for
   # it) and manual runs, never a pull request (owner decision: it doubles the
-  # pipeline). It runs last, alone on the agent: -p 3 is verified for a suite that has
-  # the agent to itself. Nothing depends on it, so leaving it out of a pull request
-  # leaves no step waiting. Failures are never rerun.
+  # pipeline). It runs last (after test, which runs after everything else), alone on the
+  # agent: -p 3 is verified for a suite that has the agent to itself. Nothing depends on
+  # it, so leaving it out of a pull request leaves no step waiting. Failures are never
+  # rerun. The image has git; jq is installed, as in test.
   - name: race
     image: golang:1.27.4-trixie
-    depends_on: [test, govulncheck, openapi, native-smoke, workflow-invariants, frontend-selftest]
+    depends_on: [test]
     when:
       - event: [push, tag, manual]
     environment:
@@ -235,15 +243,18 @@ steps:
       GOFLAGS: -buildvcs=false
       MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
       MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
+      REPOCHECK_REQUIRE_TOOLS: "1"
     commands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends jq
       - sh ci/go-test.sh race -race -p 3 -count=1 -timeout 20m ./...
       - go run ./ci/skipcensus --allow ci/skip-allowlist.txt < /tmp/race.json
 
   # Known vulnerabilities of the code and its dependencies (the pinned checker is run by
   # the toolchain of the step: a checker built by an older Go cannot analyse this code).
+  # It runs beside lint and vet, before test.
   - name: govulncheck
     image: golang:1.27.4-alpine
-    depends_on: [test]
+    depends_on: [merge-target]
     environment:
       GOCACHE: /woodpecker/cache/build
       GOMODCACHE: /woodpecker/cache/mod
@@ -253,28 +264,13 @@ steps:
       - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags loadtest,diag ./...
 
-  # The OpenAPI documents are validated by the existing tests (the document itself,
-  # and the real binary's responses against it); named separately for visibility.
-  - name: openapi
-    image: golang:1.27.4-alpine
-    depends_on: [test]
-    environment:
-      GOCACHE: /woodpecker/cache/build
-      GOMODCACHE: /woodpecker/cache/mod
-      GOFLAGS: -buildvcs=false
-      MAGNETICO_TEST_POSTGRES_DSN: postgres://postgres@postgres:5432/postgres?sslmode=disable
-      MAGNETICO_TEST_REQUIRE_POSTGRES: "1"
-    commands:
-      - go test -count=1 ./internal/web/apidocs/...
-      - go test -count=1 -run OpenAPI ./internal/e2e/cli
-
   # A snapshot build of the native archives (no tag, no upload, no secrets) and its smoke
   # test: checksums, licences, the embedded assets, the build settings. The GoReleaser image
   # ships Go 1.27.3 with GOTOOLCHAIN=local, which would silently ignore go.mod's toolchain
-  # line: the floor is enforced explicitly.
+  # line: the floor is enforced explicitly. It runs beside lint and vet, before test.
   - name: native-snapshot
     image: goreleaser/goreleaser:v2.20.1
-    depends_on: [test]
+    depends_on: [merge-target]
     environment:
       GOTOOLCHAIN: go1.27.4+auto
       GOCACHE: /woodpecker/cache/build
@@ -311,18 +307,3 @@ steps:
     depends_on: [merge-target]
     commands:
       - hadolint Dockerfile
-
-  # The workflow files' own security invariants and the CI tools' tests. The tests of the
-  # rebuild and scan scripts need git and jq (absent from the image, so the test step skips
-  # them); here they are installed and REPOCHECK_REQUIRE_TOOLS=1 makes a missing one fail.
-  - name: workflow-invariants
-    image: golang:1.27.4-alpine
-    depends_on: [test]
-    environment:
-      GOCACHE: /woodpecker/cache/build
-      GOMODCACHE: /woodpecker/cache/mod
-      GOFLAGS: -buildvcs=false
-      REPOCHECK_REQUIRE_TOOLS: "1"
-    commands:
-      - apk add --no-cache git jq
-      - go test -count=1 ./internal/repocheck ./ci/...
