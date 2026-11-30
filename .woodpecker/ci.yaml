@@ -201,9 +201,14 @@ steps:
       - apk add --no-cache git jq
       # ci/go-test.sh: live per-package progress in the log, the whole JSON stream kept
       # in /tmp/test.json for the census, a summary of every failure, go test's status.
+      # A pull request tests only the packages it can affect (ci/affected: the changed
+      # packages, their importers, the binaries' end-to-end tests, and the tests that read
+      # the changed files, declared in ci/test-readers.txt); every other event tests all.
       - |
         if [ "$CI_PIPELINE_EVENT" = "pull_request" ]; then
-          sh ci/go-test.sh test -p 3 -count=1 -timeout 20m -skip '^(TestFault|TestImportWithReadOnlySourceRole|TestMigrateTorrentsBinarySmoke|TestMigrateVerifyRetryBinarySmoke|TestMigrateExportCleanupBinarySmoke)' ./...
+          go run ./ci/affected > /tmp/affected.txt
+          if [ ! -s /tmp/affected.txt ]; then echo "skipped: the pull request affects no Go package"; exit 0; fi
+          sh ci/go-test.sh test -p 3 -count=1 -timeout 20m -skip '^(TestFault|TestImportWithReadOnlySourceRole|TestMigrateTorrentsBinarySmoke|TestMigrateVerifyRetryBinarySmoke|TestMigrateExportCleanupBinarySmoke)' $(cat /tmp/affected.txt)
         else
           sh ci/go-test.sh test -p 3 -count=1 -timeout 20m ./...
         fi

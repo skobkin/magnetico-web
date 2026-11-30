@@ -102,10 +102,14 @@ on a step left out by its `when` does.
 the target) to `.git/ci-changed-files`, and `ci/changed.sh RULE` tells a step whether any of them can affect it: `fmt`,
 `lint`, `vet` and `build` skip when only `docs/` changes, `govulncheck` when no Go code and no module file changes,
 `native-snapshot` and `native-smoke` when nothing that goes into the archives changes (only `docs/`, test files, and
-test-only code). A skipped step logs `skipped: <why>` and succeeds, so the order above never changes. Only a pull
+test-only code). `test` runs only the packages the pull request can affect (`ci/affected`): the changed packages, every
+package importing changed code, the end-to-end tests of a binary built from changed code, and the tests that read the
+changed files from outside their own directory, declared in `ci/test-readers.txt` (a repository check fails when a test
+reads outside its directory and its package is not declared there). A change to `docs/` alone runs the repository
+checks only. A skipped step logs `skipped: <why>` and succeeds, so the order above never changes. Only a pull
 request skips: a push to `master`, a tag and a manual run check everything, so a release never has a fast path and a
-wrong skip is caught on `master`. No list, an empty list, or a change to `.woodpecker/` or to the skip tools runs
-everything.
+wrong skip is caught on `master`. No list, an empty list, a change to `.woodpecker/`, `go.mod`/`go.sum` or the skip
+tools, or a changed file that is in no Go package and matches no line of `ci/test-readers.txt` runs everything.
 
 **Checks that cannot safely run in a pull-request workflow.** Building and running the container image needs a
 privileged Docker daemon (the buildx plugin and a `dind` service), and pull-request code runs in `ci.yaml`. They are

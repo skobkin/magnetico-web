@@ -647,7 +647,8 @@ func TestEveryGateRunsInTheVerificationWorkflow(t *testing.T) {
 	// with the same pattern, so no test falls between them; every other event runs the whole
 	// suite in test.
 	cmd := strings.Join(toStrings(w.step(t, "test")["commands"]), "\n")
-	pr := regexp.MustCompile(`if \[ "\$CI_PIPELINE_EVENT" = "pull_request" \]; then\s+sh ci/go-test\.sh test [^\n]*-skip ` + regexp.QuoteMeta(migrationE2E) + ` \./\.\.\.\s*\n\s*else\s+sh ci/go-test\.sh test -p 3 -count=1 -timeout 20m \./\.\.\.\s*\n`)
+	// A pull request tests the packages ci/affected lists (./... when it cannot tell).
+	pr := regexp.MustCompile(`if \[ "\$CI_PIPELINE_EVENT" = "pull_request" \]; then\s+go run \./ci/affected > /tmp/affected\.txt\n[^\n]*\n\s+sh ci/go-test\.sh test [^\n]*-skip ` + regexp.QuoteMeta(migrationE2E) + ` \$\(cat /tmp/affected\.txt\)\s*\n\s*else\s+sh ci/go-test\.sh test -p 3 -count=1 -timeout 20m \./\.\.\.\s*\n`)
 	if !pr.MatchString(cmd) {
 		t.Errorf("ci.yaml/test must skip %s for a pull request only and run the whole suite otherwise:\n%s", migrationE2E, cmd)
 	}
