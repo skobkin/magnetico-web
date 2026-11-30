@@ -11,6 +11,7 @@ package metadata
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"math"
 	"slices"
@@ -79,32 +80,28 @@ func validateHybrid(info *metainfo.Info) error {
 }
 
 func validateHybridTree(info *metainfo.Info) error {
-	var tree []metainfo.FileInfo
-	appendTreeFiles(&info.FileTree, nil, &tree)
-
-	var real []metainfo.FileInfo
+	var real []*metainfo.FileInfo
 	for i := range info.Files {
 		if !isPaddingFile(&info.Files[i]) {
-			real = append(real, info.Files[i])
+			real = append(real, &info.Files[i])
 		}
 	}
 
 	// Single-file hybrids carry no v1 Files entries; the v1 file is
 	// info.Length. The tree must hold exactly that one file.
 	if len(real) == 0 {
-		if len(tree) != 1 || tree[0].Length != info.Length {
+		if !treeMatches(&info.FileTree, 1, func(_ int, _ []string, length int64) bool {
+			return length == info.Length
+		}) {
 			return errHybridMismatch
 		}
 		return nil
 	}
 
-	if len(real) != len(tree) {
+	if !treeMatches(&info.FileTree, len(real), func(i int, path []string, length int64) bool {
+		return real[i].Length == length && slices.Equal(real[i].BestPath(), path)
+	}) {
 		return errHybridMismatch
-	}
-	for i := range real {
-		if real[i].Length != tree[i].Length || !slices.Equal(real[i].BestPath(), tree[i].Path) {
-			return errHybridMismatch
-		}
 	}
 
 	// Alignment and padding placement (BEP 52 with BEP 47 padding): every
@@ -136,22 +133,66 @@ func validateHybridTree(info *metainfo.Info) error {
 	return nil
 }
 
-// appendTreeFiles collects the v2 file tree's files depth-first in component
-// byte order — the order BEP 52 requires the v1 layer's real files to
-// mirror. The properties entry ("") of a file node is the file itself.
-func appendTreeFiles(ft *metainfo.FileTree, prefix []string, out *[]metainfo.FileInfo) {
-	if !ft.IsDir() {
-		*out = append(*out, metainfo.FileInfo{Length: ft.File.Length, Path: prefix})
-		return
-	}
-	for _, key := range slices.Sorted(maps.Keys(ft.Dir)) {
-		if key == metainfo.FileTreePropertiesKey {
-			continue
+// treeMatches reports whether the v2 file tree holds exactly n files and
+// its i-th file (in treeFiles order) satisfies match. It stops at the first
+// file that does not, so a peer-supplied tree far larger than the v1 file
+// list is rejected without being walked to the end (#84).
+func treeMatches(ft *metainfo.FileTree, n int, match func(i int, path []string, length int64) bool) bool {
+	i := 0
+	for path, length := range treeFiles(ft) {
+		if i == n || !match(i, path, length) {
+			return false
 		}
-		sub := ft.Dir[key]
-		path := make([]string, len(prefix)+1)
-		copy(path, prefix)
-		path[len(prefix)] = key
-		appendTreeFiles(&sub, path, out)
+		i++
+	}
+	return i == n
+}
+
+// treeFiles yields the v2 file tree's files depth-first in component byte
+// order — the order BEP 52 requires the v1 layer's real files to mirror —
+// as their path and length. A node without entries other than the
+// properties key ("") is a file; the properties entry of a directory is
+// skipped.
+//
+// The walk is iterative and reuses one path buffer, so its cost does not
+// grow with the number of files times their depth; the yielded path is
+// valid only until the next iteration.
+func treeFiles(root *metainfo.FileTree) iter.Seq2[[]string, int64] {
+	return func(yield func([]string, int64) bool) {
+		if !root.IsDir() {
+			yield(nil, root.File.Length)
+			return
+		}
+		type frame struct {
+			dir  map[string]metainfo.FileTree
+			keys []string // sorted
+			next int      // cursor into keys
+		}
+		stack := []frame{{dir: root.Dir, keys: slices.Sorted(maps.Keys(root.Dir))}}
+		var path []string // the components of the directories on the stack below the root
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			if top.next == len(top.keys) {
+				stack = stack[:len(stack)-1]
+				if len(stack) > 0 {
+					path = path[:len(stack)-1]
+				}
+				continue
+			}
+			key := top.keys[top.next]
+			top.next++
+			if key == metainfo.FileTreePropertiesKey {
+				continue
+			}
+			child := top.dir[key]
+			if !child.IsDir() {
+				if !yield(append(path, key), child.File.Length) {
+					return
+				}
+				continue
+			}
+			path = append(path, key)
+			stack = append(stack, frame{dir: child.Dir, keys: slices.Sorted(maps.Keys(child.Dir))})
+		}
 	}
 }

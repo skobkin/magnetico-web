@@ -48,10 +48,10 @@ func totalSize(files []persistence.File) (uint64, error) {
 
 // MaxNestingDepth bounds list/dictionary nesting of peer-supplied metadata.
 // The bencode decoder recurses per level and a Go stack overflow is fatal
-// (the file tree itself is parsed iteratively, in one pass), and the hybrid
-// check still walks the tree recursively, copying the path of every file
-// (appendTreeFiles); legitimate metadata nests a handful of levels (it equals
-// the codec's MaxTrieDepth).
+// (the file tree itself is parsed iteratively, in one pass, and the hybrid
+// check walks it iteratively with one reused path buffer, stopping at the
+// first file that disagrees with the v1 layer); legitimate metadata nests a
+// handful of levels (it equals the codec's MaxTrieDepth).
 const MaxNestingDepth = 256
 
 // noteTooDeep counts a rejected over-deep metadata blob. The sink writes the

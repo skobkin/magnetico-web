@@ -63,12 +63,17 @@ func hostilePayload(kind string, depth int) []byte {
 		b.WriteString("de")
 		b.WriteString(strings.Repeat("e", depth))
 		b.WriteString("4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
-	case "file-tree-wide":
+	case "file-tree-wide", "file-tree-wide-hybrid":
 		// a "file tree" directory filled with file entries to about
 		// MAX_METADATA_SIZE under depth single-entry directories; each file
 		// entry nests two more levels, so depth 252 is the deepest chain
 		// that bencode.CheckDepth lets through. The v1 layer (one 1-byte
 		// file) is valid, so only a complete decode passes validation.
+		//
+		// The hybrid variant (#84) adds "meta version" 2: the v1 layer and
+		// its piece count still agree, so the blob reaches the hybrid check,
+		// which must reject the hundreds of thousands of v2 files against
+		// the single v1 file without walking or copying all of them.
 		b.WriteString("d9:file tree")
 		b.WriteString(strings.Repeat("d1:a", depth))
 		b.WriteString("d")
@@ -78,7 +83,11 @@ func hostilePayload(kind string, depth int) []byte {
 		}
 		b.WriteString("e")
 		b.WriteString(strings.Repeat("e", depth))
-		b.WriteString("6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
+		b.WriteString("6:lengthi1e")
+		if kind == "file-tree-wide-hybrid" {
+			b.WriteString("12:meta versioni2e")
+		}
+		b.WriteString("4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789e")
 	}
 	return b.Bytes()
 }
@@ -113,8 +122,8 @@ func TestHostileNestingChild(t *testing.T) {
 	_, err := unmarshalMetainfo(payload)
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	fmt.Printf("RESULT payload=%d err=%v deep=%v sys=%dMiB\n", len(payload), err != nil,
-		errors.Is(err, bencode.ErrNestingTooDeep), ms.Sys>>20)
+	fmt.Printf("RESULT payload=%d err=%v deep=%v mismatch=%v sys=%dMiB\n", len(payload), err != nil,
+		errors.Is(err, bencode.ErrNestingTooDeep), errors.Is(err, errHybridMismatch), ms.Sys>>20)
 }
 
 type hostileOutcome struct {
@@ -158,22 +167,30 @@ func TestHostileNesting(t *testing.T) {
 	// (the decoder copied its whole capture buffer per string length, and
 	// every level of the tree was re-parsed).
 	cases := []struct {
-		kind  string
-		depth int
-		deep  bool // must be rejected as over-deep
-		valid bool // must be decoded completely and accepted
+		kind     string
+		depth    int
+		deep     bool  // must be rejected as over-deep
+		valid    bool  // must be decoded completely and accepted
+		mismatch bool  // must be rejected as a v1/v2 hybrid mismatch
+		maxRSS   int64 // peak RSS bound in MiB on Linux; 0: not bounded
 	}{
-		{"unknown-list", 200, false, false},
-		{"unknown-list", 257, true, false},
-		{"unknown-list", 100_000, true, false},
-		{"unknown-list", 4_000_000, true, false},
-		{"unknown-dict", 1_000_000, true, false},
-		{"file-tree", 200, false, false},
-		{"file-tree", 1_000, true, false},
-		{"file-tree", 10_000, true, false},
-		{"file-tree", 100_000, true, false},
-		{"file-tree-wide", 0, false, true},
-		{"file-tree-wide", 252, false, true},
+		{kind: "unknown-list", depth: 200},
+		{kind: "unknown-list", depth: 257, deep: true},
+		{kind: "unknown-list", depth: 100_000, deep: true},
+		{kind: "unknown-list", depth: 4_000_000, deep: true},
+		{kind: "unknown-dict", depth: 1_000_000, deep: true},
+		{kind: "file-tree", depth: 200},
+		{kind: "file-tree", depth: 1_000, deep: true},
+		{kind: "file-tree", depth: 10_000, deep: true},
+		{kind: "file-tree", depth: 100_000, deep: true},
+		{kind: "file-tree-wide", depth: 0, valid: true},
+		{kind: "file-tree-wide", depth: 252, valid: true},
+		// #84: before the iterative hybrid walk, 5.3 s and 1990 MiB peak RSS
+		// (every file's full path was copied and kept, then compared); after
+		// it 0.37 s and 135 MiB, of which the decode itself is about 105 MiB
+		// (file-tree-wide). 512 MiB leaves about 4x headroom for allocator
+		// and runner variance and still fails the old walk by about 4x.
+		{kind: "file-tree-wide-hybrid", depth: 252, mismatch: true, maxRSS: 512},
 	}
 	// The race detector slows the 10 MiB decodes several-fold, close to the
 	// budget on a loaded runner; the plain suite enforces it, and
@@ -202,6 +219,15 @@ func TestHostileNesting(t *testing.T) {
 		}
 		if c.valid && !strings.Contains(o.out, "err=false") {
 			t.Errorf("%s depth=%d: rejected, want a complete decode\n%s", c.kind, c.depth, first)
+		}
+		if got := strings.Contains(o.out, "mismatch=true"); got != c.mismatch {
+			t.Errorf("%s depth=%d: rejected-as-hybrid-mismatch = %v, want %v", c.kind, c.depth, got, c.mismatch)
+		}
+		// Maxrss is in KiB on Linux only (bytes on Darwin, absent elsewhere),
+		// and the race detector's shadow memory roughly triples it (401 MiB
+		// for file-tree-wide-hybrid), so the plain suite enforces the bound.
+		if budgeted && c.maxRSS > 0 && runtime.GOOS == "linux" && o.peakKiB>>10 > c.maxRSS {
+			t.Errorf("%s depth=%d: peak RSS %d MiB, want at most %d MiB", c.kind, c.depth, o.peakKiB>>10, c.maxRSS)
 		}
 	}
 }
