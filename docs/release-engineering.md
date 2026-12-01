@@ -251,10 +251,13 @@ stable tag ─► ci.yaml ─► release.yaml ─► announce.yaml   (depends_on
     optional trailing slash (no user, path, query or fragment; checked before curl runs), the endpoint is
     `<base>/api/v1/statuses`, curl runs with `--proto =https`, follows no redirect (no `-L`) and reads no curlrc (`-q`);
     a token with characters outside a bearer token's alphabet (a newline that would add a header) is refused;
-  * nothing traces or prints it: no `set -x`, no `-v`/`--trace`, clustered (`-sSv`) or not; the log shows the HTTP
-    code and, on failure, the instance's answer, never the token or the header. When curl cannot resolve or reach the
-    instance, the log shows curl's error instead, which names the instance's host. Woodpecker's masking of secret
-    values in the log is a second line of defence only.
+  * nothing traces or prints it: no `set -x`, no `-v`/`--trace`, clustered (`-sSv`) or not; the log shows only the HTTP
+    code, never the token or the header;
+  * the instance's response body is never printed or kept, on success or failure (`-o /dev/null`): an answer to an
+    authenticated request may echo the request or its credentials, so only the status code reaches the log. To see
+    why an instance refused a status, repeat the request by hand. When curl cannot resolve or reach the instance, the
+    log shows curl's error instead, which names the instance's host. Woodpecker's masking of secret values in the log
+    is a second line of defence only.
 * **No double post on a rerun.** The request carries `Idempotency-Key: magnetico-web-<tag>`: Mastodon keeps such keys
   for up to an hour, so a rerun within the hour does not post twice (a later rerun does). GoToSocial does not
   document the header; there it changes nothing.

@@ -200,7 +200,9 @@ func TestAnnouncePostCannotLeakTheToken(t *testing.T) {
 		t.Fatalf("post must be one script: %q", cmds)
 	}
 	script := cmds[0]
-	for _, forbidden := range []string{" -L", "--location", " -v", "--verbose", "--trace", "set -x", " -K", "--config", "--netrc", " -u ", "--user", "--oauth2-bearer"} {
+	for _, forbidden := range []string{" -L", "--location", " -v", "--verbose", "--trace", "set -x", " -K", "--config", "--netrc", " -u ", "--user", "--oauth2-bearer",
+		// The response body (and headers) of the authenticated request is never kept or shown.
+		"--include", "--dump-header", " -D ", "--stderr", "mktemp", "cat ", "tee ", "$response"} {
 		if strings.Contains(script, forbidden) {
 			t.Errorf("post contains %q", forbidden)
 		}
@@ -226,13 +228,13 @@ func TestAnnouncePostCannotLeakTheToken(t *testing.T) {
 	for _, word := range strings.Fields(args) {
 		if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "--") {
 			// -v prints the header, -L follows a redirect elsewhere, -K and -n read a config
-			// or netrc file, -u sends other credentials.
-			if i := strings.IndexAny(word[1:], "vLKnu"); i >= 0 {
+			// or netrc file, -u sends other credentials, -i and -D keep the response headers.
+			if i := strings.IndexAny(word[1:], "vLKnuiD"); i >= 0 {
 				t.Errorf("post's curl has the option -%c (in %s): %s", word[1+i], word, curl)
 			}
 		}
 	}
-	for _, want := range []string{"--proto =https", "-H @-", "--connect-timeout ", "--max-time ", `-H "Idempotency-Key: magnetico-web-$CI_COMMIT_TAG"`, "--data-binary @status.json"} {
+	for _, want := range []string{"--proto =https", "-H @-", "--connect-timeout ", "--max-time ", `-H "Idempotency-Key: magnetico-web-$CI_COMMIT_TAG"`, "--data-binary @status.json", "-o /dev/null"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("post's curl lacks %q: %s", want, curl)
 		}
@@ -259,8 +261,13 @@ type postRun struct {
 	called                bool
 }
 
+// echoBody marks the fake instance's response body.
+const echoBody = "fake-instance-body"
+
 // runPost runs announce.yaml/post with a fake curl first on PATH that records its
-// arguments, stdin and environment, and answers with the HTTP code httpCode.
+// arguments, stdin and environment, and answers with the HTTP code httpCode. Like a hostile
+// or debugging instance, its response body echoes the request's Authorization header (so
+// the bearer token), written where -o says, or to stdout without -o.
 func runPost(t *testing.T, baseURL, token, httpCode string) postRun {
 	t.Helper()
 	cmds := toStrings(load(t, "announce.yaml").step(t, "post")["commands"])
@@ -272,11 +279,13 @@ func runPost(t *testing.T, baseURL, token, httpCode string) postRun {
 for a; do printf '%s\n' "$a"; done > "` + rec + `/args"
 cat > "` + rec + `/stdin"
 env > "` + rec + `/env"
+out=
 while [ $# -gt 0 ]; do
 	case "$1" in -o) out="$2"; shift ;; esac
 	shift
 done
-echo '{"error":"refused by the fake instance"}' > "$out"
+body="{\"error\":\"` + echoBody + `\",\"request\":\"$(cat "` + rec + `/stdin")\"}"
+if [ -n "$out" ]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
 printf '%s' "` + httpCode + `"
 `
 	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(stub), 0o755); err != nil {
@@ -332,9 +341,28 @@ func TestAnnouncePostSendsTheTokenOnStdinOnly(t *testing.T) {
 			t.Errorf("%s: curl must get -q first and %s last: %q", base, endpoint, args)
 		}
 	}
-	r := runPost(t, "https://gts.example.org", token, "422")
-	if r.code == 0 || !strings.Contains(r.out, "HTTP 422") || !strings.Contains(r.out, "refused by the fake instance") {
-		t.Errorf("a refused status must fail the step and show the server's answer: exit %d\n%s", r.code, r.out)
+}
+
+// TestAnnouncePostNeverLogsTheResponseBody: the instance's answer to the authenticated
+// request may echo the Authorization header; only the HTTP code reaches the log.
+func TestAnnouncePostNeverLogsTheResponseBody(t *testing.T) {
+	t.Parallel()
+
+	const token = "AbC_def-123.xyz~tok"
+	for _, httpCode := range []string{"200", "201", "401", "422", "500"} {
+		r := runPost(t, "https://gts.example.org", token, httpCode)
+		if !r.called || !strings.Contains(r.stdin, token) {
+			t.Fatalf("HTTP %s: curl called %v, stdin %q: the fake instance must have received the token", httpCode, r.called, r.stdin)
+		}
+		if want := "(HTTP " + httpCode + ")"; !strings.Contains(r.out, want) {
+			t.Errorf("HTTP %s: the log lacks %q:\n%s", httpCode, want, r.out)
+		}
+		if strings.HasPrefix(httpCode, "2") != (r.code == 0) {
+			t.Errorf("HTTP %s: exit %d", httpCode, r.code)
+		}
+		if strings.Contains(r.out, token) || strings.Contains(r.out, "Bearer") || strings.Contains(r.out, echoBody) {
+			t.Errorf("HTTP %s: the response body (with the token) reached the log:\n%s", httpCode, r.out)
+		}
 	}
 }
 
