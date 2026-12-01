@@ -23,7 +23,9 @@ import (
 // bencode.Unmarshal. A Go stack overflow is fatal and cannot be recovered, so
 // each case runs in a child process (this test binary re-executed) and the
 // parent records the outcome: exit status, wall time and the child's peak
-// memory as reported by the OS.
+// memory as reported by the OS (on Linux the child's own VmHWM: the maxrss
+// wait4 reports also holds the parent's peak, which Linux folds into a vforked
+// child when it execs).
 
 // hostileTimeout kills a case that is still running; a case that needs that
 // long is itself a finding (CPU exhaustion).
@@ -122,8 +124,37 @@ func TestHostileNestingChild(t *testing.T) {
 	_, err := unmarshalMetainfo(payload)
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	fmt.Printf("RESULT payload=%d err=%v deep=%v mismatch=%v sys=%dMiB\n", len(payload), err != nil,
-		errors.Is(err, bencode.ErrNestingTooDeep), errors.Is(err, errHybridMismatch), ms.Sys>>20)
+	fmt.Printf("RESULT payload=%d err=%v deep=%v mismatch=%v sys=%dMiB hwm=%dKiB\n", len(payload), err != nil,
+		errors.Is(err, bencode.ErrNestingTooDeep), errors.Is(err, errHybridMismatch), ms.Sys>>20, vmHWMKiB())
+}
+
+// vmHWMKiB is this process's own peak resident set (VmHWM in /proc/self/status),
+// or 0 where there is none (not Linux).
+func vmHWMKiB() int64 {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "VmHWM:"); ok {
+			if f := strings.Fields(v); len(f) == 2 && f[1] == "kB" {
+				n, _ := strconv.ParseInt(f[0], 10, 64)
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// childPeakKiB is the hwm= value of a child's RESULT line, or 0 without one.
+func childPeakKiB(result string) int64 {
+	for _, f := range strings.Fields(result) {
+		if v, ok := strings.CutPrefix(f, "hwm="); ok {
+			n, _ := strconv.ParseInt(strings.TrimSuffix(v, "KiB"), 10, 64)
+			return n
+		}
+	}
+	return 0
 }
 
 type hostileOutcome struct {
@@ -204,8 +235,12 @@ func TestHostileNesting(t *testing.T) {
 		} else if i := strings.Index(o.out, "fatal error"); i >= 0 {
 			first = strings.SplitN(o.out[i:], "\n", 2)[0]
 		}
+		peakKiB := o.peakKiB
+		if hwm := childPeakKiB(first); hwm > 0 {
+			peakKiB = hwm
+		}
 		t.Logf("%-12s depth=%-8d crashed=%-5v timeout=%-5v wall=%-10v peakRSS=%dMiB %s",
-			c.kind, c.depth, o.crashed, o.timedOut, o.wall.Round(time.Millisecond), o.peakKiB>>10, first)
+			c.kind, c.depth, o.crashed, o.timedOut, o.wall.Round(time.Millisecond), peakKiB>>10, first)
 
 		if o.crashed || o.timedOut {
 			t.Errorf("%s depth=%d: process crashed or exceeded %v\n%s", c.kind, c.depth, hostileTimeout, first)
@@ -223,11 +258,13 @@ func TestHostileNesting(t *testing.T) {
 		if got := strings.Contains(o.out, "mismatch=true"); got != c.mismatch {
 			t.Errorf("%s depth=%d: rejected-as-hybrid-mismatch = %v, want %v", c.kind, c.depth, got, c.mismatch)
 		}
-		// Maxrss is in KiB on Linux only (bytes on Darwin, absent elsewhere),
-		// and the race detector's shadow memory roughly triples it (401 MiB
-		// for file-tree-wide-hybrid), so the plain suite enforces the bound.
-		if budgeted && c.maxRSS > 0 && runtime.GOOS == "linux" && o.peakKiB>>10 > c.maxRSS {
-			t.Errorf("%s depth=%d: peak RSS %d MiB, want at most %d MiB", c.kind, c.depth, o.peakKiB>>10, c.maxRSS)
+		// The bound is the child's own VmHWM: the maxrss wait4 reports holds the
+		// parent's peak too. Maxrss is in KiB on Linux only (bytes on Darwin,
+		// absent elsewhere), and the race detector's shadow memory roughly
+		// triples it (401 MiB for file-tree-wide-hybrid), so the plain suite
+		// enforces the bound.
+		if budgeted && c.maxRSS > 0 && runtime.GOOS == "linux" && peakKiB>>10 > c.maxRSS {
+			t.Errorf("%s depth=%d: peak RSS %d MiB, want at most %d MiB", c.kind, c.depth, peakKiB>>10, c.maxRSS)
 		}
 	}
 }
