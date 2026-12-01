@@ -531,6 +531,12 @@ input outside BEP 3/52 that the map-based parser let through: a one-element list
 directory dict or of a directory key (the decoder's singleton-list unwrapping), and a repeated directory
 key whose earlier value is invalid (the map kept only the last value).
 
+*Amendment (#84):* `appendTreeFiles` is gone. The hybrid v1/v2 check walks the decoded file tree
+iteratively, with an explicit stack and one reused path buffer, and compares each leaf with the next v1
+file as it reaches it, stopping at the first mismatch: O(nodes) time, no per-file path copies (a
+252-level, 10 MiB tree: 5.3 s and ~2 GiB peak before, ~0.4 s and ~134 MiB after). Only the bencode
+decoder still recurses per level, and `CheckDepth(b, 256)` stays for it.
+
 ## 10. Configuration
 
 All operational configuration is available through environment variables (Docker-first); YAML stays
