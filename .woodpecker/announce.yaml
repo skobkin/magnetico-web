@@ -10,10 +10,15 @@
 # The release is already published when this runs, and nothing waits for it. A failed post
 # (instance down, token revoked, status refused) is ignored: the pipeline stays green and
 # nothing is retried; post again by hand. compose fails only when its tools cannot be
-# installed; notes it cannot read are left out, the release page is always linked.
+# installed or ANNOUNCE_MAX_CHARS is not a number or cannot hold even the release and its
+# link; then post by hand too, and never restart the pipeline: that re-runs release.yaml.
+# Notes compose cannot read are left out, the release page is always linked.
 #
 # Secrets (Woodpecker, created by the owner, restricted to the tag event; see
-# docs/release-engineering.md): INSTANCE_BASE_URL and INSTANCE_TOKEN, in post only.
+# docs/release-engineering.md): INSTANCE_BASE_URL and INSTANCE_TOKEN, in post only. Both
+# must exist before a stable tag is pushed: Woodpecker creates no workflow of a pipeline
+# whose from_secret it cannot resolve, release included. INSTANCE_BASE_URL=off keeps the
+# announcement off (post refuses it and is ignored).
 when:
   - event: tag
     evaluate: 'CI_COMMIT_TAG matches "^[0-9]+[.][0-9]+[.][0-9]+$"'
@@ -32,25 +37,30 @@ steps:
     image: alpine:3.24.4
     environment:
       # Mastodon's default limit (GoToSocial's is 5000): raise it to the instance's own
-      # limit for longer notes. A status over the instance's limit is refused.
+      # limit for longer notes (internal/repocheck pins it: change TestAnnounceStatus too).
+      # A status over the instance's limit is refused.
       ANNOUNCE_MAX_CHARS: "500"
       ANNOUNCE_HASHTAGS: "#magnetico #release #BitTorrent #DHT #golang #selfhosted #OpenSource #indexer"
     commands:
       - apk add --no-cache curl jq
       - |
         api="$CI_FORGE_URL/api/v1/repos/$CI_REPO/releases/tags/$CI_COMMIT_TAG"
-        notes=
+        # The notes go to jq in a file, never as an argument: Linux limits one to 128 KiB.
+        : > notes.txt
         if curl -fsS --max-time 60 -o release.json "$api" && jq -e '.body | strings' release.json > /dev/null; then
-          notes=$(jq -r .body release.json)
+          jq -j .body release.json > notes.txt
         else
           echo "WARNING: cannot read the release notes from $api: announcing without them"
         fi
         url="$CI_REPO_URL/releases/tag/$CI_COMMIT_TAG"
-        jq -n --arg tag "$CI_COMMIT_TAG" --arg url "$url" --arg notes "$notes" --arg hashtags "$ANNOUNCE_HASHTAGS" --argjson max "$ANNOUNCE_MAX_CHARS" '
+        jq -n --arg tag "$CI_COMMIT_TAG" --arg url "$url" --rawfile notes notes.txt --arg hashtags "$ANNOUNCE_HASHTAGS" --argjson max "$ANNOUNCE_MAX_CHARS" '
           def nl: [10] | implode;
-          # Counted as Mastodon does: every link is 23 characters; code points, never fewer
-          # than the user-visible characters it counts.
-          def mlen: gsub("https?://[^[:space:]]+"; "x" * 23) | length;
+          # Never fewer than any instance counts: Mastodon counts a link as 23 characters and
+          # punctuation after it separately, GoToSocial the text as written. So a link counts
+          # as the larger of 23 and its length, its trailing punctuation apart; code points,
+          # never fewer than the user-visible characters either counts.
+          def mlen: gsub("(?<u>https?://[^[:space:]]*?)(?<p>[[:punct:]]*)(?=[[:space:]]|$)";
+            (if (.u | length) < 23 then "x" * 23 else .u end) + .p) | length;
           def status($n): "magnetico-web " + $tag + " released" + nl + $url + nl + nl
             + (if $n == "" then "" else $n + nl + nl end) + $hashtags;
           # GoReleaser markdown as plain text: "Features:" for "### Features", no commit hashes.
@@ -73,10 +83,11 @@ steps:
   # here. The token never reaches a command line (ps, /proc/<pid>/cmdline) or curl's
   # environment: the shell's printf builtin hands the Authorization header to curl on
   # stdin (-H @-). The token goes nowhere but the validated https base URL: --proto =https,
-  # no redirect is followed (no -L), and -q keeps any curlrc out. Nothing prints the token,
-  # the header or the base URL; Woodpecker's masking of secrets in the log is a second line
-  # of defence only. Idempotency-Key: a rerun within the hour does not post twice on
-  # Mastodon (GoToSocial does not document the header).
+  # no redirect is followed (no -L), and -q keeps any curlrc out. Nothing prints the token
+  # or the header (curl's own error, when it cannot resolve or reach the instance, names its
+  # host); Woodpecker's masking of secrets in the log is a second line of defence only.
+  # Idempotency-Key: a rerun within the hour does not post twice on Mastodon (GoToSocial
+  # does not document the header).
   - name: post
     image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
     depends_on: [compose]

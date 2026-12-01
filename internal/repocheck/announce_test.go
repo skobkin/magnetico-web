@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -25,6 +26,8 @@ const stableTagGrammar = `CI_COMMIT_TAG matches "^[0-9]+[.][0-9]+[.][0-9]+$"`
 const announceHashtags = "#magnetico #release #BitTorrent #DHT #golang #selfhosted #OpenSource #indexer"
 
 func TestAnnounceRunsAfterAStableReleaseOnly(t *testing.T) {
+	t.Parallel()
+
 	w := load(t, "announce.yaml")
 	when, _ := w.doc["when"].([]any)
 	if len(when) != 1 {
@@ -56,6 +59,8 @@ func TestAnnounceRunsAfterAStableReleaseOnly(t *testing.T) {
 // TestTagGrammarAcceptsExactlyReleaseTags does. Every stable tag is also a release tag: the
 // announcement depends on a release that runs for it.
 func TestStableTagGrammarAcceptsExactlyStableTags(t *testing.T) {
+	t.Parallel()
+
 	pattern := func(expr string) *regexp.Regexp {
 		m := regexp.MustCompile(`^CI_COMMIT_TAG matches "(.*)"$`).FindStringSubmatch(expr)
 		if m == nil {
@@ -80,6 +85,8 @@ func TestStableTagGrammarAcceptsExactlyStableTags(t *testing.T) {
 }
 
 func TestAnnounceStepsArePinnedAndNeedNoCheckout(t *testing.T) {
+	t.Parallel()
+
 	w := load(t, "announce.yaml")
 	var names []string
 	for _, s := range w.steps() {
@@ -118,6 +125,8 @@ func TestAnnounceStepsArePinnedAndNeedNoCheckout(t *testing.T) {
 // A failed post is ignored, so the tag pipeline stays green; compose is not: when it fails,
 // post (which has nothing to send) does not run at all.
 func TestAnnounceNeverFailsTheRelease(t *testing.T) {
+	t.Parallel()
+
 	w := load(t, "announce.yaml")
 	if f := w.step(t, "post")["failure"]; f != "ignore" {
 		t.Errorf("announce.yaml/post failure = %v, want ignore: a failed post must not fail the pipeline", f)
@@ -148,6 +157,8 @@ func secretsIn(v any) []string {
 }
 
 func TestAnnounceCredentialsAreInThePostOnly(t *testing.T) {
+	t.Parallel()
+
 	w := load(t, "announce.yaml")
 	got := secretsIn(w.doc)
 	sort.Strings(got)
@@ -181,6 +192,8 @@ func TestAnnounceCredentialsAreInThePostOnly(t *testing.T) {
 // line (ps, /proc/<pid>/cmdline), never in curl's environment. And only over https, to the
 // validated base URL: no redirect is followed, no curlrc is read, nothing traces the request.
 func TestAnnouncePostCannotLeakTheToken(t *testing.T) {
+	t.Parallel()
+
 	post := load(t, "announce.yaml").step(t, "post")
 	cmds := toStrings(post["commands"])
 	if len(cmds) != 1 {
@@ -191,6 +204,10 @@ func TestAnnouncePostCannotLeakTheToken(t *testing.T) {
 		if strings.Contains(script, forbidden) {
 			t.Errorf("post contains %q", forbidden)
 		}
+	}
+	// Short options cluster (set -ex, curl -sSv): look at every letter of every option word.
+	if m := regexp.MustCompile(`\bset\s+-[A-Za-z]*x|\bxtrace\b`).FindString(script); m != "" {
+		t.Errorf("post traces its commands: %q", m)
 	}
 	var curl string
 	for _, l := range strings.Split(script, "\n") {
@@ -206,6 +223,15 @@ func TestAnnouncePostCannotLeakTheToken(t *testing.T) {
 		t.Fatalf("post must feed the header from the printf builtin to curl -q (first argument: no curlrc): %s", curl)
 	}
 	args := strings.TrimPrefix(curl, feed)
+	for _, word := range strings.Fields(args) {
+		if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "--") {
+			// -v prints the header, -L follows a redirect elsewhere, -K and -n read a config
+			// or netrc file, -u sends other credentials.
+			if i := strings.IndexAny(word[1:], "vLKnu"); i >= 0 {
+				t.Errorf("post's curl has the option -%c (in %s): %s", word[1+i], word, curl)
+			}
+		}
+	}
 	for _, want := range []string{"--proto =https", "-H @-", "--connect-timeout ", "--max-time ", `-H "Idempotency-Key: magnetico-web-$CI_COMMIT_TAG"`, "--data-binary @status.json"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("post's curl lacks %q: %s", want, curl)
@@ -280,6 +306,8 @@ printf '%s' "` + httpCode + `"
 }
 
 func TestAnnouncePostSendsTheTokenOnStdinOnly(t *testing.T) {
+	t.Parallel()
+
 	const token = "AbC_def-123.xyz~tok"
 	for base, endpoint := range map[string]string{
 		"https://gts.example.org":       "https://gts.example.org/api/v1/statuses",
@@ -311,6 +339,8 @@ func TestAnnouncePostSendsTheTokenOnStdinOnly(t *testing.T) {
 }
 
 func TestAnnouncePostRefusesUnsafeSettingsBeforeCurl(t *testing.T) {
+	t.Parallel()
+
 	for _, base := range []string{
 		"", "http://gts.example.org", "gts.example.org", "https://", "https:///", "https://user@gts.example.org",
 		"https://user:pw@gts.example.org", "https://gts.example.org/path", "https://gts.example.org/a/",
@@ -331,6 +361,8 @@ func TestAnnouncePostRefusesUnsafeSettingsBeforeCurl(t *testing.T) {
 }
 
 func TestAnnounceStatus(t *testing.T) {
+	t.Parallel()
+
 	w := load(t, "announce.yaml")
 	env, _ := w.step(t, "compose")["environment"].(map[string]any)
 	if env["ANNOUNCE_HASHTAGS"] != announceHashtags {
@@ -342,10 +374,23 @@ func TestAnnounceStatus(t *testing.T) {
 	}
 }
 
-// mastodonLength counts a status as Mastodon does, or more: every link is 23 characters,
-// and code points are never fewer than the user-visible characters Mastodon counts.
-func mastodonLength(s string) int {
-	return utf8.RuneCountInString(regexp.MustCompile(`https?://\S+`).ReplaceAllString(s, strings.Repeat("x", 23)))
+// linkRun is what the workflow's mlen takes for a link: from the scheme to the next space.
+var linkRun = regexp.MustCompile(`https?://\S+`)
+
+// statusLength counts a status as no instance counts more, as the workflow's mlen does:
+// Mastodon counts a link as 23 characters and the punctuation after it separately,
+// GoToSocial the text as written, so a link counts as the larger of 23 and its length,
+// its trailing (ASCII: [[:punct:]]) punctuation apart; code points are never fewer than
+// the user-visible characters either counts.
+func statusLength(s string) int {
+	return utf8.RuneCountInString(linkRun.ReplaceAllStringFunc(s, func(run string) string {
+		scheme := run[:strings.Index(run, "//")+2]
+		link := scheme + strings.TrimRightFunc(run[len(scheme):], func(r rune) bool {
+			return unicode.IsPunct(r) || unicode.IsSymbol(r)
+		})
+		n := max(23, utf8.RuneCountInString(link)) + utf8.RuneCountInString(run[len(link):])
+		return strings.Repeat("x", n)
+	}))
 }
 
 // runCompose runs the commands of announce.yaml/compose after the package installation,
@@ -427,6 +472,8 @@ func goreleaserNotes(fixes int) string {
 }
 
 func TestAnnounceComposesTheStatus(t *testing.T) {
+	t.Parallel()
+
 	const head = "magnetico-web 0.8.0 released\nhttps://forge.test/skobkin/magnetico-web/releases/tag/0.8.0\n\n"
 	hint := "the full notes are on the release page"
 	check := func(t *testing.T, status string, limit int) {
@@ -434,7 +481,7 @@ func TestAnnounceComposesTheStatus(t *testing.T) {
 		if !strings.HasPrefix(status, head) || !strings.HasSuffix(status, "\n\n"+announceHashtags) {
 			t.Errorf("status must be the release, its page, the notes and the hashtags:\n%s", status)
 		}
-		if n := mastodonLength(status); n > limit {
+		if n := statusLength(status); n > limit {
 			t.Errorf("status is %d characters, over the limit %d:\n%s", n, limit, status)
 		}
 		if regexp.MustCompile(`[0-9a-f]{40}|##|   `).MatchString(status) {
@@ -443,6 +490,7 @@ func TestAnnounceComposesTheStatus(t *testing.T) {
 	}
 
 	t.Run("notes cut to the limit", func(t *testing.T) {
+		t.Parallel()
 		status, out, code := runCompose(t, "500", map[string]any{"body": goreleaserNotes(20)})
 		if code != 0 {
 			t.Fatalf("exit %d:\n%s", code, out)
@@ -456,6 +504,7 @@ func TestAnnounceComposesTheStatus(t *testing.T) {
 		}
 	})
 	t.Run("whole notes within a higher limit", func(t *testing.T) {
+		t.Parallel()
 		status, out, code := runCompose(t, "5000", map[string]any{"body": goreleaserNotes(20)})
 		if code != 0 {
 			t.Fatalf("exit %d:\n%s", code, out)
@@ -468,6 +517,7 @@ func TestAnnounceComposesTheStatus(t *testing.T) {
 		}
 	})
 	t.Run("unreadable notes are left out", func(t *testing.T) {
+		t.Parallel()
 		status, out, code := runCompose(t, "500", nil)
 		if code != 0 {
 			t.Fatalf("exit %d:\n%s", code, out)
@@ -477,8 +527,49 @@ func TestAnnounceComposesTheStatus(t *testing.T) {
 		}
 	})
 	t.Run("a limit that cannot hold the release fails", func(t *testing.T) {
+		t.Parallel()
 		if _, out, code := runCompose(t, "100", map[string]any{"body": goreleaserNotes(1)}); code == 0 {
 			t.Errorf("compose must fail when the release and its link exceed the limit (post then does not run):\n%s", out)
+		}
+	})
+	// GoToSocial counts a link as written (the release page alone is 58 characters here) and
+	// Mastodon counts the punctuation after a link: notes that fit only if every link were 23
+	// characters must be cut.
+	t.Run("links count as no instance counts more", func(t *testing.T) {
+		t.Parallel()
+		notes := map[string]any{"body": "### Fixes\n* fix: see https://go.dev/x).\n* fix: a second entry, longer than the pointer to the release page\n"}
+		whole, out, code := runCompose(t, "5000", notes)
+		if code != 0 || strings.Contains(whole, hint) {
+			t.Fatalf("exit %d, want the whole notes:\n%s", code, out)
+		}
+		limit := statusLength(whole) - 1
+		status, out, code := runCompose(t, strconv.Itoa(limit), notes)
+		if code != 0 {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		check(t, status, limit)
+		if !strings.Contains(status, "\n... ("+hint+")\n") {
+			t.Errorf("notes one character over the limit must be cut:\n%s", status)
+		}
+	})
+	// Linux limits one command-line argument to 128 KiB: the notes must not be one.
+	t.Run("notes over the argument limit are cut, not failed", func(t *testing.T) {
+		t.Parallel()
+		var b strings.Builder
+		b.WriteString("## Changelog\n### Fixes\n")
+		for i := range 140 {
+			b.WriteString("* 1d8a6628e53551e28fd632a5992008dbdeed" + strconv.Itoa(1000+i) + " fix:" + strings.Repeat(" a long subject", 64) + "\n")
+		}
+		if b.Len() <= 128<<10 {
+			t.Fatalf("fixture is %d bytes, want more than 128 KiB", b.Len())
+		}
+		status, out, code := runCompose(t, "5000", map[string]any{"body": b.String()})
+		if code != 0 {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		check(t, status, 5000)
+		if !strings.Contains(status, "Fixes:\n* fix: a long subject") || !strings.Contains(status, "\n... ("+hint+")\n") {
+			t.Errorf("a changelog over 128 KiB must be cut like any other:\n%s", status)
 		}
 	})
 }

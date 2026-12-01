@@ -14,7 +14,7 @@ requirement.)
 
 | Item | State |
 |---|---|
-| `Dockerfile`, `.dockerignore`, `.goreleaser.yaml`, the five workflow files in `.woodpecker/` | **configured and committed**; the workflow files are linted with `woodpecker-cli lint` (v3.20.1; `--plugins-privileged woodpeckerci/plugin-docker-buildx`, see below) and pinned by `internal/repocheck` |
+| `Dockerfile`, `.dockerignore`, `.goreleaser.yaml`, the five workflow files in `.woodpecker/` | **configured and committed**; the workflow files are linted with `woodpecker-cli lint` (v3.20.1, `announce.yaml` with v3.21.0; `--plugins-privileged woodpeckerci/plugin-docker-buildx`, see below) and pinned by `internal/repocheck` |
 | `ci.yaml` and `release.yaml` | **run on the Woodpecker server**: `0.8.0-rc0` and `0.8.0-rc1` were published by `release.yaml` (both images in both registries, a Forgejo prerelease with both archives and `checksums.txt`); the `0.8.0-rc0` image was unversioned, fixed in `0.8.0-rc1` (`docs/wip/rc0-automated-acceptance-report.md`, D1) |
 | `rebuild.yaml` | **not yet run on the Woodpecker server**: what `prepare-rebuild` writes was built (not pushed) by the real plugin image in dry-run mode outside Woodpecker (`docs/wip/rc0-automated-acceptance-report.md`, D1), and its registry reads (tags and manifest digests) were checked against the real Docker Hub and GHCR (see below) |
 | `announce.yaml` | **not yet run on the Woodpecker server**: `woodpecker-cli lint` (v3.21.0) accepts it; `compose` was run locally in the pinned image against the real `0.8.0-rc4` release notes, and `post` in the pinned curl image against a local HTTPS stub of the Mastodon API (header, body, refusals, redirect; no real instance was contacted) |
@@ -234,8 +234,10 @@ stable tag ─► ci.yaml ─► release.yaml ─► announce.yaml   (depends_on
   a whole entry, followed by `... (the full notes are on the release page)`; notes that cannot be read are left out
   (the step log warns), the release page is always linked.
 * **The length limit** is `ANNOUNCE_MAX_CHARS` in the `compose` step, **500** by default: Mastodon's default, and the
-  smallest common one. GoToSocial allows 5000 by default; raise it to the instance's own limit for longer notes. It is
-  counted as Mastodon counts (every link is 23 characters). The instance refuses a status over its own limit.
+  smallest common one. GoToSocial allows 5000 by default; raise it to the instance's own limit for longer notes
+  (`internal/repocheck` pins the value: change `TestAnnounceStatus` with it). It is counted so that no instance counts
+  more: Mastodon counts a link as 23 characters and the punctuation after it apart, GoToSocial counts the text as
+  written, so a link counts as the larger of 23 and its length. The instance refuses a status over its own limit.
 * **The request.** `compose` writes the JSON body with jq (`status`, `visibility: public`, `language: en`; jq escapes
   the notes, nothing in them is expanded) to the workspace; `post` sends it. Both images are pinned (`alpine:3.24.4`;
   `curlimages/curl:8.23.0`, which receives the token, by version and digest), and the workflow skips the clone: no
@@ -249,18 +251,26 @@ stable tag ─► ci.yaml ─► release.yaml ─► announce.yaml   (depends_on
     optional trailing slash (no user, path, query or fragment; checked before curl runs), the endpoint is
     `<base>/api/v1/statuses`, curl runs with `--proto =https`, follows no redirect (no `-L`) and reads no curlrc (`-q`);
     a token with characters outside a bearer token's alphabet (a newline that would add a header) is refused;
-  * nothing traces or prints it: no `set -x`, no `-v`/`--trace`; the log shows the HTTP code and, on failure, the
-    instance's answer, never the token, the header or the base URL. Woodpecker's masking of secret values in the log is
-    a second line of defence only.
+  * nothing traces or prints it: no `set -x`, no `-v`/`--trace`, clustered (`-sSv`) or not; the log shows the HTTP
+    code and, on failure, the instance's answer, never the token or the header. When curl cannot resolve or reach the
+    instance, the log shows curl's error instead, which names the instance's host. Woodpecker's masking of secret
+    values in the log is a second line of defence only.
 * **No double post on a rerun.** The request carries `Idempotency-Key: magnetico-web-<tag>`: Mastodon keeps such keys
   for up to an hour, so a rerun within the hour does not post twice (a later rerun does). GoToSocial does not
   document the header; there it changes nothing.
 * **It never fails a release.** The release is already published when `announce` runs. `post` has
   `failure: ignore`: a failed post (instance unreachable, token revoked, a refused setting, any answer other than
   2xx) is shown as failed but the pipeline stays green, and it is not retried: post by hand. `compose` fails only when
-  it cannot install `curl` and `jq`, or when `ANNOUNCE_MAX_CHARS` cannot hold even the release and its link; then
-  `post` does not run and the `announce` workflow is red, the release untouched.
-* Without the two secrets below, `post` refuses to run and is ignored as above.
+  it cannot install `curl` and `jq`, or when `ANNOUNCE_MAX_CHARS` is not a number or cannot hold even the release and
+  its link; then `post` does not run and the `announce` workflow is red, the release untouched. Post by hand then too:
+  never restart that pipeline, because Woodpecker restarts all its workflows, `release.yaml` included (see *Recovery
+  after a partial publication*).
+* **The two secrets below must exist before a stable tag is pushed**, available to the `tag` event and without an image
+  filter. Woodpecker resolves every `from_secret` when it creates a pipeline: a missing or unavailable secret is a
+  blocking error, and the server then creates none of the tag pipeline's workflows, `ci` and `release` included
+  (checked against Woodpecker v3.20.1's pipeline builder). A release candidate is not affected: `announce` does not
+  match it. To keep announcements off, set `INSTANCE_BASE_URL` to `off` (and `INSTANCE_TOKEN` to any value): `post`
+  refuses it before curl runs and is ignored as above.
 
 ## Recovery after a partial publication
 
@@ -282,7 +292,8 @@ image under its own `-rN` tag.
 * Keep the repository's *"require approval for pull requests from forks"* (or *all* pull requests) setting on, because
   `ci.yaml` runs pull-request code.
 * Agents need outbound access to: the forge, Docker Hub and GHCR, `proxy.golang.org` and `sum.golang.org` (module
-  downloads, the Go toolchain download of the GoReleaser step, `govulncheck`), and the Alpine mirrors used by the base images.
+  downloads, the Go toolchain download of the GoReleaser step, `govulncheck`), the Alpine mirrors used by the base images,
+  and the Fediverse instance of `INSTANCE_BASE_URL` (`announce.yaml`).
 
 **Woodpecker secrets** (repository secrets; none may be available to `pull_request` or `push`):
 
@@ -291,7 +302,7 @@ image under its own `-rN` tag.
 | `DOCKER_LOGIN`, `DOCKER_TOKEN` | `tag`, `manual` | `release-docker`, `rebuild-docker` | Docker Hub user and an access token with **read & write** on `skobkin/magnetico-web` only |
 | `GHCR_LOGIN`, `GHCR_TOKEN` | `tag`, `manual` | `release-docker`, `rebuild-docker` | GitHub user and a token with `write:packages` for `ghcr.io/skobkin/magnetico-web`; link the package to the `skobkin/magnetico-web` repository (the image's `org.opencontainers.image.source` label already points there) |
 | `GITEA_TOKEN` | `tag` | `release-forgejo` | a Forgejo token that may create and edit releases and upload assets in `skobkin/magnetico-web` (`write:repository`) |
-| `INSTANCE_BASE_URL`, `INSTANCE_TOKEN` | `tag` | `post` (`announce.yaml`) | optional, created by the owner: the base URL of the Fediverse instance, `https://host[:port]` only (e.g. `https://gts.skobk.in`), and an access token of the announcing account with the scope `write:statuses` only. Both reach the `post` step only (curl, token on stdin). Stable tags only; a missing or wrong value fails the post, never the release |
+| `INSTANCE_BASE_URL`, `INSTANCE_TOKEN` | `tag` | `post` (`announce.yaml`) | created by the owner **before the first stable tag** (`off` in `INSTANCE_BASE_URL` keeps announcements off): the base URL of the Fediverse instance, `https://host[:port]` only (e.g. `https://gts.skobk.in`), and an access token of the announcing account with the scope `write:statuses` only. Both reach the `post` step only (curl, token on stdin). Stable tags only. A missing secret, or one not available to `tag` or limited to images, stops the whole stable-tag pipeline (no workflow is created, the release included); a wrong value fails the post, never the release |
 
 The registry credentials are available to `manual` for the forced rebuild. `ci.yaml` references no secret
 (`internal/repocheck`), so a manual verification run still has none; anyone who can start a manual pipeline can
