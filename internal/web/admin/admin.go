@@ -22,6 +22,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/auth"
 	"github.com/skobkin/magnetico-web/internal/web/problem"
 	"github.com/skobkin/magnetico-web/internal/web/server"
+	"github.com/skobkin/magnetico-web/internal/web/ui"
 )
 
 // Handlers serves the administrator section.
@@ -90,15 +91,15 @@ var extraTabs []struct{ key, label, href string }
 
 // chrome is the data every administrator page shares with the site layout.
 type chrome struct {
-	Username, CSRFToken string
-	IsAdmin             bool
-	Tab                 string
-	Tabs                []tab
+	ui.Chrome
+	Tab  string
+	Tabs []tab
 }
 
 func (h *Handlers) chrome(r *http.Request, active string) chrome {
-	p, _ := auth.Current(r.Context())
-	return chrome{Username: p.Username, CSRFToken: auth.SessionFormToken(r), IsAdmin: true, Tab: active, Tabs: tabs(active)}
+	c := auth.Chrome(r)
+	c.IsAdmin = true // every administrator route is behind the role guard
+	return chrome{Chrome: c, Tab: active, Tabs: tabs(active)}
 }
 
 func (h *Handlers) render(w http.ResponseWriter, r *http.Request, status int, page string, data any) {

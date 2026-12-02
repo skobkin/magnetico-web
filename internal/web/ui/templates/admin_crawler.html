@@ -2,14 +2,17 @@
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
 {{define "head"}}<link rel="stylesheet" href="{{asset "uPlot.min.css"}}"><link rel="stylesheet" href="{{asset "admin.css"}}">{{end}}
-{{define "multisession"}}{{if .MultiSession}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>Buckets of the last 24 hours have contributions from several sessions: restarts, or more than one process using this crawler's credential. Their rates and gauges are not shown; their counts are.</span></div>{{end}}{{end}}
+{{define "multisession"}}{{if .MultiSession}}{{template "callout" (callout "warning" "Buckets of the last 24 hours have contributions from several sessions: restarts, or more than one process using this crawler's credential. Their rates and gauges are not shown; their counts are.")}}{{end}}{{end}}
+{{define "stack"}}
+{{- if .Stale}}{{template "callout" (callout "warning" "The database could not be read just now; this is the last known state from " .FetchedAt ".")}}{{end}}
+{{- if .Problem}}{{template "callout" (callout "warning" .Problem)}}{{end -}}
+{{end}}
 {{define "content"}}
 <div class="page-intro wide-page"><div class="page-title-wrap"><h1>{{if .Name}}Crawler {{.Name}}{{else}}Crawler{{end}}</h1>
 {{if .Summary}}<ul class="summary-line" aria-label="Summary">{{range .Summary}}<li>{{if .Class}}<span class="status {{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}</li>{{end}}</ul>{{end}}</div></div>
 {{template "admintabs" .}}
 {{if .ViewTabs}}{{template "subtabs" .}}{{end}}
-{{if .Stale}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>The database could not be read just now; this is the last known state from {{.FetchedAt}}.</span></div>{{end}}
-{{if .Problem}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>{{.Problem}}</span></div>{{else}}
+{{if not .Problem}}
 
 {{if eq .View "overview"}}
 {{template "multisession" .}}

@@ -16,6 +16,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/server"
+	"github.com/skobkin/magnetico-web/internal/web/ui"
 )
 
 const crawlerUUID = "11111111-2222-4333-8444-555555555555"
@@ -94,7 +95,7 @@ func detail() stats.CrawlerDetail {
 func renderCrawler(t *testing.T, view string, d stats.CrawlerDetail) string {
 	t.Helper()
 	srv := newServer(t)
-	pg := buildCrawlerDetail(chrome{Tabs: tabs("crawlers"), Tab: "crawlers", IsAdmin: true}, view, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
+	pg := buildCrawlerDetail(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tabs: tabs("crawlers"), Tab: "crawlers"}, view, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
 	rec := httptest.NewRecorder()
 	if err := srv.Renderer().Render(rec, 200, "admin_crawler", pg); err != nil {
 		t.Fatal(err)
@@ -360,7 +361,7 @@ func TestCrawlerPageNumericBoundaries(t *testing.T) {
 func TestSummaryLineNamesTheTelemetryStateOnce(t *testing.T) {
 	d := detail()
 	d.Telemetry = stats.CrawlerTelemetry{State: stats.TelemetryNone}
-	pg := buildCrawlerDetail(chrome{Tabs: tabs("crawlers"), Tab: "crawlers", IsAdmin: true}, viewOverview, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
+	pg := buildCrawlerDetail(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tabs: tabs("crawlers"), Tab: "crawlers"}, viewOverview, d, stats.Freshness{FetchedAt: time.Now()}, time.Now())
 	var texts []string
 	for _, it := range pg.Summary {
 		texts = append(texts, it.Text)

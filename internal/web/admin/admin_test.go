@@ -19,6 +19,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/server"
+	"github.com/skobkin/magnetico-web/internal/web/ui"
 )
 
 type fakeBackend struct{}
@@ -209,7 +210,7 @@ func TestCrawlersPageShowsWhenItWasReadAndWarnsWhenItIsCached(t *testing.T) {
 	page := stats.CrawlerPage{Ingest: stats.IngestStatus{State: stats.IngestOK}, StatsAvailable: true,
 		Items: []stats.CrawlerRow{{ID: "11111111-1111-4111-8111-111111111111", Name: "alpha", Enabled: true, CreatedAt: read}}}
 	render := func(stale bool) string {
-		pg := buildCrawlersPage(chrome{Tab: "crawlers", IsAdmin: true, Tabs: tabs("crawlers")}, page, stats.Freshness{FetchedAt: read, Stale: stale}, read)
+		pg := buildCrawlersPage(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tab: "crawlers", Tabs: tabs("crawlers")}, page, stats.Freshness{FetchedAt: read, Stale: stale}, read)
 		rec := httptest.NewRecorder()
 		if err := srv.Renderer().Render(rec, http.StatusOK, "admin_crawlers", pg); err != nil {
 			t.Fatal(err)
@@ -263,7 +264,7 @@ func renderOverview(t *testing.T, o stats.Overview) string {
 	t.Helper()
 	srv := newServer(t)
 	rec := httptest.NewRecorder()
-	pg := buildOverview(chrome{Tab: "overview", IsAdmin: true, Tabs: tabs("overview")}, o, stats.Freshness{FetchedAt: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)})
+	pg := buildOverview(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tab: "overview", Tabs: tabs("overview")}, o, stats.Freshness{FetchedAt: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)})
 	if err := srv.Renderer().Render(rec, http.StatusOK, "admin_overview", pg); err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +317,7 @@ func TestCrawlersPageDistinguishesDisabledInactiveNeverConnectedAndUnavailable(t
 	}}
 	render := func(p stats.CrawlerPage) string {
 		rec := httptest.NewRecorder()
-		if err := srv.Renderer().Render(rec, http.StatusOK, "admin_crawlers", buildCrawlersPage(chrome{Tab: "crawlers", IsAdmin: true, Tabs: tabs("crawlers")}, p, stats.Freshness{FetchedAt: read}, read)); err != nil {
+		if err := srv.Renderer().Render(rec, http.StatusOK, "admin_crawlers", buildCrawlersPage(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tab: "crawlers", Tabs: tabs("crawlers")}, p, stats.Freshness{FetchedAt: read}, read)); err != nil {
 			t.Fatal(err)
 		}
 		return rec.Body.String()
@@ -375,7 +376,7 @@ func TestDisabledCrawlerWithUnreadableStatisticsSaysUnavailable(t *testing.T) {
 	page := stats.CrawlerPage{Ingest: stats.IngestStatus{State: stats.IngestOK}, StatsAvailable: false,
 		Items: []stats.CrawlerRow{{ID: "11111111-1111-4111-8111-111111111111", Name: "off", Enabled: false, CreatedAt: read}}}
 	rec := httptest.NewRecorder()
-	if err := srv.Renderer().Render(rec, http.StatusOK, "admin_crawlers", buildCrawlersPage(chrome{Tab: "crawlers", IsAdmin: true, Tabs: tabs("crawlers")}, page, stats.Freshness{FetchedAt: read}, read)); err != nil {
+	if err := srv.Renderer().Render(rec, http.StatusOK, "admin_crawlers", buildCrawlersPage(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tab: "crawlers", Tabs: tabs("crawlers")}, page, stats.Freshness{FetchedAt: read}, read)); err != nil {
 		t.Fatal(err)
 	}
 	body := tableBody(t, rec.Body.String())

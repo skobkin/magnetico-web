@@ -2,12 +2,13 @@
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
 {{define "head"}}<link rel="stylesheet" href="{{asset "uPlot.min.css"}}"><link rel="stylesheet" href="{{asset "admin.css"}}">{{end}}
+{{define "stack"}}
+{{- if .Problem}}{{template "callout" (callout "warning" .Problem)}}{{end}}
+{{- if .Stale}}{{template "callout" (callout "warning" "The database could not be read just now; this is the last known state from " .FetchedAt ".")}}{{end -}}
+{{end}}
 {{define "content"}}
 <div class="page-intro"><div class="page-title-wrap"><h1>Administration</h1><p>Read-only overview of the ingestion service · times in UTC</p></div></div>
 {{template "admintabs" .}}
-{{if .Problem}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>{{.Problem}}</span></div>{{end}}
-{{if .Stale}}<div class="notice warning" role="status">{{template "icon" "alert"}}<span>The database could not be read just now; this is the last known state from {{.FetchedAt}}.</span></div>{{end}}
-
 <section class="section-card"><div class="section-card-head"><div><h2>Status</h2></div></div><div class="section-card-body">
 <div class="kv"><span class="kv-label">Statistics schema</span><span><span class="status {{.SchemaClass}}">{{.Schema}}</span></span></div>
 <div class="kv"><span class="kv-label">Ingest instances</span><span><span class="status {{.IngestClass}}">{{.Ingest}}</span></span></div>

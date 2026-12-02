@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
+	"github.com/skobkin/magnetico-web/internal/web/ui"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -27,7 +28,7 @@ func TestTrackersPageShowsTheAvailabilityCheck(t *testing.T) {
 		{Position: 6, URL: "udp://new.example.org:1/announce"},
 	}
 	tc := TrackerCheck{Enabled: true, Interval: 24 * time.Hour}
-	pg := buildTrackersPage(chrome{Tab: "trackers", IsAdmin: true, Tabs: tabs("trackers")}, rows, tc, now)
+	pg := buildTrackersPage(chrome{Chrome: ui.Chrome{IsAdmin: true}, Tab: "trackers", Tabs: tabs("trackers")}, rows, tc, now)
 	want := []struct{ status, class, failures, lastOK string }{
 		{"answers (attempt 2)", "ok", "0", "1h ago"},
 		{"no reply", "warning", "1", "3d ago"},
@@ -76,7 +77,7 @@ func TestTrackersPageShowsTheAvailabilityCheck(t *testing.T) {
 			t.Errorf("page lacks the notice %q", want)
 		}
 	}
-	c := chrome{Tab: "trackers", IsAdmin: true, Tabs: tabs("trackers")}
+	c := chrome{Chrome: ui.Chrome{IsAdmin: true}, Tab: "trackers", Tabs: tabs("trackers")}
 	notice(buildTrackersPage(c, rows, TrackerCheck{Interval: 24 * time.Hour}, now), "MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false")
 	notice(buildTrackersPage(c, rows[5:], tc, now), "No availability check has completed yet")
 	notice(buildTrackersPage(c, rows[5:], tc, now), "tracker check warnings")
