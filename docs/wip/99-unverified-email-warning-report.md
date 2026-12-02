@@ -1,8 +1,8 @@
 # Task 99 — universal callouts and the unverified-email warning: report
 
 Plan: [`99-unverified-email-warning-plan.md`](99-unverified-email-warning-plan.md). Issue #99; diagnostics component
-#100, follow-up #101. The web-v1 amendments (§4.9.7, §6.1, §6.1.2, §11.1, §11.5, §11.6, §14.3, §14.13) are
-**proposals awaiting owner approval**. No schema, grant or API change.
+#100, follow-up #101. The owner approved the web-v1 amendments (§4.9.7, §6.1, §6.1.2, §11.1, §11.5, §11.6,
+§14.3, §14.13) on 2026-12-02. No schema, grant or API change.
 
 ## What was built
 

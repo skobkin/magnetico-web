@@ -1,7 +1,7 @@
 # Task 99: universal callouts and the unverified-email warning (#99), implementation plan
 
-**Status:** approved by the owner; **implemented**, awaiting review. The web-v1 amendments listed below are proposals
-awaiting the owner's approval. Related issues: #100 (administrator diagnostics component, part of this task) and #101
+**Status:** approved by the owner; **implemented**, awaiting review. The owner approved the web-v1 amendments on
+2026-12-02; the "proposal" marking described below has been removed. Related issues: #100 (administrator diagnostics component, part of this task) and #101
 (follow-up: more diagnostics checks).
 
 **Branch:** `feat/99-unverified-email-callouts` from `origin/master` `4899504f`. The branch stays open for later
