@@ -6,8 +6,8 @@
 //
 // The pages require a session (anonymous requests go to the sign-in page) but
 // are otherwise static: they contain no credentials or user data beyond the
-// signed-in name in the header, make no request to any other origin and store
-// nothing. The
+// signed-in name in the header (and, on /api, the unverified-email warning of
+// auth.Chrome), make no request to any other origin and store nothing. The
 // documents describe only implemented endpoints; tests keep them consistent
 // with the router and valid against the OpenAPI schema.
 package apidocs
@@ -50,12 +50,7 @@ func Install(srv *server.Server) {
 	}
 	pub("/api", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		p, _ := auth.Current(r.Context())
-		page := struct {
-			Username, CSRFToken string
-			IsAdmin             bool
-		}{p.Username, auth.SessionFormToken(r), p.Role == "admin"}
-		if err := srv.Renderer().Render(w, http.StatusOK, "api_index", page); err != nil {
+		if err := srv.Renderer().Render(w, http.StatusOK, "api_index", auth.Chrome(r)); err != nil {
 			srv.ErrorPage(w, r, http.StatusInternalServerError)
 		}
 	})

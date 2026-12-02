@@ -66,6 +66,7 @@ type envOpts struct {
 	poolMax    int32
 	trackers   TrackerList
 	publicBase *url.URL
+	recovery   bool // auth.Config.RecoveryLink: the server can send email
 	// deps, when set, may wrap the handlers' collaborators before Install.
 	deps func(*Deps)
 }
@@ -131,7 +132,7 @@ func newEnv(t *testing.T, mutate ...func(*envOpts)) *env {
 	if _, err := auth.Install(srv, auth.Config{
 		Store: store, Verifier: svc, DevMode: true, IPLimiter: big(), UserLimiter: big(),
 		Lifetimes:   accounts.SessionLifetimes{Idle: 12 * time.Hour, Absolute: 168 * time.Hour, Remember: 2160 * time.Hour},
-		RootHandler: Landing(srv),
+		RootHandler: Landing(srv), RecoveryLink: o.recovery,
 	}); err != nil {
 		t.Fatal(err)
 	}

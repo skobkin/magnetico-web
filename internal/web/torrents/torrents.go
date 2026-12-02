@@ -107,21 +107,9 @@ func Install(srv *server.Server, d Deps) (*Handlers, error) {
 
 // ---- shared view pieces -----------------------------------------------------
 
-type chrome struct {
-	Username, CSRFToken string
-	IsAdmin             bool
-}
-
-func (h *Handlers) chrome(r *http.Request) chrome { return chromeOf(r) }
-
-func chromeOf(r *http.Request) chrome {
-	p, _ := auth.Current(r.Context())
-	return chrome{Username: p.Username, CSRFToken: auth.SessionFormToken(r), IsAdmin: p.Role == "admin"}
-}
-
 // landingPage is the data of the search landing page.
 type landingPage struct {
-	chrome
+	ui.Chrome
 	Q string // always empty: the shared search form prints it
 }
 
@@ -133,7 +121,7 @@ type landingPage struct {
 func Landing(srv *server.Server) http.Handler {
 	log := srv.Logger()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := srv.Renderer().Render(w, http.StatusOK, "home", landingPage{chrome: chromeOf(r)}); err != nil {
+		if err := srv.Renderer().Render(w, http.StatusOK, "home", landingPage{Chrome: auth.Chrome(r)}); err != nil {
 			log.Error("render failed", "request_id", server.RequestID(r.Context()), "page", "home")
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
@@ -207,16 +195,24 @@ type listRow struct {
 }
 
 type listPage struct {
-	chrome
+	ui.Chrome
 	Q                      string
 	Query                  bool // a usable query is active
 	Lookup                 bool
 	Ignored                int
-	Error                  string
+	Error                  string // validation error of the search form
+	Failed                 bool   // no result for another reason: see addFailure
 	Rows                   []listRow
 	Prev, Next             string
 	ByOptions, SizeOptions []option
 	Heads                  []head
+}
+
+// addFailure reports an error that no field of the search form caused: it joins
+// the callout stack, below the callouts of auth.Chrome (#99).
+func (pg *listPage) addFailure(msg string) {
+	pg.Failed = true
+	pg.Callouts = append(pg.Callouts, ui.Note(ui.CalloutError, msg))
 }
 
 // head is one column header of the results table. Sortable columns are plain
@@ -231,7 +227,7 @@ type head struct {
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	q := r.URL.Query()
-	page := listPage{chrome: h.chrome(r), Q: truncate(q.Get("q"), search.MaxQueryBytes)}
+	page := listPage{Chrome: auth.Chrome(r), Q: truncate(q.Get("q"), search.MaxQueryBytes)}
 
 	sortParam, orderParam := q.Get("sort"), q.Get("order")
 	if by := q.Get("by"); by != "" { // the view-options form sends "sort:order"
@@ -265,24 +261,24 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, http.StatusBadRequest, "torrents", page)
 		return
 	case errors.Is(err, search.ErrInvalidCursor), errors.Is(err, search.ErrCursorExpired):
-		page.Error = "This page link is no longer valid for the current search. Start again from the first page."
+		page.addFailure("This page link is no longer valid for the current search. Start again from the first page.")
 		h.render(w, r, http.StatusBadRequest, "torrents", page)
 		return
 	case errors.Is(err, search.ErrBusy):
 		w.Header().Set("Retry-After", retryBusy)
-		page.Error = "The server is busy. Please try again shortly."
+		page.addFailure("The server is busy. Please try again shortly.")
 		h.render(w, r, http.StatusServiceUnavailable, "torrents", page)
 		return
 	case errors.Is(err, search.ErrTimeout):
 		w.Header().Set("Retry-After", retryTimeout)
-		page.Error = "The search did not finish in the configured time and may be retried."
+		page.addFailure("The search did not finish in the configured time and may be retried.")
 		h.render(w, r, http.StatusServiceUnavailable, "torrents", page)
 		return
 	case errors.Is(err, persistence.ErrStorageIO):
 		w.Header().Set("Retry-After", retryBusy)
 		server.MarkFault(r.Context())
 		h.log.Error("search storage error", "request_id", server.RequestID(r.Context()))
-		page.Error = "The torrent database is temporarily unavailable."
+		page.addFailure("The torrent database is temporarily unavailable.")
 		h.render(w, r, http.StatusServiceUnavailable, "torrents", page)
 		return
 	default:
@@ -399,7 +395,7 @@ func columnHeads(p search.Params, rawQ string) []head {
 // ---- details ----------------------------------------------------------------
 
 type detailPage struct {
-	chrome
+	ui.Chrome
 	Name                      []pathfmt.Segment
 	Size, InfoHash            string
 	Files                     int32
@@ -454,7 +450,7 @@ func (h *Handlers) details(w http.ResponseWriter, r *http.Request) {
 	hd, iso := when(t.DiscoveredOn)
 	hash := fmt.Sprintf("%x", t.InfoHash)
 	h.render(w, r, http.StatusOK, "torrent", detailPage{
-		chrome: h.chrome(r), Name: pathfmt.Display(t.Name), Size: FormatSize(t.TotalSize), InfoHash: hash,
+		Chrome: auth.Chrome(r), Name: pathfmt.Display(t.Name), Size: FormatSize(t.TotalSize), InfoHash: hash,
 		Files: t.FileCount, Discovered: hd, DiscoveredISO: iso,
 		Magnet:    h.magnet(hash, t.Name),
 		ShortLink: h.shortLink(hash),

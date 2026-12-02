@@ -108,6 +108,26 @@ func TestSearchPaginationBothDirections(t *testing.T) {
 	}
 }
 
+const errorCallout = `<div class="callout callout-error" role="alert">`
+
+// calloutProblem tells why body does not show msg as an error that is not
+// bound to the search form (#99): an alert callout, with no in-form notice and
+// no claim that there are no torrents. It is "" when the page is right.
+func calloutProblem(body, msg string) string {
+	at := strings.Index(body, errorCallout)
+	switch {
+	case at < 0:
+		return "no error callout"
+	case !strings.Contains(body[at:], msg):
+		return "the callout lacks " + msg
+	case strings.Contains(body, `class="notice`):
+		return "it has an in-form notice"
+	case strings.Contains(body, "No torrents found"):
+		return "it shows the empty state"
+	}
+	return ""
+}
+
 func TestSearchStatesAndErrors(t *testing.T) {
 	e := newEnv(t)
 	e.seed("ubuntu desktop", 5, 5, nil)
@@ -125,9 +145,16 @@ func TestSearchStatesAndErrors(t *testing.T) {
 		if res := c.get("/torrents?q=" + q); res.StatusCode != 400 || !strings.Contains(c.body, "not valid") {
 			t.Errorf("%s: %d", name, res.StatusCode)
 		}
+		// A validation error of the search form stays next to it.
+		if !strings.Contains(c.body, `<div class="notice error" role="alert">`) || strings.Contains(c.body, "callout-error") {
+			t.Errorf("%s: the validation error must be an in-form notice, not a callout", name)
+		}
 	}
 	if res := c.get("/torrents?q=ubuntu&cursor=garbage"); res.StatusCode != 400 || !strings.Contains(c.body, "no longer valid") {
 		t.Errorf("bad cursor: %d", res.StatusCode)
+	}
+	if p := calloutProblem(c.body, "This page link is no longer valid for the current search."); p != "" {
+		t.Errorf("bad cursor: %s", p)
 	}
 	// Info-hash lookup.
 	var hash string
@@ -207,10 +234,16 @@ func TestSearchTimeoutBusyAndLoginResponsiveness(t *testing.T) {
 			if r.ra != "5" {
 				t.Errorf("busy Retry-After %q", r.ra)
 			}
+			if p := calloutProblem(r.body, "The server is busy."); p != "" {
+				t.Errorf("busy page: %s", p)
+			}
 		case r.code == 503 && strings.Contains(r.body, "did not finish"):
 			timeout++
 			if r.ra != "30" || strings.Contains(r.body, "not valid") {
 				t.Errorf("timeout page: ra=%q", r.ra)
+			}
+			if p := calloutProblem(r.body, "The search did not finish in the configured time"); p != "" {
+				t.Errorf("timeout page: %s", p)
 			}
 		default:
 			t.Errorf("unexpected %d: %.200s", r.code, r.body)
@@ -241,6 +274,11 @@ func TestStorageFaultsAreLoggedAtError(t *testing.T) {
 		res := c.get(tc.path)
 		if res.StatusCode != 503 || res.Header.Get("Retry-After") == "" {
 			t.Fatalf("%s: %d retry=%q\n%s", tc.name, res.StatusCode, res.Header.Get("Retry-After"), c.body)
+		}
+		if tc.name == "search" {
+			if p := calloutProblem(c.body, "The torrent database is temporarily unavailable."); p != "" {
+				t.Errorf("%s: %s", tc.name, p)
+			}
 		}
 		var access, handler string
 		for _, l := range strings.Split(e.log.String(), "\n") {

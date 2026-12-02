@@ -42,7 +42,7 @@
 {{if .Prev}}<a class="btn small" href="{{.Prev}}" rel="prev">{{template "icon" "left"}} Previous</a>{{else}}<span class="btn small" aria-disabled="true">{{template "icon" "left"}} Previous</span>{{end}}
 {{if .Next}}<a class="btn small" href="{{.Next}}" rel="next">Next {{template "icon" "right"}}</a>{{else}}<span class="btn small" aria-disabled="true">Next {{template "icon" "right"}}</span>{{end}}
 </div></div>
-{{else if not .Error}}
+{{else if not (or .Error .Failed)}}
 <div class="empty-state"><h2>No torrents found</h2>
 <p>{{if .Lookup}}No torrent has that info hash.{{else if .Query}}No torrents match your search.{{else}}There are no torrents yet.{{end}}</p>
 {{if .Q}}<a class="btn small" href="/torrents">Show latest torrents</a>{{end}}</div>

@@ -212,7 +212,9 @@ There is no extra landmark or heading.
 - `login.html`: bad credentials.
 - `register.html`: field validation.
 - `password_link.html`: password validation.
-- `torrents.html`: invalid search input next to the search form (to be confirmed in the handler).
+- `torrents.html`: invalid search input next to the search form. The handler also reported server-side failures
+  (stale page link, busy, timeout, storage unavailable) through the same block; those are not form validation and
+  became `error` callouts in the stack.
 
 **These migrate:**
 
