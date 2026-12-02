@@ -3,13 +3,17 @@ package cli
 // Real-binary test of W8 (`migrate users`): the legacy PHP accounts are
 // imported from a synthetic legacy database into a disposable magnetico_web
 // schema, and the migrated accounts then work in the real `magnetico web`
-// service. Disposable PostgreSQL only; synthetic data only; loopback only.
+// service, without and then with SMTP (the unverified-email warning and the
+// SMTP diagnostic, #99). Disposable PostgreSQL only; synthetic data only;
+// loopback only.
 
 import (
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -56,6 +60,16 @@ func usersFixtureHash(t *testing.T, params string) (hash, pw string) {
 
 var planDigestRe = regexp.MustCompile(`plan digest: ([0-9a-f]{64})`)
 
+// The unverified-email warning and the SMTP diagnostic of the administrator
+// overview, as the pages render them (#99).
+const (
+	unverifiedTitle  = "Verify or remove your email address"
+	unverifiedResend = `<form method="post" action="/account/email/resend">`
+	smtpDiagnostic   = `data-dismiss-key="diag-smtp-unconfigured"`
+)
+
+var removeEmailLinkRe = regexp.MustCompile(`href="(/account\?[^"]*#remove-email)">Remove email address</a>`)
+
 func TestMigrateUsersBinaryEndToEnd(t *testing.T) {
 	bin := buildBinary(t)
 	cl := pgtest.IntegrationCluster(t)
@@ -87,7 +101,7 @@ INSERT INTO users.api_tokens (key, user_id, created_at) VALUES
 	if out, c := runWebSchemaInit(t, bin, tgt, "web-schema-init"); c != 0 {
 		t.Fatalf("web-schema-init: %d %s", c, out)
 	}
-	rtDSN, _ := webAuthRoles(t, tgt)
+	rtDSN, opDSN := webAuthRoles(t, tgt)
 
 	const dsnSecret = "legacy-dsn-secret-pw"
 	srcDSN := withPassword(t, legacy, dsnSecret)
@@ -228,6 +242,71 @@ INSERT INTO users.api_tokens (key, user_id, created_at) VALUES
 			t.Errorf("a legacy token on the JSON API: %d, want 401", code)
 		}
 	}
+
+	// Without SMTP nobody is warned about an unverified address (Bob still has
+	// his), and an administrator is told that SMTP is not configured.
+	if out, errOut, c := runWebAdminBinary(t, bin, opDSN, "", nil, "user", "set-role", "Bob", "admin"); c != 0 {
+		t.Fatalf("set-role: %d %s%s", c, out, errOut)
+	}
+	bb := newBrowser(t, w.addr)
+	if resp := bb.login("Bob", bcrPW); resp.StatusCode != 303 {
+		t.Fatalf("Bob login: %d", resp.StatusCode)
+	}
+	if resp := bb.get("/torrents"); resp.StatusCode != 200 {
+		t.Fatalf("torrents without SMTP: %d\n%s", resp.StatusCode, bb.body)
+	}
+	for _, bad := range []string{unverifiedTitle, `action="/account/email/resend"`} {
+		if strings.Contains(bb.body, bad) {
+			t.Errorf("torrents page without SMTP contains %q", bad)
+		}
+	}
+	if resp := bb.get("/admin"); resp.StatusCode != 200 || !strings.Contains(bb.body, smtpDiagnostic) || !strings.Contains(bb.body, "SMTP is not configured") {
+		t.Errorf("administrator overview without SMTP lacks the diagnostic: %d\n%s", resp.StatusCode, bb.body)
+	}
+
+	// After a restart that adds SMTP the same session is warned, with both
+	// actions, and the diagnostic is gone. (The cookie jar ignores the port, so
+	// the session carries over to the new listener.)
+	w.stop(t)
+	sink, caFile := startSMTPSink(t)
+	mw := startWeb(t, bin, rtDSN, "http",
+		"MAGNETICO_WEB_SMTP_HOST=localhost", fmt.Sprintf("MAGNETICO_WEB_SMTP_PORT=%d", sink.port()), "MAGNETICO_WEB_SMTP_SECURITY=starttls",
+		"MAGNETICO_WEB_SMTP_FROM=Magnetico <noreply@example.org>", "SSL_CERT_FILE="+caFile)
+	bb.base = "http://" + mw.addr
+	if resp := bb.get("/torrents"); resp.StatusCode != 200 || !strings.Contains(bb.body, unverifiedTitle) || !strings.Contains(bb.body, unverifiedResend) {
+		t.Fatalf("torrents with SMTP lacks the warning or its resend form: %d\n%s", resp.StatusCode, bb.body)
+	}
+	link := removeEmailLinkRe.FindStringSubmatch(bb.body)
+	if link == nil {
+		t.Fatalf("the warning lacks the removal link:\n%s", bb.body)
+	}
+	href := html.UnescapeString(link[1])
+	if href != "/account?tab=profile&open=remove-email#remove-email" {
+		t.Errorf("removal link = %q", href)
+	}
+	if resp := bb.get("/admin"); resp.StatusCode != 200 || !strings.Contains(bb.body, "<h1>Administration</h1>") ||
+		strings.Contains(bb.body, smtpDiagnostic) || strings.Contains(bb.body, "SMTP is not configured") {
+		t.Errorf("administrator overview with SMTP: %d\n%s", resp.StatusCode, bb.body)
+	}
+	// Following the link (a browser does not send the fragment) opens the
+	// removal panel; removing the address ends the warning.
+	path, _, _ := strings.Cut(href, "#")
+	if resp := bb.get(path); resp.StatusCode != 200 || !strings.Contains(bb.body, `<details class="inline-panel" id="remove-email" open>`) {
+		t.Fatalf("the removal panel is not open: %d\n%s", resp.StatusCode, bb.body)
+	}
+	resp := bb.post("/account/email/remove", url.Values{"current_password": {bcrPW}, "csrf_token": {bb.token()}})
+	if resp.StatusCode != 303 {
+		t.Fatalf("removal with SMTP: %d\n%s", resp.StatusCode, bb.body)
+	}
+	for _, next := range []string{resp.Header.Get("Location"), "/torrents"} {
+		if resp := bb.get(next); resp.StatusCode != 200 || strings.Contains(bb.body, unverifiedTitle) {
+			t.Errorf("%s after the removal: %d\n%s", next, resp.StatusCode, bb.body)
+		}
+	}
+	if n := sqlCount(t, tgt, `SELECT count(*) FROM magnetico_web.users WHERE username = 'Bob' AND email IS NULL`); n != 1 {
+		t.Errorf("Bob's address was not removed")
+	}
+	mw.stop(t)
 
 	// 6. Nothing secret reached any migrate output or report.
 	all := strings.Join(outputs, "\n")
