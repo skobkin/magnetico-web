@@ -224,8 +224,8 @@ There is no extra landmark or heading.
 | admin_overview, admin_crawlers, admin_crawler, admin_quarantine | Problem, Stale, !StatsAvailable → warning, stack. Multisession → warning, in place. |
 | admin_trackers | CheckDisabled and NeverChecked → info, stack. StaleSince → warning, stack. |
 | login | Notice → success, stack. |
-| register | Invalid invitation (page-level) → error, stack. |
-| password_forgot | Unavailable → info, stack. Sent → success, stack. |
+| register | Invalid invitation → error, in place: the message is the card's whole content. |
+| password_forgot | Unavailable → info, in place. Sent → success, in place, not dismissible. Both are the card's whole content; above the heading they left an empty card (changed after the visual check). |
 | password_link | The consequences list → warning, in place, via `Consequences()`. |
 
 The rule for every block: a validation error for the form it sits in stays. If a block does not fit, it is reported,

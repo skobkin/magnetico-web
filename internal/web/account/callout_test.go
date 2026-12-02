@@ -194,10 +194,14 @@ func TestInvalidInvitationIsAnErrorCallout(t *testing.T) {
 	if res := c.get("/register/nope"); res.StatusCode != 404 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	stack, _ := splitStack(t, c.body)
-	wantParts(t, stack, openError, "<p>"+msgInviteGone+"</p>")
-	if strings.Contains(stack, "data-dismiss") {
-		t.Errorf("dismissible:\n%s", stack)
+	// The message is the card's whole content, so it stays inside the card.
+	stack, page := splitStack(t, c.body)
+	if stack != emptyStack {
+		t.Errorf("stack: %s", stack)
+	}
+	wantParts(t, page, openError, "<p>"+msgInviteGone+"</p>")
+	if strings.Contains(page, "data-dismiss") {
+		t.Errorf("dismissible:\n%s", page)
 	}
 	noNotice(t, c.body)
 }
@@ -207,11 +211,14 @@ func TestForgotPasswordMessagesAreCallouts(t *testing.T) {
 		e := newEnv(t, func(o *envOpts) { o.noMail = true })
 		c := e.client()
 		c.get("/password/forgot")
-		stack, _ := splitStack(t, c.body)
-		wantParts(t, stack, openInfo,
+		stack, page := splitStack(t, c.body)
+		if stack != emptyStack {
+			t.Errorf("stack: %s", stack)
+		}
+		wantParts(t, page, openInfo,
 			"<p>Password recovery by email is not available on this server. Ask the administrator for a password link.</p>")
-		if strings.Contains(stack, "data-dismiss") {
-			t.Errorf("dismissible:\n%s", stack)
+		if strings.Contains(page, "data-dismiss") {
+			t.Errorf("dismissible:\n%s", page)
 		}
 		noNotice(t, c.body)
 	})
@@ -225,9 +232,15 @@ func TestForgotPasswordMessagesAreCallouts(t *testing.T) {
 		if res := c.post("/password/forgot", f); res.StatusCode != 200 {
 			t.Fatalf("status %d", res.StatusCode)
 		}
-		stack, _ := splitStack(t, c.body)
-		wantParts(t, stack, openSuccess,
-			"<p>If the address you entered is registered and verified, a password reset link has been sent.</p>", dismissButton)
+		stack, page := splitStack(t, c.body)
+		if stack != emptyStack {
+			t.Errorf("stack: %s", stack)
+		}
+		wantParts(t, page, openSuccess,
+			"<p>If the address you entered is registered and verified, a password reset link has been sent.</p>")
+		if strings.Contains(page, "data-dismiss") {
+			t.Errorf("dismissible:\n%s", page)
+		}
 		noNotice(t, c.body)
 		e.settle()
 	})
