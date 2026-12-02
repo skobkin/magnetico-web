@@ -562,6 +562,8 @@ In this order, with a person ready to roll back (§13) until each step is checke
   that they need a reset.
 - **Verify your email address** on the account page before relying on password recovery. A password change or reset
   cancels a confirmation link that is still waiting (the stored address is kept): request the email again afterwards.
+  Once SMTP is configured, users whose migrated address is still unverified see a warning on signed-in pages until
+  they verify or remove it.
 - **RSS URLs keep working.** If you switched the v1 feed off, users replace `/api/v1/feed/rss/last?api-token=TOKEN` with
   `/api/v2/feeds/latest.rss?feed_token=TOKEN` (same token). The v1 endpoint is deprecated: create a new RSS URL on the
   account page when convenient. Up to 1,000 recent items may look new once.
