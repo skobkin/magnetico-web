@@ -700,6 +700,26 @@
     });
   }
 
+  /* Dismiss buttons are rendered hidden: without this script a callout simply
+   * stays. A keyed dismissal is remembered in this browser only. */
+  function initDismiss() {
+    $$("[data-dismiss]").forEach(function (b) {
+      var box = b.closest(".callout");
+      if (!box) return;
+      var key = box.getAttribute("data-dismiss-key");
+      var stored = null;
+      if (key) { try { stored = localStorage.getItem("magnetico-dismiss-" + key); } catch (e) { /* storage blocked: show it */ } }
+      if (stored !== null) { box.hidden = true; return; }
+      b.hidden = false;
+      b.addEventListener("click", function () {
+        box.hidden = true;
+        if (key) { try { localStorage.setItem("magnetico-dismiss-" + key, "1"); } catch (e) { /* storage blocked: hidden on this page only */ } }
+        var main = $("#main");
+        if (main) main.focus({ preventScroll: true });
+      });
+    });
+  }
+
   function initPage() {
     var tb = $("#theme-toggle");
     if (tb) {
@@ -716,6 +736,7 @@
           function () { toast("Copy failed. Select the text and copy it manually."); });
       });
     });
+    initDismiss();
     $$("select[data-autosubmit]").forEach(function (s) {
       s.addEventListener("change", function () { if (s.form) s.form.submit(); });
     });

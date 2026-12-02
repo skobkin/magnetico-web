@@ -128,7 +128,16 @@ func NewRenderer(assets *Assets, siteTitle string) (*Renderer, error) {
 	if siteTitle == "" {
 		siteTitle = DefaultSiteTitle
 	}
-	funcs := template.FuncMap{"asset": assets.URL, "siteTitle": func() string { return siteTitle }}
+	funcs := template.FuncMap{
+		"asset":     assets.URL,
+		"siteTitle": func() string { return siteTitle },
+		// Callouts (callout.go).
+		"callouts":    calloutsOf,
+		"callout":     templateCallout,
+		"strong":      strongSpan,
+		"code":        codeSpan,
+		"dismissible": dismissibleCallout,
+	}
 	entries, err := fs.ReadDir(embedded, "templates")
 	if err != nil {
 		return nil, err

@@ -21,6 +21,7 @@
   --danger-bg:#342322;
   --success:#90d8b6;
   --warning:#e6b450;
+  --warning-bg:#33291a;
   --focus:#8fddf5;
   --shadow:0 12px 42px #0004;
   --radius:8px;
@@ -44,6 +45,7 @@
   --danger-bg:#fff0ef;
   --success:#08654a;
   --warning:#8a5a00;
+  --warning-bg:#fff6e0;
   --focus:#096a92;
   --shadow:0 12px 32px #22332210;
 }
@@ -67,6 +69,7 @@
     --danger-bg:#fff0ef;
     --success:#08654a;
     --warning:#8a5a00;
+    --warning-bg:#fff6e0;
     --focus:#096a92;
     --shadow:0 12px 32px #22332210;
   }
@@ -87,7 +90,7 @@ a {
   color:var(--accent);
   text-decoration:none;
 }
-main :is(p, .subtext, .help-text, .notice, .field-hint) a:not(.btn) {
+main :is(p, .subtext, .help-text, .notice, .field-hint, .callout) a:not(.btn) {
   text-decoration:underline;
   text-underline-offset:.15em;
 }
@@ -806,6 +809,107 @@ main {
 }
 .notice .icon {
   margin-top:1px;
+}
+/* Callouts. The stack has no box of its own, so an empty one takes no space. */
+.callout {
+  display:flex;
+  align-items:flex-start;
+  gap:9px;
+  margin:10px 0;
+  padding:11px 12px;
+  border:1px solid var(--border-strong);
+  border-radius:8px;
+  background:var(--raised);
+  color:var(--text);
+  font-size:12px;
+}
+.callout[hidden],
+.callout-dismiss[hidden] {
+  display:none;
+}
+.callout-stack>.callout:first-child {
+  margin-top:0;
+}
+.callout>.icon {
+  margin-top:1px;
+}
+.callout-info>.icon {
+  color:var(--subtext);
+}
+.callout-success {
+  border-color:var(--accent);
+  background:var(--accent-bg);
+}
+.callout-success>.icon {
+  color:var(--accent);
+}
+.callout-warning {
+  border-color:var(--warning);
+  background:var(--warning-bg);
+}
+.callout-warning>.icon {
+  color:var(--warning);
+}
+.callout-error {
+  border-color:var(--danger);
+  background:var(--danger-bg);
+}
+.callout-error>.icon {
+  color:var(--danger);
+}
+.callout-body {
+  flex:1;
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+.callout-body p,
+.callout-body ul {
+  margin:0 0 6px;
+}
+.callout-body ul {
+  padding-left:18px;
+}
+.callout-body .callout-title {
+  margin-bottom:4px;
+  font-size:13px;
+  font-weight:650;
+}
+.callout-body>:last-child {
+  margin-bottom:0;
+}
+.callout-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:7px;
+  margin-top:9px;
+}
+.callout-actions form {
+  display:flex;
+  max-width:100%;
+  margin:0;
+}
+.callout-actions .btn {
+  max-width:100%;
+  white-space:normal;
+  text-align:center;
+}
+.callout-dismiss {
+  display:inline-flex;
+  flex:none;
+  align-items:center;
+  justify-content:center;
+  width:24px;
+  height:24px;
+  margin:-3px -4px 0 0;
+  padding:0;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--subtext);
+}
+.callout-dismiss:hover {
+  background:var(--hover);
+  color:var(--text);
 }
 .auth {
   max-width:420px;
