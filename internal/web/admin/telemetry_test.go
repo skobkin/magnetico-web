@@ -31,7 +31,7 @@ func TestTelemetryRoutesRefuseWithoutAPrincipal(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil)
 	for _, p := range []string{"/admin/crawlers/" + crawlerUUID, "/admin/api/crawlers/" + crawlerUUID + "/series?group=dht&range=day"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org"+p, nil)
 		req.RemoteAddr = "203.0.113.9:1"
@@ -49,7 +49,7 @@ func TestTelemetryRoutesParseStrictly(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil)
 	for _, p := range []string{
 		"/admin/crawlers/not-a-uuid",
 		"/admin/crawlers/11111111-2222-4333-8444-55555555555A",
@@ -210,7 +210,7 @@ func TestCrawlerPageRefusesAnUnknownView(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil)
 	for _, q := range []string{"?view=other", "?view=charts&view=details", "?x=1",
 		"?view=charts&%zz", "?view=%zz", "?view=details;x=1", "?view=charts&view=%zz"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org/admin/crawlers/"+crawlerUUID+q, nil)

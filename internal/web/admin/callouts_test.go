@@ -12,9 +12,11 @@ import (
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
+	"github.com/skobkin/magnetico-web/internal/web/admin/diagnostics"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/auth"
 	"github.com/skobkin/magnetico-web/internal/web/password"
+	"github.com/skobkin/magnetico-web/internal/web/server"
 	"github.com/skobkin/magnetico-web/internal/web/ui"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -148,9 +150,24 @@ func TestMultiSessionWarningStaysInPlace(t *testing.T) {
 	}
 }
 
-// A signed-in administrator with an unverified address sees the warning on
-// every administrator page when the server can send email, and only then (#99).
-func TestAdminPagesWarnAboutAnUnverifiedEmail(t *testing.T) {
+// adminEnv is the administrator section behind the real authentication, over a
+// database with only the library and web schemas.
+type adminEnv struct {
+	t         *testing.T
+	ctx       context.Context
+	pool      *pgxpool.Pool
+	store     *accounts.Store
+	passwords *password.Service
+}
+
+var testLifetimes = accounts.SessionLifetimes{Idle: time.Hour, Absolute: time.Hour, Remember: time.Hour}
+
+// adminPages are all the administrator HTML pages.
+var adminPages = []string{"/admin", "/admin/crawlers", "/admin/crawlers/00000000-0000-4000-8000-000000000000",
+	"/admin/quarantine", "/admin/users", "/admin/invitations", "/admin/trackers"}
+
+func newAdminEnv(t *testing.T) *adminEnv {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	dsn := pgtest.IntegrationCluster(t).TestDatabase(t)
@@ -165,71 +182,87 @@ func TestAdminPagesWarnAboutAnUnverifiedEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	return &adminEnv{t: t, ctx: ctx, pool: pool, store: accounts.New(pool),
+		passwords: password.NewService(password.NewLimiter(1, 30*time.Second), password.Params{Memory: 64, Time: 1, Threads: 1})}
+}
 
-	store := accounts.New(pool)
-	passwords := password.NewService(password.NewLimiter(1, 30*time.Second), password.Params{Memory: 64, Time: 1, Threads: 1})
-	lifetimes := accounts.SessionLifetimes{Idle: time.Hour, Absolute: time.Hour, Remember: time.Hour}
-	// signIn creates an administrator and a session of theirs, and returns the
-	// session cookie value.
-	signIn := func(name, email string, verified bool) string {
-		t.Helper()
-		created, err := store.CreateUser(ctx, accounts.CreateUserParams{Username: name, Email: email})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hash, err := passwords.Hash(ctx, "the right password")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.CompletePasswordLink(ctx, created.Setup.Token, accounts.PurposeSetup, hash); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.SetRole(ctx, name, "admin"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `UPDATE magnetico_web.users SET email_verified_at = CASE WHEN $2::boolean THEN now() END
-            WHERE username = $1`, name, verified); err != nil {
-			t.Fatal(err)
-		}
-		cred, err := store.LoginCredential(ctx, name)
-		if err != nil || cred.Hash == nil {
-			t.Fatalf("credential: %v", err)
-		}
-		res, err := store.CompleteLogin(ctx, accounts.LoginParams{UserID: cred.UserID, VerifiedHash: *cred.Hash, Lifetimes: lifetimes})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.Token
+// signIn creates an administrator and a session of theirs, and returns the
+// session cookie value.
+func (e *adminEnv) signIn(name, email string, verified bool) string {
+	e.t.Helper()
+	created, err := e.store.CreateUser(e.ctx, accounts.CreateUserParams{Username: name, Email: email})
+	if err != nil {
+		e.t.Fatal(err)
 	}
+	hash, err := e.passwords.Hash(e.ctx, "the right password")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.store.CompletePasswordLink(e.ctx, created.Setup.Token, accounts.PurposeSetup, hash); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.store.SetRole(e.ctx, name, "admin"); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(e.ctx, `UPDATE magnetico_web.users SET email_verified_at = CASE WHEN $2::boolean THEN now() END
+        WHERE username = $1`, name, verified); err != nil {
+		e.t.Fatal(err)
+	}
+	cred, err := e.store.LoginCredential(e.ctx, name)
+	if err != nil || cred.Hash == nil {
+		e.t.Fatalf("credential: %v", err)
+	}
+	res, err := e.store.CompleteLogin(e.ctx, accounts.LoginParams{UserID: cred.UserID, VerifiedHash: *cred.Hash, Lifetimes: testLifetimes})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Token
+}
+
+// server installs authentication and the administrator section.
+func (e *adminEnv) server(mailEnabled bool, diag *diagnostics.Set) *server.Server {
+	e.t.Helper()
+	srv := newServer(e.t)
+	if _, err := auth.Install(srv, auth.Config{Store: e.store, Verifier: e.passwords, Lifetimes: testLifetimes, RecoveryLink: mailEnabled}); err != nil {
+		e.t.Fatal(err)
+	}
+	Install(srv, stats.NewService(e.pool), data.New(e.pool), TrackerCheck{}, diag)
+	return srv
+}
+
+// get requests path with the session and returns the body of the 200 answer.
+func (e *adminEnv) get(srv *server.Server, session, path string) string {
+	e.t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "https://magnet.example.org"+path, nil)
+	req.RemoteAddr = "203.0.113.9:1"
+	req.AddCookie(&http.Cookie{Name: "__Host-magnetico_session", Value: session})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		e.t.Fatalf("%s: status %d\n%s", path, rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+// A signed-in administrator with an unverified address sees the warning on
+// every administrator page when the server can send email, and only then (#99).
+func TestAdminPagesWarnAboutAnUnverifiedEmail(t *testing.T) {
+	e := newAdminEnv(t)
 	users := []struct {
 		name, session string
 		unverified    bool
 	}{
-		{"unverified", signIn("unverified", "unverified@example.org", false), true},
-		{"verified", signIn("verified", "verified@example.org", true), false},
-		{"noaddress", signIn("noaddress", "", false), false},
+		{"unverified", e.signIn("unverified", "unverified@example.org", false), true},
+		{"verified", e.signIn("verified", "verified@example.org", true), false},
+		{"noaddress", e.signIn("noaddress", "", false), false},
 	}
-	pages := []string{"/admin", "/admin/crawlers", "/admin/crawlers/00000000-0000-4000-8000-000000000000",
-		"/admin/quarantine", "/admin/users", "/admin/invitations", "/admin/trackers"}
 
 	const title = `<p class="callout-title">Verify or remove your email address</p>`
 	for _, mailEnabled := range []bool{true, false} {
-		srv := newServer(t)
-		if _, err := auth.Install(srv, auth.Config{Store: store, Verifier: passwords, Lifetimes: lifetimes, RecoveryLink: mailEnabled}); err != nil {
-			t.Fatal(err)
-		}
-		Install(srv, stats.NewService(pool), data.New(pool), TrackerCheck{})
+		srv := e.server(mailEnabled, nil)
 		for _, u := range users {
-			for _, path := range pages {
-				req := httptest.NewRequest(http.MethodGet, "https://magnet.example.org"+path, nil)
-				req.RemoteAddr = "203.0.113.9:1"
-				req.AddCookie(&http.Cookie{Name: "__Host-magnetico_session", Value: u.session})
-				rec := httptest.NewRecorder()
-				srv.Handler().ServeHTTP(rec, req)
-				body := rec.Body.String()
-				if rec.Code != http.StatusOK {
-					t.Fatalf("%s %s: status %d\n%s", u.name, path, rec.Code, body)
-				}
+			for _, path := range adminPages {
+				body := e.get(srv, u.session, path)
 				// The frame the pages share is still filled.
 				for _, s := range []string{`<span class="header-user">` + u.name + `</span>`, `<a href="/admin">Admin</a>`, `name="csrf_token" value="`} {
 					if !strings.Contains(body, s) {

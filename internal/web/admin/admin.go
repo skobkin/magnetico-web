@@ -18,6 +18,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
+	"github.com/skobkin/magnetico-web/internal/web/admin/diagnostics"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/auth"
 	"github.com/skobkin/magnetico-web/internal/web/problem"
@@ -31,6 +32,7 @@ type Handlers struct {
 	stats        *stats.Service
 	store        *data.Store
 	trackerCheck TrackerCheck
+	diagnostics  *diagnostics.Set
 }
 
 // TrackerCheck describes the web service's scheduled tracker availability
@@ -41,9 +43,10 @@ type TrackerCheck struct {
 }
 
 // Install registers the administrator routes: all GET, all behind the Admin or
-// AdminJSON guard of the auth package.
-func Install(srv *server.Server, svc *stats.Service, store *data.Store, tc TrackerCheck) *Handlers {
-	h := &Handlers{srv: srv, stats: svc, store: store, trackerCheck: tc}
+// AdminJSON guard of the auth package. The overview shows what diag finds; nil
+// has no checks.
+func Install(srv *server.Server, svc *stats.Service, store *data.Store, tc TrackerCheck, diag *diagnostics.Set) *Handlers {
+	h := &Handlers{srv: srv, stats: svc, store: store, trackerCheck: tc, diagnostics: diag}
 	rt := srv.Router()
 	rt.Handle("GET /admin", server.KindRequest, server.Admin, http.HandlerFunc(h.overview))
 	rt.Handle("GET /admin/api/overview", server.KindRequest, server.AdminJSON, http.HandlerFunc(h.overviewJSON))
@@ -189,7 +192,20 @@ func (h *Handlers) overview(w http.ResponseWriter, r *http.Request) {
 		h.srv.ErrorPage(w, r, http.StatusServiceUnavailable)
 		return
 	}
-	h.render(w, r, http.StatusOK, "admin_overview", buildOverview(h.chrome(r, "overview"), o, f))
+	pg := buildOverview(h.chrome(r, "overview"), o, f)
+	pg.Callouts = append(pg.Callouts, h.diagnosticCallouts(r)...)
+	h.render(w, r, http.StatusOK, "admin_overview", pg)
+}
+
+// diagnosticCallouts runs the diagnostics for one request of the overview. Each
+// finding can be dismissed, which the browser alone remembers.
+func (h *Handlers) diagnosticCallouts(r *http.Request) ui.Callouts {
+	var out ui.Callouts
+	log := h.srv.Logger().With("request_id", server.RequestID(r.Context()))
+	for _, f := range h.diagnostics.Run(r.Context(), log) {
+		out = append(out, ui.Callout{Kind: f.Kind, Title: f.Title, Body: f.Body, Dismissible: true, DismissKey: "diag-" + f.ID})
+	}
+	return out
 }
 
 func errType(err error) string { return strings.TrimPrefix(typeName(err), "*") }

@@ -476,8 +476,11 @@ func TestAdministratorHasNoExtraWebCapability(t *testing.T) {
 	if n := strings.Count(admin.body, "<form"); n != 1 || !strings.Contains(admin.body, `action="/logout"`) {
 		t.Errorf("the administration page has %d forms; only the site header's sign-out form may exist (the section is read-only)", n)
 	}
-	if strings.Contains(strings.ToLower(admin.body), "<button") && strings.Count(strings.ToLower(admin.body), "<button") != 2 { // theme toggle + sign-out
-		t.Error("the administration page has a control beyond the site header's")
+	// Theme toggle and sign-out. The dismiss button of a diagnostic (#100) is
+	// not counted: it is outside any form and makes no request.
+	lower := strings.ToLower(admin.body)
+	if n := strings.Count(lower, "<button") - strings.Count(lower, `<button type="button" class="callout-dismiss"`); n != 2 {
+		t.Errorf("the administration page has %d controls, want the site header's 2", n)
 	}
 }
 

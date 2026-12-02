@@ -96,7 +96,7 @@ func TestTelemetrySeriesRouteDistinguishesUnavailableFromEmpty(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
-	Install(srv, stats.NewService(pool, stats.WithClock(clk.now)), data.New(nil), TrackerCheck{})
+	Install(srv, stats.NewService(pool, stats.WithClock(clk.now)), data.New(nil), TrackerCheck{}, nil)
 	get := func(path string) seriesAnswer {
 		t.Helper()
 		rec := httptest.NewRecorder()
