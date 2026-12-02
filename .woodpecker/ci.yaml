@@ -311,14 +311,13 @@ steps:
         if [ "$(sh ci/changed.sh native)" = skip ]; then echo "skipped: the pull request changes nothing that goes into the archives"; exit 0; fi
       - sh ci/native-smoke.sh dist
 
-  # The self-tests of the administrator charts' JavaScript (internal/web/ui/jstest): plain
-  # Node, no package and no build; Node is used here only and never in a build of the
-  # product. Run under three browser time zones; EXPECT_TZ_OFFSET fails a run whose image
-  # does not really apply the zone.
+  # JavaScript self-tests (internal/web/ui/jstest) use plain Node. Run the chart tests
+  # under three browser time zones. EXPECT_TZ_OFFSET checks that the image applies the zone.
   - name: frontend-selftest
     image: node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
     depends_on: [merge-target]
     commands:
+      - node --test internal/web/ui/jstest/callout_test.js
       - node internal/web/ui/jstest/admin_test.js
       - TZ=America/Los_Angeles EXPECT_TZ_OFFSET=480 node internal/web/ui/jstest/admin_test.js
       - TZ=Pacific/Kiritimati EXPECT_TZ_OFFSET=-840 node internal/web/ui/jstest/admin_test.js

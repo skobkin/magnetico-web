@@ -291,7 +291,7 @@ INSERT INTO users.api_tokens (key, user_id, created_at) VALUES
 	// Following the link (a browser does not send the fragment) opens the
 	// removal panel; removing the address ends the warning.
 	path, _, _ := strings.Cut(href, "#")
-	if resp := bb.get(path); resp.StatusCode != 200 || !strings.Contains(bb.body, `<details class="inline-panel" id="remove-email" open>`) {
+	if resp := bb.get(path); resp.StatusCode != 200 || !strings.Contains(bb.body, `<details class="inline-panel" open><summary>Remove email address</summary>`) {
 		t.Fatalf("the removal panel is not open: %d\n%s", resp.StatusCode, bb.body)
 	}
 	resp := bb.post("/account/email/remove", url.Values{"current_password": {bcrPW}, "csrf_token": {bb.token()}})

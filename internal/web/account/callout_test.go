@@ -130,17 +130,19 @@ func TestOpenRemoveEmailOpensTheRemovalForm(t *testing.T) {
 	e := newEnv(t)
 	c, u := e.signedIn("openrm", pw1)
 	e.setEmail(u.ID, "unverified", "me@example.org")
-	const closed = `<details class="inline-panel" id="remove-email">`
-	const opened = `<details class="inline-panel" id="remove-email" open>`
+	const closed = `<details class="inline-panel">`
+	const opened = `<details class="inline-panel" open>`
+	const summaryAndForm = "<summary>Remove email address</summary>\n" +
+		`<form id="remove-email" method="post" action="/account/email/remove">`
 
 	c.get("/account?tab=profile&open=remove-email")
-	wantParts(t, c.body, opened+"<summary>Remove email address</summary>")
+	wantParts(t, c.body, opened+summaryAndForm)
 	if n := strings.Count(c.body, " open>"); n != 1 {
 		t.Errorf("%d panels open", n)
 	}
 	for _, q := range []string{"", "&open=", "&open=1", "&open=REMOVE-EMAIL", "&open=remove-email2", "&open=x&open=remove-email"} {
 		c.get("/account?tab=profile" + q)
-		if !strings.Contains(c.body, closed) || strings.Contains(c.body, " open>") {
+		if !strings.Contains(c.body, closed+summaryAndForm) || strings.Contains(c.body, " open>") {
 			t.Errorf("%q: the removal form is not closed", q)
 		}
 	}

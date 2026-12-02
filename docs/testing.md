@@ -106,13 +106,14 @@ linux/arm64, `go.mod`/`go.sum`, or a file the `Dockerfile` copies. See
 
 ## Explicit manual execution only
 
-**Front-end self-tests** (`internal/web/ui/jstest/admin_test.js`: gaps, no-data and error states, summary table, untrusted
+**Front-end self-tests** (`internal/web/ui/jstest/callout_test.js`: temporary and persistent dismissal, blocked storage,
+and non-dismissible callouts. `internal/web/ui/jstest/admin_test.js`: gaps, no-data and error states, summary table, untrusted
 strings against a fake DOM, default series, UTC axes, notes and freshness captions). The repository has no JavaScript toolchain, so they are not part of `go test` (the Go suite pins
 the source invariants of `admin.js` and the vendored uPlot statically, `internal/web/ui/admin_assets_test.go`); CI runs them in the `frontend-selftest` step of `ci.yaml` (Node pinned by version and digest, under three browser time zones; Node is never part of a build of the product). Run them with
 any Node 20+ (no packages):
 
 ```sh
-docker run --rm -v "$PWD":/w -w /w node:22-alpine node internal/web/ui/jstest/admin_test.js
+docker run --rm -v "$PWD":/w -w /w node:22-alpine node --test internal/web/ui/jstest/callout_test.js internal/web/ui/jstest/admin_test.js
 ```
 
 The load and dataset harnesses below are not run by CI. Each needs a disposable target; the load and dataset harnesses additionally refuse any

@@ -720,12 +720,12 @@
     });
   }
 
-  /* A link to a <details> of the page already shown only scrolls to it: nothing
-   * is loaded that the server could render open, so open it here. */
+  /* Help browsers that do not reveal collapsed details on fragment navigation. */
   function openLinkedDetails(el) {
     var a = el && el.closest ? el.closest("a[href]") : null;
-    var box = a && a.hash ? doc.getElementById(a.hash.slice(1)) : null;
-    if (box && box.tagName === "DETAILS") box.open = true;
+    var target = a && a.hash ? doc.getElementById(a.hash.slice(1)) : null;
+    var box = target && target.closest("details");
+    if (box) box.open = true;
   }
 
   function initPage() {

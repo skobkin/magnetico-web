@@ -43,14 +43,25 @@ Plan: [`99-unverified-email-warning-plan.md`](99-unverified-email-warning-plan.m
 
 - Error and message pages, the Swagger pages and the page that shows a newly created token show no warning.
 - With a replacement address pending, the warning's resend button sends to the pending address (as the account page
-  does). After a first send from the warning the success text still says "sent again".
+  does).
 - A dismissed diagnostic stays dismissed in that browser even if the problem returns after being fixed.
-- The dismiss script in `app.js` has no committed automated test.
 - The file browser's own `.file-warning` panel is unchanged.
+
+## Review follow-up
+
+- The removal link targets the form inside the disclosure panel. Headless Chromium with JavaScript disabled reopened
+  the panel after it was collapsed, without making another HTML request.
+- The verification action acknowledges the request and points the user to their inbox. The real-binary account test
+  submits the global warning's form, confirms the message from a separate browser, then checks that the original
+  session shows no warning on the next search and account page requests.
+- The CI front-end step exercises temporary and persistent dismissal, blocked local storage, and non-dismissible callouts.
+- The full Go suite ran against disposable PostgreSQL 17 with `sh ci/go-test.sh test -p 3 -count=1 -timeout 20m ./...`.
+  The skip census counted 4,199 passes and 27 allow-listed skips. All four dismissal tests and the chart tests in
+  all three CI time zones passed in Node 22.
 
 ## Verification
 
-Local run on 2026-12-02, disposable PostgreSQL 17:
+Original local run on 2026-12-02, disposable PostgreSQL 17:
 
 - `go build ./...`, `go vet ./...` and `go vet -tags loadtest,diag ./...`: clean.
 - `golangci-lint fmt --diff ./...` and `golangci-lint run ./...`: 0 issues.

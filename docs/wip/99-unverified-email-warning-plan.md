@@ -186,8 +186,8 @@ There is no extra landmark or heading.
   - [Send verification email] (primary): POST `/account/email/resend`. This is the existing route with CSRF and its
     per-account limit. It redirects to `/account?tab=profile&done=email-resent`.
   - [Remove email address]: links to `/account?tab=profile&open=remove-email#remove-email`. `open` is whitelisted in
-    `getAccount` and sets `AccountPage.OpenRemoveEmail`, which renders `<details id="remove-email" open>`, because a
-    fragment alone does not open a `<details>`.
+    `getAccount` and sets `AccountPage.OpenRemoveEmail`, which renders the panel open. The fragment targets the form
+    inside the panel so the browser can reopen it after the user collapses it.
 
 **Diagnostic `smtp-unconfigured`** (`/admin` overview, kind warning, stack, dismissible, key
 `diag-smtp-unconfigured`)

@@ -98,9 +98,12 @@ func TestPasswordChangeKeepsUnverifiedAddressAndResendWorks(t *testing.T) {
 	e := newEnv(t)
 	c, u := e.signedIn("pcu", pw1)
 	e.setEmail(u.ID, "unverified", "hist@example.org")
-	if res := c.post("/account/email/resend", c.accountForm("profile")); res.StatusCode != 303 {
-		t.Fatalf("resend: %d\n%s", res.StatusCode, c.body)
+	res := c.post("/account/email/resend", c.accountForm("profile"))
+	if res.StatusCode != 303 {
+		t.Fatalf("first verification request: %d\n%s", res.StatusCode, c.body)
 	}
+	c.get(res.Header.Get("Location"))
+	wantParts(t, c.body, "Verification email requested. Check your inbox for the confirmation link.")
 	old := linkOf(t, e.waitMail(1)[0])
 
 	if res := c.post("/account/password", c.accountForm("profile", "current_password", pw1, "new_password", pw2, "new_password2", pw2)); res.StatusCode != 303 {

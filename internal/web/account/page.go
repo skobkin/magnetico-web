@@ -23,7 +23,7 @@ import (
 var notices = map[string]string{
 	"password":       "Password changed. Your other sessions were signed out and this session was renewed. Any email confirmation link requested earlier no longer works; the email address on your account is unchanged, and you can request a new confirmation email.",
 	"email-sent":     "A confirmation link was sent to the new address. Your current address stays in force until it is confirmed.",
-	"email-resent":   "The confirmation email was sent again.",
+	"email-resent":   "Verification email requested. Check your inbox for the confirmation link.",
 	"email-removed":  "Email address removed. Password recovery by email is unavailable until you add and verify an address.",
 	"api-revoked":    "API token revoked.",
 	"rss-revoked":    "RSS token revoked.",

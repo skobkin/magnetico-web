@@ -45,8 +45,8 @@
 </form></details>
 {{end}}
 {{if or .Email .PendingEmail}}
-<details class="inline-panel" id="remove-email"{{if .OpenRemoveEmail}} open{{end}}><summary>{{if .Email}}Remove email address{{else}}Cancel the pending address{{end}}</summary>
-<form method="post" action="/account/email/remove">
+<details class="inline-panel"{{if .OpenRemoveEmail}} open{{end}}><summary>{{if .Email}}Remove email address{{else}}Cancel the pending address{{end}}</summary>
+<form id="remove-email" method="post" action="/account/email/remove">
 {{template "csrf" .CSRFToken}}
 {{if .EmailVerified}}<p class="small subtext">Password recovery by email will be unavailable until you add and verify an address again. Any password reset link already issued is cancelled.</p>
 {{else}}<p class="small subtext">The address is removed from your account and any pending confirmation link stops working.</p>{{end}}

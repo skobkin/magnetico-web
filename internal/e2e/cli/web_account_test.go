@@ -471,11 +471,48 @@ func TestWebBinaryAccountAPIFeedsDocsAndEmail(t *testing.T) {
 	if verify.To != bobMail || !strings.Contains(verify.Body, "/email/verify/") {
 		t.Fatalf("verification mail: %+v", verify)
 	}
+	initialVerifyPath := linkPath(t, verify.Body)
+	if resp := bobBrowser.login("bob", bobPW); resp.StatusCode != 303 {
+		t.Fatalf("bob login before confirmation: %d", resp.StatusCode)
+	}
+	if resp := bobBrowser.get("/torrents"); resp.StatusCode != 200 || !strings.Contains(bobBrowser.body, unverifiedTitle) {
+		t.Fatalf("the unverified account lacks the global warning: %d\n%s", resp.StatusCode, bobBrowser.body)
+	}
+	_, form, found := strings.Cut(bobBrowser.body, unverifiedResend)
+	form, _, closed := strings.Cut(form, "</form>")
+	token := binTokenRe.FindStringSubmatch(form)
+	if !found || !closed || token == nil || !strings.Contains(form, "Send verification email") {
+		t.Fatalf("the global warning lacks a verification form with a CSRF token:\n%s", bobBrowser.body)
+	}
+	resp := bobBrowser.post("/account/email/resend", url.Values{"csrf_token": {token[1]}})
+	const verificationFeedback = "/account?tab=profile&done=email-resent"
+	if resp.StatusCode != 303 || resp.Header.Get("Location") != verificationFeedback {
+		t.Fatalf("submit the global verification form: %d, Location %q\n%s", resp.StatusCode, resp.Header.Get("Location"), bobBrowser.body)
+	}
+	if resp := bobBrowser.get(verificationFeedback); resp.StatusCode != 200 ||
+		!strings.Contains(bobBrowser.body, "Verification email requested. Check your inbox for the confirmation link.") ||
+		!strings.Contains(bobBrowser.body, unverifiedTitle) {
+		t.Fatalf("verification feedback before confirmation: %d\n%s", resp.StatusCode, bobBrowser.body)
+	}
+	verify = sink.wait(t, 2)[1]
+	if verify.To != bobMail || !strings.Contains(verify.Body, "/email/verify/") {
+		t.Fatalf("verification mail from the global form: %+v", verify)
+	}
 	verifyPath := linkPath(t, verify.Body)
+	if verifyPath == initialVerifyPath {
+		t.Fatal("the global form reused the initial verification link")
+	}
 	anon := newBrowser(t, w.addr)
 	anon.get(verifyPath)
 	if resp := anon.post(verifyPath, url.Values{"csrf_token": {anon.token()}}); resp.StatusCode != 200 || !strings.Contains(anon.body, "Email address confirmed") {
 		t.Fatalf("confirm email: %d\n%s", resp.StatusCode, anon.body)
+	}
+	for _, path := range []string{"/torrents", "/account?tab=profile"} {
+		if resp := bobBrowser.get(path); resp.StatusCode != 200 ||
+			!strings.Contains(bobBrowser.body, `<span class="header-user">bob</span>`) ||
+			strings.Contains(bobBrowser.body, unverifiedTitle) || strings.Contains(bobBrowser.body, unverifiedResend) {
+			t.Errorf("%s with the original session after confirmation: %d\n%s", path, resp.StatusCode, bobBrowser.body)
+		}
 	}
 
 	// 8. Forgot password: identical answers, one mail for the verified address only.
@@ -486,9 +523,9 @@ func TestWebBinaryAccountAPIFeedsDocsAndEmail(t *testing.T) {
 			t.Fatalf("forgot %s: %d", addr, resp.StatusCode)
 		}
 	}
-	reset := sink.wait(t, 2)[1]
+	reset := sink.wait(t, 3)[2]
 	time.Sleep(300 * time.Millisecond)
-	if got := sink.wait(t, 2); len(got) != 2 {
+	if got := sink.wait(t, 3); len(got) != 3 {
 		t.Fatalf("%d mails; an unknown address must not get one", len(got))
 	}
 	if reset.To != bobMail || !strings.Contains(reset.Body, "ALL of your existing API tokens") || !strings.Contains(reset.Body, "ALL of your existing RSS tokens") {
@@ -517,7 +554,7 @@ func TestWebBinaryAccountAPIFeedsDocsAndEmail(t *testing.T) {
 	if sqlCount(t, dsn, `SELECT count(*) FROM magnetico_web.users WHERE username='bob' AND email = $1 AND email_verified_at IS NOT NULL`, bobMail) != 1 {
 		t.Fatal("the old verified address was replaced before confirmation")
 	}
-	change := sink.wait(t, 3)[2]
+	change := sink.wait(t, 4)[3]
 	if change.To != "bob2@example.org" {
 		t.Fatalf("change mail: %+v", change)
 	}
@@ -527,7 +564,7 @@ func TestWebBinaryAccountAPIFeedsDocsAndEmail(t *testing.T) {
 	if resp := anon2.post(cp, url.Values{"csrf_token": {anon2.token()}}); resp.StatusCode != 200 {
 		t.Fatalf("confirm change: %d", resp.StatusCode)
 	}
-	if notice := sink.wait(t, 4)[3]; notice.To != bobMail || !strings.Contains(notice.Subject, "changed") {
+	if notice := sink.wait(t, 5)[4]; notice.To != bobMail || !strings.Contains(notice.Subject, "changed") {
 		t.Fatalf("notice to the old address: %+v", notice)
 	}
 
@@ -559,6 +596,7 @@ func TestWebBinaryAccountAPIFeedsDocsAndEmail(t *testing.T) {
 	for _, secret := range []string{
 		pw1, pw2, bobPW, newPW, smtpPW, apiTok, strings.TrimPrefix(apiTok, "mgt_"), rssTok, strings.TrimPrefix(rssTok, "mgf_"),
 		bobMail, "bob2@example.org", strings.TrimPrefix(regPath, "/register/"), strings.TrimPrefix(verifyPath, "/email/verify/"),
+		strings.TrimPrefix(initialVerifyPath, "/email/verify/"),
 		strings.TrimPrefix(resetPath, "/password/reset/"), strings.TrimPrefix(resetLink, "/password/reset/"), "07G binary torrent",
 	} {
 		if strings.Contains(logs, secret) {
