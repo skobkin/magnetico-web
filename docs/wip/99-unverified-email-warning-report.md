@@ -1,0 +1,60 @@
+# Task 99 — universal callouts and the unverified-email warning: report
+
+Plan: [`99-unverified-email-warning-plan.md`](99-unverified-email-warning-plan.md). Issue #99; diagnostics component
+#100, follow-up #101. The web-v1 amendments (§4.9.7, §6.1, §6.1.2, §11.1, §11.5, §11.6, §14.3, §14.13) are
+**proposals awaiting owner approval**. No schema, grant or API change.
+
+## What was built
+
+- **Callouts** (`internal/web/ui/callout.go`, `layout.html`): four kinds, structured formatted text (no HTML from data),
+  link and form actions, a stack at the top of `<main>`, in-place use, optional dismissal remembered per browser.
+- **Unverified-email warning:** the existing session lookup reports a stored, unverified address (no extra query);
+  `auth.Chrome` adds the warning only when SMTP is configured. Search, account, administrator and `/api` pages use it.
+- **Administrator diagnostics** (`internal/web/admin/diagnostics`): shown on `/admin` only; first check
+  `smtp-unconfigured`.
+- **Migration of notices:** only four form-validation blocks keep the `.notice error` markup, held by
+  `TestNoticeMarkupIsOnlyUsedForFormValidation`.
+
+## Differences from the plan
+
+- `torrents.html`: the one error block also carried server-side failures (stale page link, busy, timeout, storage).
+  Those are not form validation and became `error` callouts; invalid search input stays. A failed search no longer
+  falls through to the "No torrents found" state.
+- Forgot-password and invalid-invitation messages stand **in place** inside their card, not in the stack: they are the
+  card's whole content, and above the heading they left an empty card. The "sent" message there is not dismissible.
+- Sign-in, registration and recovery pages build page-level callouts in the template (layout block `stack`) instead
+  of embedding a holder in their page structs.
+- A secondary button in a `success` callout has an accent border: `--border-strong` on `--accent-bg` is 2.87:1 in the
+  dark theme ([measurements](99-measurements/contrast.txt)).
+- Stacked callouts above a sign-in column keep to its width (CSS `:has()`).
+- `TestAdministratorHasNoExtraWebCapability` no longer counts a diagnostic's dismiss button among the page's controls:
+  the button is outside any form and makes no request.
+
+## Visible changes beyond the new warning
+
+- The account page's "Password recovery is unavailable" block is amber (`warning`), no longer red; its text is unchanged.
+- Informational and warning callouts have no ARIA role; the administrator notices lost `role="status"`.
+
+## Known limitations
+
+- Error and message pages and the Swagger pages show no warning.
+- With a replacement address pending, the warning's resend button sends to the pending address (as the account page
+  does). After a first send from the warning the success text still says "sent again".
+- A dismissed diagnostic stays dismissed in that browser even if the problem returns after being fixed.
+- The dismiss script in `app.js` has no committed automated test.
+- The file browser's own `.file-warning` panel is unchanged.
+
+## Verification
+
+Local run on 2026-12-02, disposable PostgreSQL 17:
+
+- `go build ./...`, `go vet ./...` and `go vet -tags loadtest,diag ./...`: clean.
+- `golangci-lint fmt --diff ./...` and `golangci-lint run ./...`: 0 issues.
+- `sh ci/go-test.sh test -p 3 -count=1 -timeout 20m ./...`: 97 packages, none failed. `ci/skipcensus`: 4197 passed,
+  0 failed, 28 skipped, all allow-listed.
+- **Visual check:** pages saved from a real web binary and rendered in headless Chrome 159 at 1100 and 360 px, light
+  and dark; no horizontal page overflow. Screenshots only, not a screen-reader or keyboard check.
+- **Browser self-test** (`TestFrontendSelfTestsInBrowser`, driven over DevTools by a temporary wrapper): 57 passed,
+  1 failed, `tree: full-tree-unavailable switches to directory mode`. The same result with `app.js` of `origin/master`,
+  so this branch does not cause it. Whether the wrapper or the test is at fault was not investigated.
+- Not run: the race detector, CI itself, and the `axe` accessibility run of `docs/wip/51-measurements`.
