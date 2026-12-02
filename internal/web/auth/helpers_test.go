@@ -148,9 +148,10 @@ func (s *storeSpy) CompleteLogin(ctx context.Context, p accounts.LoginParams) (a
 var testLifetimes = accounts.SessionLifetimes{Idle: 12 * time.Hour, Absolute: 168 * time.Hour, Remember: 2160 * time.Hour}
 
 type envOpts struct {
-	dev     bool
-	ipLim   *ratelimit.Limiter // nil → effectively unlimited
-	userLim *ratelimit.Limiter
+	dev      bool
+	ipLim    *ratelimit.Limiter // nil → effectively unlimited
+	userLim  *ratelimit.Limiter
+	recovery bool // Config.RecoveryLink: the server can send email
 }
 
 type env struct {
@@ -234,7 +235,7 @@ func newEnv(t *testing.T, mutate ...func(*envOpts)) *env {
 	a, err := Install(srv, Config{
 		Store: e.store, Verifier: e.svc, Lifetimes: testLifetimes, DevMode: o.dev,
 		Now: e.clock.Now, IPLimiter: ip, UserLimiter: ul,
-		RootHandler: http.HandlerFunc(testRoot),
+		RootHandler: http.HandlerFunc(testRoot), RecoveryLink: o.recovery,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -190,6 +190,49 @@ func TestLookupReadsActiveAndRoleLive(t *testing.T) {
 	}
 }
 
+// EmailUnverified means a stored address that is not verified (#99). A pending
+// address is only in the one-time link, so it never counts by itself and never
+// clears the stored one.
+func TestLookupReportsUnverifiedEmail(t *testing.T) {
+	s, pool := newStore(t)
+	pending := func(t *testing.T, userID int64, email string) {
+		t.Helper()
+		if _, err := s.IssueEmailVerifyLink(tctx(t), userID, email); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := s.PendingEmail(tctx(t), userID); err != nil || !ok || got != email {
+			t.Fatalf("pending = %q %v %v", got, ok, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, userID int64)
+		want  bool
+	}{
+		{"none", func(*testing.T, int64) {}, false},
+		{"unverified", func(t *testing.T, id int64) { unverifiedEmail(t, pool, id, "unverified@example.org") }, true},
+		{"verified", func(t *testing.T, id int64) { verifiedEmail(t, s, id, "verified@example.org") }, false},
+		{"pendingonly", func(t *testing.T, id int64) { pending(t, id, "pendingonly@example.org") }, false},
+		{"replacing", func(t *testing.T, id int64) {
+			unverifiedEmail(t, pool, id, "old@example.org")
+			pending(t, id, "new@example.org")
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := mkUser(t, s, pool, "mail-"+tc.name)
+			tc.setup(t, u.ID)
+			res := login(t, s, u, false)
+			got, err := s.LookupSession(tctx(t), hashOf(t, res.Token), lt.Idle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.EmailUnverified != tc.want {
+				t.Fatalf("EmailUnverified = %v, want %v", got.EmailUnverified, tc.want)
+			}
+		})
+	}
+}
+
 func lastSeen(t *testing.T, pool *pgxpool.Pool, token string) time.Time {
 	t.Helper()
 	var ts time.Time

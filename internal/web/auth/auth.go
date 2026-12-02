@@ -74,8 +74,9 @@ type Config struct {
 	// (production passes the search landing page, torrents.Landing).
 	RootHandler http.Handler
 
-	// RecoveryLink shows the "Forgot password?" link on the sign-in page; set
-	// when email (and therefore /password/forgot) is available.
+	// RecoveryLink shows the "Forgot password?" link on the sign-in page and
+	// the unverified-email warning on signed-in pages (see Chrome); set when
+	// email (and therefore /password/forgot and verification) is available.
 	RecoveryLink bool
 	Now          func() time.Time // clock of the pre-session cookie
 	IPLimiter    *ratelimit.Limiter
@@ -177,6 +178,9 @@ type authed struct {
 	Principal
 	token     string // the cookie value (for the CSRF token)
 	tokenHash []byte
+
+	emailUnverified bool // the user's stored address is not verified
+	mailEnabled     bool // Config.RecoveryLink
 }
 
 // Current returns the authenticated principal of a request that passed the

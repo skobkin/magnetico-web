@@ -45,6 +45,9 @@ type Session struct {
 	// TouchDue reports that last_seen_at is older than the throttle, so the
 	// caller should call TouchSession.
 	TouchDue bool
+	// EmailUnverified reports a stored address that is not verified (#99).
+	// No stored address is false, also while one awaits its confirmation link.
+	EmailUnverified bool
 }
 
 // NewSessionToken returns a fresh cookie token and its stored hash.
@@ -85,7 +88,8 @@ func (s *Store) LookupSession(ctx context.Context, tokenHash []byte, idle time.D
 		return out, ErrUnauthenticated
 	}
 	err := s.pool.QueryRow(ctx, `SELECT s.user_id, u.username, u.role, s.remember, s.expires_at,
-            s.last_seen_at <= statement_timestamp() - make_interval(secs => $3) AS touch_due
+            s.last_seen_at <= statement_timestamp() - make_interval(secs => $3) AS touch_due,
+            COALESCE(u.email,'') <> '' AND u.email_verified_at IS NULL AS email_unverified
         FROM magnetico_web.sessions s
         JOIN magnetico_web.users u ON u.id = s.user_id
         WHERE s.token_hash = $1
@@ -93,7 +97,7 @@ func (s *Store) LookupSession(ctx context.Context, tokenHash []byte, idle time.D
           AND (s.remember OR s.last_seen_at + make_interval(secs => $2) > statement_timestamp())
           AND u.active`,
 		tokenHash, secs(idle), secs(Throttle(idle))).
-		Scan(&out.UserID, &out.Username, &out.Role, &out.Remember, &out.ExpiresAt, &out.TouchDue)
+		Scan(&out.UserID, &out.Username, &out.Role, &out.Remember, &out.ExpiresAt, &out.TouchDue, &out.EmailUnverified)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrUnauthenticated
 	}

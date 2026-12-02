@@ -118,6 +118,7 @@ func (a *Auth) sessionGuardWith(next http.Handler, onAnonymous, onUnavailable ht
 		ctx := context.WithValue(r.Context(), principalKey{}, authed{
 			Principal: Principal{UserID: sess.UserID, Username: sess.Username, Role: sess.Role, Remember: sess.Remember},
 			token:     token, tokenHash: hash,
+			emailUnverified: sess.EmailUnverified, mailEnabled: a.cfg.RecoveryLink,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
