@@ -112,8 +112,9 @@ func Note(kind CalloutKind, text string) Callout {
 // address. It is deliberately not dismissible.
 func UnverifiedEmailWarning(csrfToken string) Callout {
 	c := Note(CalloutWarning, "Your email address is not verified. Verify it if you want to be able to reset "+
-		"your password by email, or remove it if you do not need password reset. Until you choose, password "+
-		"reset by email stays unavailable and this warning keeps showing.")
+		"your password by email, or remove it if you do not need password reset. Password reset by email is "+
+		"unavailable while the address is unverified, and stays unavailable if you remove it. This warning "+
+		"keeps showing until you choose.")
 	c.Title = "Verify or remove your email address"
 	c.Actions = []CalloutAction{
 		{Label: "Send verification email", Post: "/account/email/resend", CSRFToken: csrfToken, Primary: true},

@@ -138,6 +138,10 @@ func (h *Handlers) renderAccount(w http.ResponseWriter, r *http.Request, status 
 		return
 	}
 	pg.Chrome = webauth.Chrome(r)
+	if secret != nil {
+		// The secret is shown once and the warning's actions leave the page.
+		pg.Callouts = nil
+	}
 	if notice != "" {
 		c := ui.Note(ui.CalloutSuccess, notice)
 		c.Dismissible = true

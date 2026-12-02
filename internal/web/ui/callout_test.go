@@ -195,8 +195,9 @@ func TestUnverifiedEmailWarning(t *testing.T) {
 		`<div class="callout callout-warning">`,
 		`<p class="callout-title">Verify or remove your email address</p>`,
 		`<p>Your email address is not verified. Verify it if you want to be able to reset your password by email, `+
-			`or remove it if you do not need password reset. Until you choose, password reset by email stays `+
-			`unavailable and this warning keeps showing.</p>`,
+			`or remove it if you do not need password reset. Password reset by email is unavailable while the `+
+			`address is unverified, and stays unavailable if you remove it. This warning keeps showing until `+
+			`you choose.</p>`,
 		`<form method="post" action="/account/email/resend"><input type="hidden" name="csrf_token" value="tok123">`+
 			`<button type="submit" class="btn small primary">Send verification email</button></form>`,
 		`<a class="btn small" href="/account?tab=profile&amp;open=remove-email#remove-email">Remove email address</a>`,

@@ -180,8 +180,8 @@ There is no extra landmark or heading.
 
 - Title: **Verify or remove your email address**
 - Text: "Your email address is not verified. Verify it if you want to be able to reset your password by email, or
-  remove it if you do not need password reset. Until you choose, password reset by email stays unavailable and this
-  warning keeps showing."
+  remove it if you do not need password reset. Password reset by email is unavailable while the address is
+  unverified, and stays unavailable if you remove it. This warning keeps showing until you choose."
 - Actions:
   - [Send verification email] (primary): POST `/account/email/resend`. This is the existing route with CSRF and its
     per-account limit. It redirects to `/account?tab=profile&done=email-resent`.

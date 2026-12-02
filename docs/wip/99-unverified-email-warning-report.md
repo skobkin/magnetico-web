@@ -41,7 +41,7 @@ Plan: [`99-unverified-email-warning-plan.md`](99-unverified-email-warning-plan.m
 
 ## Known limitations
 
-- Error and message pages and the Swagger pages show no warning.
+- Error and message pages, the Swagger pages and the page that shows a newly created token show no warning.
 - With a replacement address pending, the warning's resend button sends to the pending address (as the account page
   does). After a first send from the warning the success text still says "sent again".
 - A dismissed diagnostic stays dismissed in that browser even if the problem returns after being fixed.
@@ -62,3 +62,5 @@ Local run on 2026-12-02, disposable PostgreSQL 17:
   1 failed, `tree: full-tree-unavailable switches to directory mode`. The same result with `app.js` of `origin/master`,
   so this branch does not cause it. Whether the wrapper or the test is at fault was not investigated.
 - Not run: the race detector, CI itself, and the `axe` accessibility run of `docs/wip/51-measurements`.
+- These results predate the review fixes. After them and the owner's decisions only build, vet, lint and the changed
+  packages' tests were rerun locally; the browser self-test with its two new checks was not.

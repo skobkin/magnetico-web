@@ -82,7 +82,10 @@ func TestUnverifiedEmailWarningIsOnEveryAccountTab(t *testing.T) {
 	if res := c.post("/account/api-tokens", c.accountForm("api")); res.StatusCode != 200 {
 		t.Fatalf("token creation: %d", res.StatusCode)
 	}
-	check("new token")
+	// The one-time secret must not be shown next to actions that leave the page.
+	if stack, _ := splitStack(t, c.body); stack != emptyStack || strings.Contains(c.body, textWarningTitle) {
+		t.Errorf("the new-token page shows the warning: %s", stack)
+	}
 }
 
 func TestAccountDoneNoticeIsADismissibleSuccessCallout(t *testing.T) {
