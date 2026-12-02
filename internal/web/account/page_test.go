@@ -128,7 +128,8 @@ func TestChangePasswordRefusals(t *testing.T) {
 		"empty current": {"current_password", "", "new_password", pw2, "new_password2", pw2},
 	} {
 		res := c.post("/account/password", c.accountForm("profile", kv...))
-		if res.StatusCode != 400 || !strings.Contains(c.body, "notice error") {
+		stack, _ := splitStack(t, c.body)
+		if res.StatusCode != 400 || !strings.Contains(stack, openError) {
 			t.Fatalf("%s: %d", name, res.StatusCode)
 		}
 		for _, secret := range []string{pw1, pw2, "nope-nope-nope"} {

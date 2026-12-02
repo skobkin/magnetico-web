@@ -34,6 +34,22 @@ type PasswordLinkPage struct {
 	Error     string
 }
 
+// Consequences is the warning, shown above the form, of what completing the
+// link revokes.
+func (PasswordLinkPage) Consequences() Callout {
+	strong := func(s string) Span { return Span{Text: s, Strong: true} }
+	return Callout{Kind: CalloutWarning, Body: []Block{
+		Para(Plain("Choosing a password with this link will:")),
+		{Items: [][]Span{
+			{Plain("sign you out of every browser and device;")},
+			{Plain("invalidate "), strong("all of your existing API tokens"), Plain(";")},
+			{Plain("stop "), strong("all of your existing RSS tokens and RSS feed URLs"), Plain(" from working;")},
+			{Plain("cancel any email confirmation link that is still waiting (the email address stored on your account does not change).")},
+		}},
+		Para(Plain("Afterwards you must create new API tokens and new RSS tokens and update your torrent clients, feed readers and scripts.")),
+	}}
+}
+
 // VerifyPage asks the holder of a verification link to confirm.
 type VerifyPage struct {
 	CSRFToken string
@@ -68,17 +84,17 @@ type NewSecret struct {
 	URL   string // ready-to-copy RSS URL (rss only)
 }
 
-// AccountPage is the signed-in account page.
+// AccountPage is the signed-in account page. Its callout stack carries the
+// fixed success or failure text of an action.
 type AccountPage struct {
-	Username  string
-	CSRFToken string
+	Chrome
 
-	Tab    string // profile, invitations, rss, api
-	Notice string // fixed success text
-	Error  string // fixed failure text
+	Tab string // profile, invitations, rss, api
+	// OpenRemoveEmail opens the email removal form (the target of the
+	// unverified-email warning's link).
+	OpenRemoveEmail bool
 
 	Role          string
-	IsAdmin       bool // shows the Admin link
 	Email         string
 	EmailVerified bool
 	PendingEmail  string

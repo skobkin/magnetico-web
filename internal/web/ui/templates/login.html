@@ -1,9 +1,9 @@
 {{define "title"}}Sign in{{end}}
+{{define "stack"}}{{with .Notice}}{{template "callout" (dismissible (callout "success" .))}}{{end}}{{end}}
 {{define "content"}}
 <div class="auth">
 <h1>Sign in to {{siteTitle}}</h1>
 <section class="section-card"><div class="section-card-body">
-{{if .Notice}}<div class="notice ok" role="status">{{template "icon" "check"}}<span>{{.Notice}}</span></div>{{end}}
 {{if .Error}}<div class="notice error" role="alert">{{template "icon" "alert"}}<span>{{.Error}}</span></div>{{end}}
 <form method="post" action="/login">
 {{template "csrf" .CSRFToken}}

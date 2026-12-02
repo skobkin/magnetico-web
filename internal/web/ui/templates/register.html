@@ -1,10 +1,10 @@
 {{define "title"}}Create an account{{end}}
+{{define "stack"}}{{if not .Valid}}{{template "callout" (callout "error" "This invitation is invalid or no longer available.")}}{{end}}{{end}}
 {{define "content"}}
 <div class="auth">
 {{if not .Valid}}
 <h1>Invitation unavailable</h1>
 <section class="section-card"><div class="section-card-body">
-<div class="notice error" role="alert">{{template "icon" "alert"}}<span>This invitation is invalid or no longer available.</span></div>
 <div class="auth-foot"><span></span><a class="btn" href="/login">Go to sign in</a></div>
 </div></section>
 {{else}}

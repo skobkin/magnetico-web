@@ -51,7 +51,7 @@ func (h *Handlers) fmtTimePtr(t *time.Time) string {
 // pageData loads what the tab shows. It never reads another user's rows: every
 // query is keyed by the principal's id.
 func (h *Handlers) pageData(ctx context.Context, p webauth.Principal, tab string) (ui.AccountPage, error) {
-	pg := ui.AccountPage{Username: p.Username, Tab: tab, MailEnabled: h.cfg.Mail != nil, Role: p.Role, IsAdmin: p.Role == "admin", RSSV1Disabled: h.cfg.RSSV1Disabled}
+	pg := ui.AccountPage{Tab: tab, MailEnabled: h.cfg.Mail != nil, Role: p.Role, RSSV1Disabled: h.cfg.RSSV1Disabled}
 	switch tab {
 	case "profile":
 		u, err := h.cfg.Store.GetUserByID(ctx, p.UserID)
@@ -124,8 +124,8 @@ func (h *Handlers) pageData(ctx context.Context, p webauth.Principal, tab string
 }
 
 // renderAccount renders the account page with a status, an optional fixed
-// notice or error, and an optional one-time secret.
-func (h *Handlers) renderAccount(w http.ResponseWriter, r *http.Request, status int, tab, notice, errText string, secret *ui.NewSecret) {
+// notice or error, and an optional one-time secret. opts adjust the page data.
+func (h *Handlers) renderAccount(w http.ResponseWriter, r *http.Request, status int, tab, notice, errText string, secret *ui.NewSecret, opts ...func(*ui.AccountPage)) {
 	secretPage(w)
 	p, ok := webauth.Current(r.Context())
 	if !ok {
@@ -137,14 +137,27 @@ func (h *Handlers) renderAccount(w http.ResponseWriter, r *http.Request, status 
 		h.unavailable(w, r, err, "account-page")
 		return
 	}
-	pg.CSRFToken = webauth.SessionFormToken(r)
-	pg.Notice, pg.Error, pg.Secret = notice, errText, secret
+	pg.Chrome = webauth.Chrome(r)
+	if notice != "" {
+		c := ui.Note(ui.CalloutSuccess, notice)
+		c.Dismissible = true
+		pg.Callouts = append(pg.Callouts, c)
+	}
+	if errText != "" {
+		pg.Callouts = append(pg.Callouts, ui.Note(ui.CalloutError, errText))
+	}
+	pg.Secret = secret
+	for _, opt := range opts {
+		opt(&pg)
+	}
 	h.render(w, status, "account", pg)
 }
 
 func (h *Handlers) getAccount(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	h.renderAccount(w, r, http.StatusOK, tabOf(q.Get("tab")), notices[q.Get("done")], "", nil)
+	h.renderAccount(w, r, http.StatusOK, tabOf(q.Get("tab")), notices[q.Get("done")], "", nil, func(pg *ui.AccountPage) {
+		pg.OpenRemoveEmail = q.Get("open") == "remove-email"
+	})
 }
 
 func (h *Handlers) principal(w http.ResponseWriter, r *http.Request) (webauth.Principal, bool) {

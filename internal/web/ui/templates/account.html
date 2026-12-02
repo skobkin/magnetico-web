@@ -11,8 +11,6 @@
 <a class="tab{{if eq .Tab "rss"}} active{{end}}" href="/account?tab=rss"{{if eq .Tab "rss"}} aria-current="page"{{end}}>RSS feeds</a>
 <a class="tab{{if eq .Tab "api"}} active{{end}}" href="/account?tab=api"{{if eq .Tab "api"}} aria-current="page"{{end}}>API access</a>
 </nav>
-{{if .Notice}}<div class="notice ok" role="status">{{template "icon" "check"}}<span>{{.Notice}}</span></div>{{end}}
-{{if .Error}}<div class="notice error" role="alert">{{template "icon" "alert"}}<span>{{.Error}}</span></div>{{end}}
 
 {{if eq .Tab "profile"}}
 <div class="profile-grid">
@@ -22,14 +20,16 @@
 <div class="kv"><span class="kv-label">Email</span><span>{{if .Email}}{{.Email}} {{if .EmailVerified}}<span class="status">{{template "icon" "check"}} Verified</span>{{else}}<span class="status unverified">Unverified</span>{{end}}{{else}}<span class="subtext">None. Email is optional.</span>{{end}}</span></div>
 {{if .PendingEmail}}<div class="kv"><span class="kv-label">Pending</span><span>{{.PendingEmail}} <span class="status pending">awaiting confirmation</span></span></div>{{end}}
 {{if .RecoveryAvailable}}
-<div class="notice ok recovery">{{template "icon" "check"}}<span><strong>Password recovery is available</strong> through {{.Email}}.{{if .PendingEmail}} The pending address does not replace it until it is confirmed.{{end}}</span></div>
+{{$pending := ""}}{{if .PendingEmail}}{{$pending = " The pending address does not replace it until it is confirmed."}}{{end}}
+{{template "callout" (callout "success" (strong "Password recovery is available") " through " .Email "." $pending)}}
 {{else}}
-<div class="notice warning recovery-unavailable">{{template "icon" "alert"}}<span><strong>Password recovery is unavailable.</strong>
-{{if eq .EmailState "verified"}} This address is verified, but this server cannot currently send email, so a reset link cannot be sent. An administrator can issue one.
-{{else if eq .EmailState "unverified"}}{{if .MailEnabled}} Verify your email address to enable password recovery. If you do not intend to verify it, you can remove it from your account.{{else}} This server cannot currently send email, so this address cannot be verified. A reset link can only be issued by an administrator. If you do not need the address, you can remove it from your account.{{end}}
-{{else if eq .EmailState "pending"}}{{if .MailEnabled}} Confirm the pending address with the link that was emailed to it, or request the email again.{{else}} This server cannot currently send email, so the pending address cannot be confirmed. You can cancel it.{{end}}
-{{else}}{{if .MailEnabled}} Add an email address and verify it to enable password recovery.{{else}} This server cannot send email, so a reset link can only be issued by an administrator.{{end}}
-{{end}}</span></div>
+{{$why := ""}}
+{{if eq .EmailState "verified"}}{{$why = "This address is verified, but this server cannot currently send email, so a reset link cannot be sent. An administrator can issue one."}}
+{{else if eq .EmailState "unverified"}}{{if .MailEnabled}}{{$why = "Verify your email address to enable password recovery. If you do not intend to verify it, you can remove it from your account."}}{{else}}{{$why = "This server cannot currently send email, so this address cannot be verified. A reset link can only be issued by an administrator. If you do not need the address, you can remove it from your account."}}{{end}}
+{{else if eq .EmailState "pending"}}{{if .MailEnabled}}{{$why = "Confirm the pending address with the link that was emailed to it, or request the email again."}}{{else}}{{$why = "This server cannot currently send email, so the pending address cannot be confirmed. You can cancel it."}}{{end}}
+{{else}}{{if .MailEnabled}}{{$why = "Add an email address and verify it to enable password recovery."}}{{else}}{{$why = "This server cannot send email, so a reset link can only be issued by an administrator."}}{{end}}
+{{end}}
+{{template "callout" (callout "warning" (strong "Password recovery is unavailable.") " " $why)}}
 {{end}}
 {{if .MailEnabled}}
 {{if or .PendingEmail (and .Email (not .EmailVerified))}}
@@ -45,7 +45,7 @@
 </form></details>
 {{end}}
 {{if or .Email .PendingEmail}}
-<details class="inline-panel"><summary>{{if .Email}}Remove email address{{else}}Cancel the pending address{{end}}</summary>
+<details class="inline-panel" id="remove-email"{{if .OpenRemoveEmail}} open{{end}}><summary>{{if .Email}}Remove email address{{else}}Cancel the pending address{{end}}</summary>
 <form method="post" action="/account/email/remove">
 {{template "csrf" .CSRFToken}}
 {{if .EmailVerified}}<p class="small subtext">Password recovery by email will be unavailable until you add and verify an address again. Any password reset link already issued is cancelled.</p>
@@ -95,7 +95,7 @@
 <section class="section-card"><div class="section-card-head"><div><h2>RSS feed tokens</h2><p>Credentials that only open the RSS feed, for torrent clients and feed readers.</p></div></div>
 {{if and .Secret (eq .Secret.Kind "rss")}}
 <div class="secret-reveal" role="region" aria-label="New RSS token">
-<div class="notice warning">{{template "icon" "alert"}}<span>This is the only time the token and feed URL are shown. Copy them now.</span></div>
+{{template "callout" (callout "warning" "This is the only time the token and feed URL are shown. Copy them now.")}}
 <span class="meta-label">RSS feed URL (recommended)</span><code>{{.Secret.URL}}</code>
 <button type="button" class="btn small" data-copy="{{.Secret.URL}}" data-copied="RSS URL copied" hidden>{{template "icon" "copy"}} Copy RSS URL</button>
 <span class="meta-label">Token</span><code>{{.Secret.Token}}</code>
@@ -133,7 +133,7 @@
 <section class="section-card"><div class="section-card-head"><div><h2>API tokens</h2><p>Credentials for the JSON API. Send them as <code>Authorization: Bearer &lt;token&gt;</code>.</p></div></div>
 {{if and .Secret (eq .Secret.Kind "api")}}
 <div class="secret-reveal" role="region" aria-label="New API token">
-<div class="notice warning">{{template "icon" "alert"}}<span>This is the only time the token is shown. Copy it now.</span></div>
+{{template "callout" (callout "warning" "This is the only time the token is shown. Copy it now.")}}
 <span class="meta-label">Bearer token</span><code>{{.Secret.Token}}</code>
 <button type="button" class="btn small" data-copy="{{.Secret.Token}}" data-copied="Token copied" hidden>{{template "icon" "copy"}} Copy token</button>
 <div class="form-actions"><a class="btn small" href="/account?tab=api">I have saved it</a></div>

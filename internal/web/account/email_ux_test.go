@@ -40,13 +40,28 @@ const (
 	actionRemove     = `action="/account/email/remove"`
 	textSendVerify   = "Send verification email"
 	textNoSMTPVerify = "cannot currently send email, so this address cannot be verified"
+	// The title of the warning shown on every signed-in page (#99).
+	textWarningTitle = "Verify or remove your email address"
 )
 
+// The paragraphs of the profile's recovery callout (web-v1 §14.9).
+func recoveryAvailable(rest string) string {
+	return "<p><strong>Password recovery is available</strong> through me@example.org." + rest + "</p>"
+}
+
+func recoveryUnavailable(why string) string {
+	return "<p><strong>Password recovery is unavailable.</strong> " + why + "</p>"
+}
+
 // The profile page tells the address state and the service state apart in
-// every combination, and only offers what can work.
+// every combination, and only offers what can work. The warning above the page
+// is shown only for a stored unverified address when email can be sent (#99).
 func TestEmailStatesAreExplainedAndOnlyWorkingActionsAreOffered(t *testing.T) {
 	type want struct {
 		has, not []string
+		// recovery is the exact paragraph of the recovery callout.
+		recovery string
+		warning  bool
 	}
 	cases := []struct {
 		name    string
@@ -56,37 +71,49 @@ func TestEmailStatesAreExplainedAndOnlyWorkingActionsAreOffered(t *testing.T) {
 		want    want
 	}{
 		{"mail/none", true, "none", "", want{
-			has: []string{textUnavailable, "Add an email address and verify it", actionChange},
-			not: []string{actionRemove, actionResend, textAvailable}}},
+			recovery: recoveryUnavailable("Add an email address and verify it to enable password recovery."),
+			has:      []string{textUnavailable, "Add an email address and verify it", actionChange},
+			not:      []string{actionRemove, actionResend, textAvailable}}},
 		{"mail/unverified (migrated historical)", true, "unverified", "", want{
-			has: []string{"Unverified", textUnavailable, textVerifyHint, textSendVerify, actionResend, actionRemove, actionChange},
-			not: []string{textAvailable}}},
+			recovery: recoveryUnavailable(textVerifyHint),
+			warning:  true,
+			has:      []string{"Unverified", textUnavailable, textVerifyHint, textSendVerify, actionResend, actionRemove, actionChange},
+			not:      []string{textAvailable}}},
 		{"mail/verified", true, "verified", "", want{
-			has: []string{"Verified", textAvailable, "Any password reset link already issued is cancelled", actionRemove, actionChange},
-			not: []string{textUnavailable, actionResend}}},
+			recovery: recoveryAvailable(""),
+			has:      []string{"Verified", textAvailable, "Any password reset link already issued is cancelled", actionRemove, actionChange},
+			not:      []string{textUnavailable, actionResend}}},
 		{"mail/verified + pending replacement", true, "verified", "new@example.org", want{
-			has: []string{textAvailable, "does not replace it until it is confirmed", "new@example.org", actionRemove, "Send the confirmation email again"},
-			not: []string{textUnavailable}}},
+			recovery: recoveryAvailable(" The pending address does not replace it until it is confirmed."),
+			has:      []string{textAvailable, "does not replace it until it is confirmed", "new@example.org", actionRemove, "Send the confirmation email again"},
+			not:      []string{textUnavailable}}},
 		{"mail/unverified + pending", true, "unverified", "new@example.org", want{
-			has: []string{textUnavailable, "Send the confirmation email again", actionRemove},
-			not: []string{textAvailable}}},
+			recovery: recoveryUnavailable(textVerifyHint),
+			warning:  true,
+			has:      []string{textUnavailable, "Send the confirmation email again", actionRemove},
+			not:      []string{textAvailable}}},
 		{"mail/pending only", true, "none", "new@example.org", want{
-			has: []string{textUnavailable, "Confirm the pending address", "Cancel the pending address", actionRemove},
-			not: []string{textAvailable}}},
+			recovery: recoveryUnavailable("Confirm the pending address with the link that was emailed to it, or request the email again."),
+			has:      []string{textUnavailable, "Confirm the pending address", "Cancel the pending address", actionRemove},
+			not:      []string{textAvailable}}},
 		{"nomail/none", false, "none", "", want{
-			has: []string{textUnavailable, "This server cannot send email"},
-			not: []string{actionChange, actionResend, actionRemove, "Verify your email address", textAvailable}}},
+			recovery: recoveryUnavailable("This server cannot send email, so a reset link can only be issued by an administrator."),
+			has:      []string{textUnavailable, "This server cannot send email"},
+			not:      []string{actionChange, actionResend, actionRemove, "Verify your email address", textAvailable}}},
 		{"nomail/unverified (migrated historical)", false, "unverified", "", want{
-			has: []string{"Unverified", textUnavailable, textNoSMTPVerify, "you can remove it from your account", actionRemove},
+			recovery: recoveryUnavailable("This server cannot currently send email, so this address cannot be verified. A reset link can only be issued by an administrator. If you do not need the address, you can remove it from your account."),
+			has:      []string{"Unverified", textUnavailable, textNoSMTPVerify, "you can remove it from your account", actionRemove},
 			// Never the generic instruction to verify, and no verification action
 			// that cannot work.
 			not: []string{textVerifyHint, "Verify your email address", actionResend, textSendVerify, actionChange, textAvailable}}},
 		{"nomail/verified", false, "verified", "", want{
-			has: []string{"Verified", textUnavailable, "cannot currently send email, so a reset link cannot be sent", actionRemove},
-			not: []string{textAvailable, actionResend, actionChange}}},
+			recovery: recoveryUnavailable("This address is verified, but this server cannot currently send email, so a reset link cannot be sent. An administrator can issue one."),
+			has:      []string{"Verified", textUnavailable, "cannot currently send email, so a reset link cannot be sent", actionRemove},
+			not:      []string{textAvailable, actionResend, actionChange}}},
 		{"nomail/pending only", false, "none", "new@example.org", want{
-			has: []string{textUnavailable, "cannot be confirmed", "Cancel the pending address", actionRemove},
-			not: []string{"Verify your email address", actionResend, textAvailable}}},
+			recovery: recoveryUnavailable("This server cannot currently send email, so the pending address cannot be confirmed. You can cancel it."),
+			has:      []string{textUnavailable, "cannot be confirmed", "Cancel the pending address", actionRemove},
+			not:      []string{"Verify your email address", actionResend, textAvailable}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,8 +127,11 @@ func TestEmailStatesAreExplainedAndOnlyWorkingActionsAreOffered(t *testing.T) {
 			if res.StatusCode != 200 {
 				t.Fatalf("status %d", res.StatusCode)
 			}
+			// What the page must offer is looked for below the callout stack, so
+			// the warning's own actions cannot stand in for the profile's.
+			stack, page := splitStack(t, c.body)
 			for _, s := range tc.want.has {
-				if !strings.Contains(c.body, s) {
+				if !strings.Contains(page, s) {
 					t.Errorf("page lacks %q", s)
 				}
 			}
@@ -109,6 +139,25 @@ func TestEmailStatesAreExplainedAndOnlyWorkingActionsAreOffered(t *testing.T) {
 				if strings.Contains(c.body, s) {
 					t.Errorf("page contains %q", s)
 				}
+			}
+			if !strings.Contains(page, tc.want.recovery) {
+				t.Errorf("page lacks the recovery text %q:\n%s", tc.want.recovery, page)
+			}
+			kind := openWarning
+			if strings.Contains(tc.want.recovery, textAvailable) {
+				kind = openSuccess
+			}
+			if !strings.Contains(page, kind) {
+				t.Errorf("the recovery text is not in %s", kind)
+			}
+			noNotice(t, c.body)
+			switch {
+			case tc.want.warning:
+				if !strings.Contains(stack, textWarningTitle) {
+					t.Errorf("the warning is missing:\n%s", stack)
+				}
+			case stack != emptyStack || strings.Contains(c.body, textWarningTitle):
+				t.Errorf("unwanted warning:\n%s", stack)
 			}
 		})
 	}
