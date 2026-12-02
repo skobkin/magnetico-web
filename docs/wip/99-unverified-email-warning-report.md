@@ -63,4 +63,4 @@ Local run on 2026-12-02, disposable PostgreSQL 17:
   so this branch does not cause it. Whether the wrapper or the test is at fault was not investigated.
 - Not run: the race detector, CI itself, and the `axe` accessibility run of `docs/wip/51-measurements`.
 - These results predate the review fixes. After them and the owner's decisions only build, vet, lint and the changed
-  packages' tests were rerun locally; the browser self-test with its two new checks was not.
+  packages' tests were rerun locally, plus the browser self-test: 59 passed (two new checks included), the same 1 failed.
