@@ -362,6 +362,18 @@ window.runSelfTests = async function (vectors) {
   await sleep(80);
   check("dirs: a stale root offset falls back to the top with a notice", /no longer available/.test(rU.textContent) && /Showing 1–50/.test(rU.textContent), fU.calls);
 
+  // A link to a <details> opens it, which following the fragment alone does not.
+  var dBox = document.createElement("details"), dLink = document.createElement("a"), dText = document.createElement("span");
+  dBox.id = "selftest-details";
+  dLink.href = "/account?tab=profile#selftest-details";
+  dLink.appendChild(dText);
+  document.body.appendChild(dBox);
+  document.body.appendChild(dLink);
+  UI.openLinkedDetails(document.body);
+  check("details: nothing opens outside a link", !dBox.open);
+  UI.openLinkedDetails(dText);
+  check("details: a link to a <details> opens it", dBox.open);
+
   var failed = results.filter(function (r) { return !r.ok; });
   return { passed: results.length - failed.length, failed: failed.length, results: results };
 };

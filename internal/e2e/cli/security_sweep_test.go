@@ -450,7 +450,9 @@ func TestAdministratorHasNoExtraWebCapability(t *testing.T) {
 	}
 	// The only administration surface is the read-only /admin section, linked
 	// for administrators and never for plain users; no other administration route
-	// exists and nothing in the section can change state.
+	// exists and the section adds no state-changing control of its own. The site
+	// frame's remain: sign-out and, with SMTP and an unverified address, the
+	// warning's resend form (web-v1 §11.6; this harness has no SMTP).
 	for _, p := range []string{"/account", "/torrents"} {
 		admin.get(p)
 		if !strings.Contains(admin.body, `href="/admin"`) {
@@ -474,7 +476,7 @@ func TestAdministratorHasNoExtraWebCapability(t *testing.T) {
 	}
 	admin.get("/admin")
 	if n := strings.Count(admin.body, "<form"); n != 1 || !strings.Contains(admin.body, `action="/logout"`) {
-		t.Errorf("the administration page has %d forms; only the site header's sign-out form may exist (the section is read-only)", n)
+		t.Errorf("the administration page has %d forms; without the email warning only the site header's sign-out form may exist", n)
 	}
 	// Theme toggle and sign-out. The dismiss button of a diagnostic (#100) is
 	// not counted: it is outside any form and makes no request.

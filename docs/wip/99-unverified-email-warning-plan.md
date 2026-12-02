@@ -1,6 +1,6 @@
 # Task 99: universal callouts and the unverified-email warning (#99), implementation plan
 
-**Status:** approved by the owner; implementation **in progress**. The web-v1 amendments listed below are proposals
+**Status:** approved by the owner; **implemented**, awaiting review. The web-v1 amendments listed below are proposals
 awaiting the owner's approval. Related issues: #100 (administrator diagnostics component, part of this task) and #101
 (follow-up: more diagnostics checks).
 
@@ -87,7 +87,7 @@ type Check struct {
 type Set struct{ checks []Check }
 
 func New(checks ...Check) *Set
-func (s *Set) Run(ctx context.Context) []Finding // in order; a failing check is logged (id + error type) and skipped, never breaks the page
+func (s *Set) Run(ctx context.Context, log *slog.Logger) []Finding // in order; a failing check is logged (id + error type) and skipped, never breaks the page
 ```
 
 **Behaviour**
@@ -136,8 +136,9 @@ sanitizes `Href`. gosec G203 stays clean.
 - `Callouts []Callout`: a holder with an **unexported** method `stackCallouts()`.
 - `Chrome{Username, CSRFToken, IsAdmin; Callouts}`: signed-in pages embed it.
 - **Implementation difference from the approved plan:** the login, register and forgot-password pages do **not** embed
-  `ui.Callouts`. Their page-level callouts are built in the template and placed in the stack through a layout block
-  named `stack`. The admin templates place their own page-level callouts the same way.
+  `ui.Callouts`. Their callouts are built in the template. Only login has page-level ones, placed in the stack through
+  a layout block named `stack`; register and forgot password show theirs in place, inside their card. The admin
+  templates place their own page-level callouts through the same block.
 
 **FuncMap**
 
@@ -183,7 +184,7 @@ There is no extra landmark or heading.
   warning keeps showing."
 - Actions:
   - [Send verification email] (primary): POST `/account/email/resend`. This is the existing route with CSRF and its
-    per-account limit. It redirects to `/account?done=email-resent`.
+    per-account limit. It redirects to `/account?tab=profile&done=email-resent`.
   - [Remove email address]: links to `/account?tab=profile&open=remove-email#remove-email`. `open` is whitelisted in
     `getAccount` and sets `AccountPage.OpenRemoveEmail`, which renders `<details id="remove-email" open>`, because a
     fragment alone does not open a `<details>`.
@@ -203,7 +204,7 @@ There is no extra landmark or heading.
 | admin | `chrome{ui.Chrome; Tab; Tabs}` (`admin.go`); the test literals change. The overview appends the diagnostics findings to `Callouts`. |
 | apidocs | `api_index` renders with `auth.Chrome(r)`. |
 | account | `ui.AccountPage` embeds `Chrome` in place of `Username`, `CSRFToken` and `IsAdmin`, and gains `OpenRemoveEmail`. `renderAccount` sets `pg.Chrome = webauth.Chrome(r)`. Notice and Error are appended to `Callouts`. |
-| login, register, forgot password | No `ui.Callouts` embedding: the template builds the page-level callouts and places them in the `stack` layout block (see "Holders"). |
+| login, register, forgot password | No `ui.Callouts` embedding: the template builds the callouts. Login places its own in the `stack` layout block; register and forgot password show theirs in place (see "Holders"). |
 
 ### Template migration
 
@@ -223,7 +224,7 @@ There is no extra landmark or heading.
 | account | `?done=` Notice → success, dismissible, stack. Error → error, stack (action feedback; the form's `<details>` is closed on re-render; this is the issue's own example). Recovery-available → success, in place. Recovery-unavailable → warning, in place, keeping the web-v1 §14.9 wording exactly. The two "only time shown" notices → warning, in place. |
 | admin_overview, admin_crawlers, admin_crawler, admin_quarantine | Problem, Stale, !StatsAvailable → warning, stack. Multisession → warning, in place. |
 | admin_trackers | CheckDisabled and NeverChecked → info, stack. StaleSince → warning, stack. |
-| login | Notice → success, stack. |
+| login | Notice → success, stack. Rate-limit refusal → error, stack (not form validation). |
 | register | Invalid invitation → error, in place: the message is the card's whole content. |
 | password_forgot | Unavailable → info, in place. Sent → success, in place, not dismissible. Both are the card's whole content; above the heading they left an empty card (changed after the visual check). |
 | password_link | The consequences list → warning, in place, via `Consequences()`. |

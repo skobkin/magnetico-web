@@ -110,7 +110,9 @@ func TestPasswordChangeKeepsUnverifiedAddressAndResendWorks(t *testing.T) {
 		t.Fatalf("stored address changed: %+v", cur)
 	}
 	c.get("/account?tab=profile")
-	if !strings.Contains(c.body, textSendVerify) || strings.Contains(c.body, "awaiting confirmation") {
+	// Below the callout stack: the warning's own button has the same label.
+	_, page := splitStack(t, c.body)
+	if !strings.Contains(page, textSendVerify) || strings.Contains(c.body, "awaiting confirmation") {
 		t.Fatalf("profile page:\n%s", c.body)
 	}
 	anon := e.client()

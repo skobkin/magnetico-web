@@ -87,7 +87,7 @@ func (a *Auth) postLogin(w http.ResponseWriter, r *http.Request) {
 	if !pair.OK {
 		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(pair.RetryAfter)))
 		p := page()
-		p.Error = msgLoginLimited
+		p.Limited = msgLoginLimited
 		a.renderLogin(w, http.StatusTooManyRequests, p)
 		return
 	}

@@ -1,5 +1,5 @@
 {{define "title"}}Sign in{{end}}
-{{define "stack"}}{{with .Notice}}{{template "callout" (dismissible (callout "success" .))}}{{end}}{{end}}
+{{define "stack"}}{{with .Notice}}{{template "callout" (dismissible (callout "success" .))}}{{end}}{{with .Limited}}{{template "callout" (callout "error" .)}}{{end}}{{end}}
 {{define "content"}}
 <div class="auth">
 <h1>Sign in to {{siteTitle}}</h1>

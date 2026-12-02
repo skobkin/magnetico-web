@@ -55,6 +55,10 @@ func TestRateLimitPerIP(t *testing.T) {
 	if !strings.Contains(c.body, msgLoginLimited) {
 		t.Error("the 429 page lacks the generic message")
 	}
+	// The input did not cause it: an error callout, not an in-form message.
+	if !strings.Contains(c.body, `<div class="callout callout-error" role="alert">`) || strings.Contains(c.body, `class="notice`) {
+		t.Errorf("the 429 message is not a callout:\n%s", c.body)
+	}
 	// Even a correct password is throttled while the IP is exhausted; no lockout
 	// of the account: another IP is unaffected, and time heals.
 	if res := attemptLogin(t, e, c, "uma", "the right password"); res.StatusCode != 429 {

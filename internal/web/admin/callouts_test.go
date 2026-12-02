@@ -69,6 +69,7 @@ const staleText = "The database could not be read just now; this is the last kno
 // Every page-level notice of the administrator pages is a callout of the stack,
 // with its wording and its show/hide condition unchanged.
 func TestAdminNoticesAreStackCallouts(t *testing.T) {
+	t.Parallel()
 	c := chrome{Chrome: ui.Chrome{IsAdmin: true}}
 	stale := warningHTML(staleText)
 	problem := warningHTML("the problem")
@@ -126,6 +127,7 @@ func TestAdminNoticesAreStackCallouts(t *testing.T) {
 
 // The several-sessions warning is contextual: it stays where its figures are.
 func TestMultiSessionWarningStaysInPlace(t *testing.T) {
+	t.Parallel()
 	want := warningHTML("Buckets of the last 24 hours have contributions from several sessions: restarts, or more than one " +
 		"process using this crawler&#39;s credential. Their rates and gauges are not shown; their counts are.")
 	for _, tt := range []struct{ view, before, after string }{
@@ -279,6 +281,13 @@ func TestAdminPagesWarnAboutAnUnverifiedEmail(t *testing.T) {
 				}
 				if want == 1 && !strings.HasPrefix(stack, `<div class="callout callout-warning">`) {
 					t.Errorf("%s %s: the warning does not lead the stack: %s", u.name, path, stack)
+				}
+				// The section changes nothing itself: the only POST forms are the
+				// site frame's, sign-out and the warning's resend (web-v1 §11.6).
+				if got := strings.Count(body, `method="post"`); got != 1+want ||
+					strings.Count(body, `<form method="post" action="/logout">`) != 1 ||
+					strings.Count(body, `<form method="post" action="/account/email/resend">`) != want {
+					t.Errorf("%s %s mail=%v: %d POST forms, want sign-out and %d resend", u.name, path, mailEnabled, got, want)
 				}
 			}
 		}

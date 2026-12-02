@@ -308,6 +308,22 @@ func TestRemovingAnotherUsersAddressIsImpossible(t *testing.T) {
 	}
 }
 
+// A migrated address is stored as it was and may fail today's rules. Resending
+// to it says so instead of asking the user to enter a valid address (#99).
+func TestResendToAnInvalidStoredAddressSaysWhy(t *testing.T) {
+	e := newEnv(t)
+	c, u := e.signedIn("badaddr", pw1)
+	e.setEmail(u.ID, "unverified", "john..doe@example.org")
+	if res := c.post("/account/email/resend", c.accountForm("profile")); res.StatusCode != 400 {
+		t.Fatalf("%d\n%s", res.StatusCode, c.body)
+	}
+	stack, _ := splitStack(t, c.body)
+	wantParts(t, stack, openWarning, openError, "The address stored on your account is not a valid email address")
+	if n := e.count(`SELECT count(*) FROM magnetico_web.one_time_tokens WHERE purpose = 'email_verify'`); n != 0 || len(e.mailer.all()) != 0 {
+		t.Fatalf("a link was issued: %d tokens, %d messages", n, len(e.mailer.all()))
+	}
+}
+
 func TestRemoveEmailIsRateLimitedPerAccount(t *testing.T) {
 	lim, _ := ratelimit.New(ratelimit.Config{Burst: 2, Interval: time.Hour, MaxKeys: 10})
 	e := newEnv(t, func(o *envOpts) { o.userLim = lim })

@@ -720,6 +720,14 @@
     });
   }
 
+  /* A link to a <details> of the page already shown only scrolls to it: nothing
+   * is loaded that the server could render open, so open it here. */
+  function openLinkedDetails(el) {
+    var a = el && el.closest ? el.closest("a[href]") : null;
+    var box = a && a.hash ? doc.getElementById(a.hash.slice(1)) : null;
+    if (box && box.tagName === "DETAILS") box.open = true;
+  }
+
   function initPage() {
     var tb = $("#theme-toggle");
     if (tb) {
@@ -737,6 +745,7 @@
       });
     });
     initDismiss();
+    doc.addEventListener("click", function (ev) { openLinkedDetails(ev.target); });
     $$("select[data-autosubmit]").forEach(function (s) {
       s.addEventListener("change", function () { if (s.form) s.form.submit(); });
     });
@@ -754,7 +763,8 @@
   if (doc.documentElement.getAttribute("data-selftest") === "1") {
     window.MagneticoUI = {
       segmentsOfBytes: segmentsOfBytes, base64Bytes: base64Bytes, entrySegments: entrySegments, buildTree: buildTree,
-      formatSize: formatSize, initFileBrowser: initFileBrowser, readLocation: readLocation, writeLocation: writeLocation
+      formatSize: formatSize, initFileBrowser: initFileBrowser, readLocation: readLocation, writeLocation: writeLocation,
+      openLinkedDetails: openLinkedDetails
     };
   } else if (doc.readyState === "loading") {
     doc.addEventListener("DOMContentLoaded", initPage);

@@ -33,6 +33,7 @@ func ids(findings []Finding) []string {
 }
 
 func TestRunKeepsTheOrderOfTheChecks(t *testing.T) {
+	t.Parallel()
 	log, out := logger()
 	got := ids(New(check("c", true), check("quiet", false), check("a", true), check("b", true)).Run(context.Background(), log))
 	if want := []string{"c", "a", "b"}; !reflect.DeepEqual(got, want) {
@@ -50,6 +51,7 @@ func (secretError) Error() string { return "postgres://user:hunter2@db/magnetico
 // A failing check yields no finding, even if it also reports one; the log
 // names the check and the type of the error, never its text.
 func TestRunSkipsAndLogsAFailingCheck(t *testing.T) {
+	t.Parallel()
 	log, out := logger()
 	failing := Check{ID: "broken", Run: func(context.Context) (Finding, bool, error) {
 		return Finding{ID: "broken"}, true, secretError{}
@@ -75,6 +77,7 @@ func TestRunSkipsAndLogsAFailingCheck(t *testing.T) {
 }
 
 func TestRunPassesItsContextToTheChecks(t *testing.T) {
+	t.Parallel()
 	type key struct{}
 	ctx := context.WithValue(context.Background(), key{}, "request")
 	log, _ := logger()
@@ -89,6 +92,7 @@ func TestRunPassesItsContextToTheChecks(t *testing.T) {
 }
 
 func TestNoChecksAndNoSetFindNothing(t *testing.T) {
+	t.Parallel()
 	log, _ := logger()
 	var none *Set
 	for name, s := range map[string]*Set{"nil": none, "empty": New(), "quiet": New(check("a", false))} {
@@ -99,6 +103,7 @@ func TestNoChecksAndNoSetFindNothing(t *testing.T) {
 }
 
 func TestSMTPUnconfigured(t *testing.T) {
+	t.Parallel()
 	log, _ := logger()
 	if got := New(SMTPUnconfigured(true)).Run(context.Background(), log); len(got) != 0 {
 		t.Fatalf("configured: %v", got)

@@ -21,6 +21,7 @@ func (e *env) chromeProbe(path string, access server.Access) (got *ui.Chrome, to
 }
 
 func TestChromeOutsideASessionIsZero(t *testing.T) {
+	t.Parallel()
 	if got := Chrome(httptest.NewRequest(http.MethodGet, "/", nil)); !reflect.DeepEqual(got, ui.Chrome{}) {
 		t.Fatalf("Chrome without a session = %+v", got)
 	}

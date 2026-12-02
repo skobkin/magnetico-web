@@ -182,6 +182,9 @@ type LoginPage struct {
 	Username  string // echoed after a failed attempt (escaped by the template); never the password
 	Remember  bool
 	Error     string // generic message, "" for none
+	// Limited is the rate-limit refusal ("" for none). The input did not cause
+	// it, so it is an error callout, not an in-form message.
+	Limited string
 	// Notice is a fixed success text chosen from a whitelist by slug ("" for
 	// none); never user input.
 	Notice string

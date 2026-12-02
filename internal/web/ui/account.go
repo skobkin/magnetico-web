@@ -37,13 +37,12 @@ type PasswordLinkPage struct {
 // Consequences is the warning, shown above the form, of what completing the
 // link revokes.
 func (PasswordLinkPage) Consequences() Callout {
-	strong := func(s string) Span { return Span{Text: s, Strong: true} }
 	return Callout{Kind: CalloutWarning, Body: []Block{
 		Para(Plain("Choosing a password with this link will:")),
 		{Items: [][]Span{
 			{Plain("sign you out of every browser and device;")},
-			{Plain("invalidate "), strong("all of your existing API tokens"), Plain(";")},
-			{Plain("stop "), strong("all of your existing RSS tokens and RSS feed URLs"), Plain(" from working;")},
+			{Plain("invalidate "), strongSpan("all of your existing API tokens"), Plain(";")},
+			{Plain("stop "), strongSpan("all of your existing RSS tokens and RSS feed URLs"), Plain(" from working;")},
 			{Plain("cancel any email confirmation link that is still waiting (the email address stored on your account does not change).")},
 		}},
 		Para(Plain("Afterwards you must create new API tokens and new RSS tokens and update your torrent clients, feed readers and scripts.")),

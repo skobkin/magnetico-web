@@ -1596,7 +1596,6 @@ a.table-sort:hover{text-decoration:none}
 .auth .notice,.auth .callout{margin:0 0 14px}
 /* A stacked callout keeps to the width of the sign-in column below it. */
 .callout-stack:has(+.auth)>.callout{max-width:420px;margin-left:auto;margin-right:auto}
-.callout-stack:has(+.auth-wide)>.callout{max-width:520px}
 
 /* ---- Account, onboarding and recovery pages (W6) ---- */
 .btn.danger{color:var(--danger);border-color:var(--danger);background:transparent}
@@ -1635,6 +1634,8 @@ a.table-sort:hover{text-decoration:none}
 .inline-panel{border:1px solid var(--border);border-radius:8px;background:var(--raised);padding:13px;margin-top:12px}
 .inline-panel > summary{cursor:pointer;font-weight:620}
 .inline-panel[open] > summary{margin-bottom:10px}
+/* The unverified-email warning links here: keep the summary below the sticky header. */
+#remove-email{scroll-margin-top:64px}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .form-actions{display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap}
 .field select{display:block;width:100%;margin-top:5px;height:36px}

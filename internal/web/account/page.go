@@ -402,6 +402,12 @@ func (h *Handlers) postEmailResend(w http.ResponseWriter, r *http.Request) {
 			h.renderAccount(w, r, http.StatusBadRequest, "profile", "", "There is no address waiting for confirmation.", nil)
 			return
 		}
+		// A migrated address is stored as it was and may fail today's rules.
+		if accounts.ValidateEmail(u.Email) != nil {
+			h.renderAccount(w, r, http.StatusBadRequest, "profile", "",
+				"The address stored on your account is not a valid email address, so no verification email can be sent to it. Change it or remove it.", nil)
+			return
+		}
 		target = u.Email
 	}
 	if !h.queueVerification(w, r, p.UserID, target) {

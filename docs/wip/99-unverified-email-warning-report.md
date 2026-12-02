@@ -18,14 +18,18 @@ Plan: [`99-unverified-email-warning-plan.md`](99-unverified-email-warning-plan.m
 ## Differences from the plan
 
 - `torrents.html`: the one error block also carried server-side failures (stale page link, busy, timeout, storage).
-  Those are not form validation and became `error` callouts; invalid search input stays. A failed search no longer
-  falls through to the "No torrents found" state.
+  Those are not form validation and became `error` callouts; invalid search input stays. A failed search still shows no
+  "No torrents found" state: the new `listPage.Failed` flag covers the failures that no longer set `.Error`.
+- The sign-in rate-limit refusal is an `error` callout in the stack for the same reason; bad credentials stay in the
+  form.
 - Forgot-password and invalid-invitation messages stand **in place** inside their card, not in the stack: they are the
   card's whole content, and above the heading they left an empty card. The "sent" message there is not dismissible.
-- Sign-in, registration and recovery pages build page-level callouts in the template (layout block `stack`) instead
-  of embedding a holder in their page structs.
-- A secondary button in a `success` callout has an accent border: `--border-strong` on `--accent-bg` is 2.87:1 in the
-  dark theme ([measurements](99-measurements/contrast.txt)).
+- Of the sign-in, registration and recovery pages, only sign-in has page-level callouts: its template places them in
+  the layout block `stack`. The others show their callouts in place (the set/reset-password one is built in Go,
+  `PasswordLinkPage.Consequences()`). None of them embeds a holder in its page struct.
+- A secondary button in a `success` callout has an accent border: `--border-strong` on `--accent-bg` is only 2.87:1 in
+  the dark theme. The [measurements](99-measurements/contrast.txt) list the pair in use instead, `--accent` on
+  `--accent-bg` (6.82:1).
 - Stacked callouts above a sign-in column keep to its width (CSS `:has()`).
 - `TestAdministratorHasNoExtraWebCapability` no longer counts a diagnostic's dismiss button among the page's controls:
   the button is outside any form and makes no request.
