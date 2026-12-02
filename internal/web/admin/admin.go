@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skobkin/magnetico-web/internal/buildinfo"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
@@ -152,6 +153,7 @@ var charts = []chartCard{
 type overviewPage struct {
 	chrome
 	Charts                               []chartCard
+	AppVersion                           string
 	Schema, SchemaClass, Problem         string
 	Ingest, IngestClass                  string
 	Queue, QueueClass                    string
@@ -216,6 +218,7 @@ func urlQueryEscape(s string) string { return url.QueryEscape(s) }
 
 func buildOverview(c chrome, o stats.Overview, f stats.Freshness) overviewPage {
 	pg := overviewPage{chrome: c, Charts: charts, Problem: o.Problem, Stale: f.Stale, FetchedAt: f.FetchedAt.UTC().Format("2006-01-02 15:04:05 UTC")}
+	pg.AppVersion = buildinfo.Info().Version
 	pg.Schema = stateText(o.Schema, 0)
 	pg.SchemaClass = stateClass(o.Schema)
 	pg.Ingest, pg.IngestClass = stateText(f.Ingest, 0), stateClass(f.Ingest)

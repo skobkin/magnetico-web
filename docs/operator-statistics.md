@@ -16,6 +16,8 @@ The `ingest` service counts what it does (requests, records, bytes, outcomes, ex
 
 Every page is read-only. Changes are made with the command line (`magnetico web user …`, `magnetico web tracker …`, `magnetico ingest crawler …`).
 
+The **Status** card on the overview shows the application version of the running web process. It displays the version from `magnetico --version`, including `dev` for an unstamped build.
+
 ## Diagnostics
 
 The overview (`/admin`) also shows **administrator diagnostics**: small read-only checks of the instance, run when that page is requested. They are independent of the statistics and never affect them. A problem that is found appears as a notice at the top of the page; a check that fails to run is logged and skipped. There is currently one check, `smtp-unconfigured`: SMTP is not configured, so users cannot verify their addresses or reset their passwords by email ([`docs/web-deployment.md`](web-deployment.md) §8). A notice can be dismissed. The dismissal is remembered **per browser** (it needs JavaScript), not on the server, so other browsers and other administrators still see it.

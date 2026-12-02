@@ -10,6 +10,7 @@
 <div class="page-intro"><div class="page-title-wrap"><h1>Administration</h1><p>Read-only overview of the ingestion service · times in UTC</p></div></div>
 {{template "admintabs" .}}
 <section class="section-card"><div class="section-card-head"><div><h2>Status</h2></div></div><div class="section-card-body">
+<div class="kv"><span class="kv-label">Application version</span><span>{{.AppVersion}}</span></div>
 <div class="kv"><span class="kv-label">Statistics schema</span><span><span class="status {{.SchemaClass}}">{{.Schema}}</span></span></div>
 <div class="kv"><span class="kv-label">Ingest instances</span><span><span class="status {{.IngestClass}}">{{.Ingest}}</span></span></div>
 <div class="kv"><span class="kv-label">Queue state</span><span><span class="status {{.QueueClass}}">{{.Queue}}</span></span></div>

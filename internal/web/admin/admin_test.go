@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skobkin/magnetico-web/internal/buildinfo"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
@@ -279,6 +280,8 @@ func renderOverview(t *testing.T, o stats.Overview) string {
 func TestOverviewShowsTheAgreedCrawlerRateAndAuthenticationFigures(t *testing.T) {
 	body := renderOverview(t, overviewForPage())
 	for _, want := range []string{
+		`<h2>Status</h2></div></div><div class="section-card-body">` + "\n" +
+			`<div class="kv"><span class="kv-label">Application version</span><span>` + buildinfo.Version + `</span></div>`,
 		"Registered crawlers", ">7<", "Crawlers enabled", ">5<", "Recently active", ">3<",
 		"Submit requests", "1.25", "Existence requests", "2.5", "New torrents", "0.75",
 		"Authentication database lookups", "0.5", "90 %", "Authentication busy refusals", "0.125", "Authentication storage failures", "0.0625",
