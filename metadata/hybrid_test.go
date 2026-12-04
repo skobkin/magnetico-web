@@ -12,7 +12,7 @@ import (
 const hybridPiece = 16384
 
 func treeFile(length int64) metainfo.FileTree {
-	return metainfo.FileTree{File: metainfo.FileTreeFile{Length: length}}
+	return metainfo.FileTree{File: metainfo.FileTreeFile{Length: length}, HasProperties: true}
 }
 
 func treeDir(entries map[string]metainfo.FileTree) metainfo.FileTree {
@@ -84,9 +84,14 @@ func TestValidateHybridAccepts(t *testing.T) {
 				"d": treeDir(map[string]metainfo.FileTree{"b": treeFile(2000), "c": treeFile(3000)}),
 			}))},
 		{"properties entry of a directory is not a file", hybridInfo(0, hybridBase(), withProperties)},
-		{"single file at the tree root", hybridInfo(hybridPiece, nil, treeFile(hybridPiece))},
 		{"single file under its name", hybridInfo(hybridPiece, nil,
 			treeDir(map[string]metainfo.FileTree{"hybrid": treeFile(hybridPiece)}))},
+		{"single file under its UTF-8 name", func() *metainfo.Info {
+			info := hybridInfo(hybridPiece, nil,
+				treeDir(map[string]metainfo.FileTree{"h\u00fcbrid": treeFile(hybridPiece)}))
+			info.NameUtf8 = "h\u00fcbrid"
+			return info
+		}()},
 		// BEP 52 orders a directory's entries by the bytes of their names:
 		// "B" (0x42) before "a" (0x61), and per component, so the directory
 		// "a" comes before "a.txt" although the full path "a.txt" sorts
@@ -158,17 +163,47 @@ func TestValidateHybridRejectsTreeMismatch(t *testing.T) {
 				"a.txt": treeFile(hybridPiece),
 				"a":     treeDir(map[string]metainfo.FileTree{"z": treeFile(hybridPiece)}),
 			}))},
-		{"single file with two tree files", hybridInfo(hybridPiece, nil,
-			treeDir(map[string]metainfo.FileTree{"x": treeFile(hybridPiece), "y": treeFile(0)}))},
-		{"single file with a different length", hybridInfo(hybridPiece, nil,
-			treeDir(map[string]metainfo.FileTree{"x": treeFile(hybridPiece - 1)}))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if err := validateHybrid(tt.info); !errors.Is(err, errHybridMismatch) {
-				t.Errorf("validateHybrid() = %v, want errHybridMismatch", err)
-			}
+			wantHybridReason(t, validateHybrid(tt.info), hybridFilesMismatch)
+		})
+	}
+}
+
+// TestValidateHybridRejectsShape pins the rules of #89 beyond a differing file
+// list: the single file's place, the tree's root and empty nodes.
+func TestValidateHybridRejectsShape(t *testing.T) {
+	t.Parallel()
+
+	withEmptyNode := hybridBaseTree()
+	withEmptyNode.Dir["c"] = metainfo.FileTree{}
+
+	for _, tt := range []struct {
+		name string
+		info *metainfo.Info
+		want hybridReason
+	}{
+		{"single file with two tree files", hybridInfo(hybridPiece, nil,
+			treeDir(map[string]metainfo.FileTree{"x": treeFile(hybridPiece), "y": treeFile(0)})), hybridSingleFileShape},
+		{"single file with a different length", hybridInfo(hybridPiece, nil,
+			treeDir(map[string]metainfo.FileTree{"hybrid": treeFile(hybridPiece - 1)})), hybridSingleFileShape},
+		{"single file at the tree root", hybridInfo(hybridPiece, nil, treeFile(hybridPiece)), hybridSingleFileShape},
+		{"single file under another name", hybridInfo(hybridPiece, nil,
+			treeDir(map[string]metainfo.FileTree{"x": treeFile(hybridPiece)})), hybridSingleFileShape},
+		{"single file in a directory", hybridInfo(hybridPiece, nil,
+			treeDir(map[string]metainfo.FileTree{
+				"hybrid": treeDir(map[string]metainfo.FileTree{"hybrid": treeFile(hybridPiece)}),
+			})), hybridSingleFileShape},
+		{"multi-file tree is a file at its root", hybridInfo(0,
+			[]metainfo.FileInfo{v1File(hybridPiece)}, treeFile(hybridPiece)), hybridFilesMismatch},
+		{"empty node beside the files", hybridInfo(0, hybridBase(), withEmptyNode), hybridEmptyNode},
+		{"empty tree", hybridInfo(hybridPiece, nil, metainfo.FileTree{}), hybridEmptyNode},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			wantHybridReason(t, validateHybrid(tt.info), tt.want)
 		})
 	}
 }
@@ -189,8 +224,8 @@ func TestTreeFilesOrderAndPaths(t *testing.T) {
 		length int64
 	}
 	var got []file
-	for path, length := range treeFiles(&tree) {
-		got = append(got, file{slices.Clone(path), length})
+	for path, node := range treeFiles(&tree) {
+		got = append(got, file{slices.Clone(path), node.File.Length})
 	}
 	want := []file{{[]string{"a", "b", "c"}, 1}, {[]string{"a", "d"}, 2}, {[]string{"a.txt"}, 3}, {[]string{"e"}, 4}}
 	if !slices.EqualFunc(got, want, func(a, b file) bool { return a.length == b.length && slices.Equal(a.path, b.path) }) {
@@ -198,10 +233,10 @@ func TestTreeFilesOrderAndPaths(t *testing.T) {
 	}
 }
 
-// TestTreeMatchesStopsAtFirstMismatch pins #84: a tree far larger than the
+// TestTreeMismatchStopsAtFirstMismatch pins #84: a tree far larger than the
 // v1 file list is rejected at the first file that disagrees, not after a
 // walk of the whole tree.
-func TestTreeMatchesStopsAtFirstMismatch(t *testing.T) {
+func TestTreeMismatchStopsAtFirstMismatch(t *testing.T) {
 	t.Parallel()
 
 	dir := make(map[string]metainfo.FileTree, 1000)
@@ -219,12 +254,72 @@ func TestTreeMatchesStopsAtFirstMismatch(t *testing.T) {
 		{"more files than expected", 1, true},
 	} {
 		calls := 0
-		ok := treeMatches(&tree, tt.n, func(int, []string, int64) bool {
+		reason := treeMismatch(&tree, tt.n, func(int, []string, int64) bool {
 			calls++
 			return tt.match
 		})
-		if ok || calls != 1 {
-			t.Errorf("%s: treeMatches() = %v after %d match calls, want false after 1", tt.name, ok, calls)
+		if reason != hybridFilesMismatch || calls != 1 {
+			t.Errorf("%s: treeMismatch() = %q after %d match calls, want %q after 1",
+				tt.name, reason, calls, hybridFilesMismatch)
 		}
+	}
+}
+
+func wantHybridReason(t *testing.T, err error, want hybridReason) {
+	t.Helper()
+	var mismatch *hybridMismatchError
+	if !errors.Is(err, errHybridMismatch) || !errors.As(err, &mismatch) || mismatch.reason != want {
+		t.Errorf("error = %v, want errHybridMismatch with reason %q", err, want)
+	}
+}
+
+// TestExtractMetadataHybridIssue89 runs the examples of #89 (A to E, with C the
+// control case) through the crawler's real path. They are raw bencode because
+// marshalling a Go tree cannot produce an empty node.
+func TestExtractMetadataHybridIssue89(t *testing.T) {
+	t.Parallel()
+
+	str := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
+	pad := func(n int) string {
+		return "d4:attr1:p6:lengthi" + strconv.Itoa(n) + "e4:pathl4:.pad" + str(strconv.Itoa(n)) + "ee"
+	}
+	info := func(files, tree, length, name string, pieces int) []byte {
+		raw := "d"
+		if files != "" {
+			raw += "5:filesl" + files + "e"
+		}
+		raw += "9:file tree" + tree
+		if length != "" {
+			raw += "6:lengthi" + length + "e"
+		}
+		raw += "12:meta versioni2e4:name" + str(name) + "12:piece lengthi16384e6:pieces" +
+			str(string(make([]byte, 20*pieces))) + "e"
+		return []byte(raw)
+	}
+	const (
+		realFile  = "d6:lengthi0e4:pathl5:a.txtee"
+		emptyTree = "d5:a.txtd0:d6:lengthi0eeee" // a.txt, a zero-length file
+	)
+
+	for _, tt := range []struct {
+		name string
+		raw  []byte
+		want hybridReason
+	}{
+		{"A: one padding entry and no real file", info(pad(16384), emptyTree, "", "demo", 1), hybridPaddingOnly},
+		{"B: misplaced padding and no real file", info(pad(100)+pad(16000), emptyTree, "", "demo", 1), hybridPaddingOnly},
+		{"C: padding after an aligned real file", info(realFile+pad(16384), emptyTree, "", "demo", 1), hybridLayout},
+		{
+			"D: single-file hybrid under another path",
+			info("", "d3:dird5:b.bind0:d6:lengthi5eeeee", "5", "a.txt", 1), hybridSingleFileShape,
+		},
+		{"E: empty dictionary as a file", info(realFile, "d5:a.txtdee", "", "demo", 0), hybridEmptyNode},
+		{"empty dictionary as the single file", info("", "d5:a.txtdee", "5", "a.txt", 1), hybridEmptyNode},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := auditExtract(t, tt.raw)
+			wantHybridReason(t, err, tt.want)
+		})
 	}
 }

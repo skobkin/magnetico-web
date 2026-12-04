@@ -24,6 +24,29 @@ import (
 // conflicting file information.
 var errHybridMismatch = errors.New("v1 file list and v2 file tree disagree")
 
+// hybridReason says which hybrid rule refused the metadata. The crawler counts
+// rejections by it (#89).
+type hybridReason string
+
+const (
+	hybridPaddingOnly     hybridReason = "padding_only"      // a v1 file list without a real file
+	hybridSingleFileShape hybridReason = "single_file_shape" // not exactly the one file under its name
+	hybridEmptyNode       hybridReason = "empty_node"        // neither a file nor a directory
+	hybridFilesMismatch   hybridReason = "files_mismatch"    // file count, paths, sizes or order
+	hybridLayout          hybridReason = "layout"            // alignment or padding placement
+)
+
+// hybridMismatchError is errHybridMismatch with the rule that failed.
+type hybridMismatchError struct{ reason hybridReason }
+
+func (e *hybridMismatchError) Error() string {
+	return errHybridMismatch.Error() + " (" + string(e.reason) + ")"
+}
+
+func (e *hybridMismatchError) Unwrap() error { return errHybridMismatch }
+
+func hybridMismatch(reason hybridReason) error { return &hybridMismatchError{reason: reason} }
+
 // isPaddingFile reports whether a v1 file entry is a synthetic BEP 52
 // padding file. Padding is identified by the "p" file attribute (BEP 47)
 // only — never by its file name, so real files called ".padding" or
@@ -39,7 +62,10 @@ func isPaddingFile(fi *metainfo.FileInfo) bool {
 //     exactly the v1 piece count len(info.Pieces)/20 — the piece hashes the
 //     v1 layer actually ships;
 //  2. the v1 real files (padding excluded) must be exactly the v2 file
-//     tree's files — same paths, sizes and order;
+//     tree's files — same paths, sizes and order. A single-file hybrid (no v1
+//     file list) keeps its one file under the torrent's name; a file list
+//     with padding only, a tree that is itself a file and a node that is
+//     neither file nor directory are refused (#89);
 //  3. every real file must start at a piece boundary — including the last;
 //     a BEP 47 padding entry is accepted only where a filler is required:
 //     directly after a real file that ended mid-piece, filling the exact
@@ -80,28 +106,49 @@ func validateHybrid(info *metainfo.Info) error {
 }
 
 func validateHybridTree(info *metainfo.Info) error {
+	root := &info.FileTree
+	// Single-file hybrids carry no v1 Files entries; the v1 file is
+	// info.Length.
+	singleFile := len(info.Files) == 0
+	shape := hybridFilesMismatch
+	if singleFile {
+		shape = hybridSingleFileShape
+	}
+	// The root is a directory: BEP 52 puts even a single file under its name.
+	if !root.IsDir() {
+		if !root.HasProperties {
+			return hybridMismatch(hybridEmptyNode)
+		}
+		return hybridMismatch(shape)
+	}
+
+	if singleFile {
+		reason := treeMismatch(root, 1, func(_ int, path []string, length int64) bool {
+			return length == info.Length && len(path) == 1 &&
+				(path[0] == info.Name || (info.NameUtf8 != "" && path[0] == info.NameUtf8))
+		})
+		switch reason {
+		case "":
+			return nil
+		case hybridFilesMismatch:
+			return hybridMismatch(hybridSingleFileShape)
+		}
+		return hybridMismatch(reason)
+	}
+
 	var real []*metainfo.FileInfo
 	for i := range info.Files {
 		if !isPaddingFile(&info.Files[i]) {
 			real = append(real, &info.Files[i])
 		}
 	}
-
-	// Single-file hybrids carry no v1 Files entries; the v1 file is
-	// info.Length. The tree must hold exactly that one file.
 	if len(real) == 0 {
-		if !treeMatches(&info.FileTree, 1, func(_ int, _ []string, length int64) bool {
-			return length == info.Length
-		}) {
-			return errHybridMismatch
-		}
-		return nil
+		return hybridMismatch(hybridPaddingOnly)
 	}
-
-	if !treeMatches(&info.FileTree, len(real), func(i int, path []string, length int64) bool {
+	if reason := treeMismatch(root, len(real), func(i int, path []string, length int64) bool {
 		return real[i].Length == length && slices.Equal(real[i].BestPath(), path)
-	}) {
-		return errHybridMismatch
+	}); reason != "" {
+		return hybridMismatch(reason)
 	}
 
 	// Alignment and padding placement (BEP 52 with BEP 47 padding): every
@@ -116,12 +163,12 @@ func validateHybridTree(info *metainfo.Info) error {
 		rem := offset % info.PieceLength
 		if isPaddingFile(f) {
 			if !filled || f.Length != info.PieceLength-rem {
-				return errHybridMismatch
+				return hybridMismatch(hybridLayout)
 			}
 			filled = false
 		} else {
 			if rem != 0 {
-				return errHybridMismatch
+				return hybridMismatch(hybridLayout)
 			}
 			filled = f.Length%info.PieceLength != 0
 		}
@@ -133,36 +180,39 @@ func validateHybridTree(info *metainfo.Info) error {
 	return nil
 }
 
-// treeMatches reports whether the v2 file tree holds exactly n files and
-// its i-th file (in treeFiles order) satisfies match. It stops at the first
-// file that does not, so a peer-supplied tree far larger than the v1 file
-// list is rejected without being walked to the end (#84).
-func treeMatches(ft *metainfo.FileTree, n int, match func(i int, path []string, length int64) bool) bool {
+// treeMismatch compares the v2 file tree with the n files expected of it: the
+// tree's i-th file (in treeFiles order) must satisfy match. It returns "" when
+// they agree. It stops at the first node that does not, so a peer-supplied
+// tree far larger than the v1 file list is rejected without being walked to
+// the end (#84).
+func treeMismatch(ft *metainfo.FileTree, n int, match func(i int, path []string, length int64) bool) hybridReason {
 	i := 0
-	for path, length := range treeFiles(ft) {
-		if i == n || !match(i, path, length) {
-			return false
+	for path, node := range treeFiles(ft) {
+		if !node.HasProperties {
+			return hybridEmptyNode
+		}
+		if i == n || !match(i, path, node.File.Length) {
+			return hybridFilesMismatch
 		}
 		i++
 	}
-	return i == n
+	if i != n {
+		return hybridFilesMismatch
+	}
+	return ""
 }
 
-// treeFiles yields the v2 file tree's files depth-first in component byte
-// order — the order BEP 52 requires the v1 layer's real files to mirror —
-// as their path and length. A node without entries other than the
-// properties key ("") is a file; the properties entry of a directory is
-// skipped.
+// treeFiles yields the leaves of the v2 file tree under a root directory,
+// depth-first in component byte order — the order BEP 52 requires the v1
+// layer's real files to mirror — as their path and node. A node without
+// entries other than the properties key ("") is a leaf: a file if it has that
+// entry, an empty node if not. The properties entry of a directory is skipped.
 //
 // The walk is iterative and reuses one path buffer, so its cost does not
 // grow with the number of files times their depth; the yielded path is
 // valid only until the next iteration.
-func treeFiles(root *metainfo.FileTree) iter.Seq2[[]string, int64] {
-	return func(yield func([]string, int64) bool) {
-		if !root.IsDir() {
-			yield(nil, root.File.Length)
-			return
-		}
+func treeFiles(root *metainfo.FileTree) iter.Seq2[[]string, *metainfo.FileTree] {
+	return func(yield func([]string, *metainfo.FileTree) bool) {
 		type frame struct {
 			dir  map[string]metainfo.FileTree
 			keys []string // sorted
@@ -186,7 +236,7 @@ func treeFiles(root *metainfo.FileTree) iter.Seq2[[]string, int64] {
 			}
 			child := top.dir[key]
 			if !child.IsDir() {
-				if !yield(append(path, key), child.File.Length) {
+				if !yield(append(path, key), &child) {
 					return
 				}
 				continue

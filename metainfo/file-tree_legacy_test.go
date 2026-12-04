@@ -44,6 +44,7 @@ func legacyParseFileTree(ft *FileTree, b []byte, strictDirs bool) error {
 		if err := bencode.Unmarshal(propBytes, &ft.File); err != nil {
 			return err
 		}
+		ft.HasProperties = true
 	}
 	delete(dir, FileTreePropertiesKey)
 	ft.Dir = make(map[string]FileTree, len(dir))

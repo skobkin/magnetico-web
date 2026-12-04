@@ -108,14 +108,30 @@ func TestAuditHybridLayouts(t *testing.T) {
 		}
 	})
 
+	// BEP 52 puts a single file under the torrent's name; a tree that is the
+	// file itself is rejected (#89).
+	t.Run("single file at the tree root is rejected", func(t *testing.T) {
+		t.Parallel()
+
+		raw := auditInfo(t, &metainfo.Info{
+			PieceLength: 16384, Pieces: make([]byte, 20), Name: "hybridsingle.bin",
+			Length: 16384, MetaVersion: 2,
+			FileTree: metainfo.FileTree{File: metainfo.FileTreeFile{Length: 16384}},
+		})
+
+		_, err := auditExtract(t, raw)
+		wantHybridReason(t, err, hybridSingleFileShape)
+	})
+
 	t.Run("single file extracts correctly", func(t *testing.T) {
 		t.Parallel()
 
 		raw := auditInfo(t, &metainfo.Info{
 			PieceLength: 16384, Pieces: make([]byte, 20), Name: "hybridsingle.bin",
 			Length: 16384, MetaVersion: 2,
-			// A file node carries its properties in File; Dir stays empty.
-			FileTree: metainfo.FileTree{File: metainfo.FileTreeFile{Length: 16384}},
+			FileTree: metainfo.FileTree{Dir: map[string]metainfo.FileTree{
+				"hybridsingle.bin": {File: metainfo.FileTreeFile{Length: 16384}},
+			}},
 		})
 
 		md, err := auditExtract(t, raw)

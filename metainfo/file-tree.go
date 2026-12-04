@@ -21,6 +21,10 @@ type FileTreeFile struct {
 type FileTree struct {
 	File FileTreeFile
 	Dir  map[string]FileTree
+	// HasProperties records that the decoded node carries the properties
+	// entry (""), which is what makes it a file: without it an empty node is
+	// indistinguishable from a zero-length file. Marshalling ignores it.
+	HasProperties bool
 }
 
 // UnmarshalBencodeStream decodes the tree in a single pass over the input, iteratively, so that
@@ -61,6 +65,7 @@ func (ft *FileTree) UnmarshalBencodeStream(s *bencode.Stream) error {
 			// A repeated properties key replaces the earlier one rather than
 			// merging into it, as the map-based parser before #46 did.
 			top.tree.File = FileTreeFile{}
+			top.tree.HasProperties = true
 			if err := s.Decode(&top.tree.File); err != nil {
 				return err
 			}
