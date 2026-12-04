@@ -231,7 +231,8 @@ func TestDeliveryFailingFollowsTheOutage(t *testing.T) {
 	}
 }
 
-// The #70 summary line keeps its exact format and counters.
+// The #70 summary line keeps its format and counters; #89 appends the verify
+// group.
 func TestSummaryLineIsUnchanged(t *testing.T) {
 	r := newRig(t)
 	sink := metadata.NewSinkWithOptions(metadata.SinkOptions{Deadline: time.Second, MaxPeersPerHash: 1, MaxActive: 1})
@@ -253,7 +254,9 @@ func TestSummaryLineIsUnchanged(t *testing.T) {
 		"retrieval succeeded=0 exhausted=0 cancelled=0 failed_connection=0 failed_handshake=0 failed_timeout=0 timeout_connect=0 failed_protocol=0 | " +
 		"enqueue appended=10 duplicate=11 invalid=12 too_large=13 crawl_dropped_queue_full=14 crawl_dropped_shutdown=15 errors=16 | " +
 		"send batches=17 acked=18 quarantined=19 retryable=20 ambiguous=21 unauthorized=22 crawl_send_unrecognised_rejections=23 guard_trips=24 bisections=25 | " +
-		"queue records=0 bytes=0 quarantine records=0 bytes=0 max_bytes=1073741824")
+		"queue records=0 bytes=0 quarantine records=0 bytes=0 max_bytes=1073741824 | " +
+		"verify infohash_mismatch=0 too_deep=0 decode=0 v2_only=0 pieces=0 hybrid_padding_only=0 hybrid_single_file_shape=0 " +
+		"hybrid_empty_node=0 hybrid_files_mismatch=0 hybrid_layout=0 no_files=0 other=0")
 	if got := p.Summary(); got != want {
 		t.Fatalf("summary line changed:\n got %s\nwant %s", got, want)
 	}

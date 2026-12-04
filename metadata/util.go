@@ -27,10 +27,26 @@ var ErrV2OnlyUnsupported = errors.New("bep 52 v2-only metadata is not supported"
 // uint64.
 var ErrTotalSizeOverflow = errors.New("total file size overflows uint64")
 
+// Verification failures the crawler counts apart (see verifyRejection).
+var (
+	errInfohashMismatch = errors.New("infohash mismatch")
+	errPiecesLength     = errors.New("pieces has invalid length")
+	errZeroPieceLength  = errors.New("zero piece length")
+	errPieceCount       = errors.New("piece count and file lengths are at odds")
+	errNoFiles          = errors.New("no files would be persisted")
+)
+
+// decodeError marks metadata the bencode decoder refused; it reads as the
+// decoder's own error.
+type decodeError struct{ err error }
+
+func (e decodeError) Error() string { return e.err.Error() }
+func (e decodeError) Unwrap() error { return e.err }
+
 func totalSize(files []persistence.File) (uint64, error) {
 	var totalSize uint64
 	if len(files) == 0 {
-		return 0, errors.New("no files would be persisted")
+		return 0, errNoFiles
 	}
 
 	for _, file := range files {
@@ -69,7 +85,7 @@ func unmarshalMetainfo(metadata []byte) (info *metainfo.Info, err error) {
 	info = new(metainfo.Info)
 	err = bencode.Unmarshal(metadata, info)
 	if err != nil {
-		info = nil
+		info, err = nil, decodeError{err}
 		return
 	}
 
@@ -90,10 +106,10 @@ func validateInfo(info *metainfo.Info) error {
 		return ErrV2OnlyUnsupported
 	}
 	if len(info.Pieces)%20 != 0 {
-		return errors.New("pieces has invalid length")
+		return errPiecesLength
 	}
 	if info.PieceLength == 0 {
-		return errors.New("zero piece length")
+		return errZeroPieceLength
 	}
 	if info.HasV2() {
 		// Hybrid (v1 fields + v2 tree): the v1 layer is authoritative for
@@ -102,7 +118,7 @@ func validateInfo(info *metainfo.Info) error {
 		return validateHybrid(info)
 	}
 	if int((info.TotalLength()+info.PieceLength-1)/info.PieceLength) != info.NumPieces() {
-		return errors.New("piece count and file lengths are at odds")
+		return errPieceCount
 	}
 	return nil
 }
@@ -148,7 +164,7 @@ func extractFiles(info *metainfo.Info) (files []persistence.File) {
 func extractMetadata(meta []byte, infohash [20]byte, discovery time.Time) (*Metadata, error) {
 	sha1Sum := sha1.Sum(meta)
 	if !bytes.Equal(sha1Sum[:], infohash[:]) {
-		return nil, errors.New("infohash mismatch")
+		return nil, errInfohashMismatch
 	}
 
 	info, err := unmarshalMetainfo(meta)

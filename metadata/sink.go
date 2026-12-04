@@ -267,6 +267,7 @@ func (ms *Sink) run(infoHash [20]byte, token uint64, peer net.TCPAddr) {
 			break
 		}
 		ms.outcomes.attempt(f)
+		ms.outcomes.verification(f, failure)
 		ms.emit(RetrievalEvent{Outcome: OutcomeAttemptFailed, Failure: f, Attempts: attempts, Elapsed: elapsed})
 		next = ms.incomingInfoHashes.pop(infoHash, token)
 	}

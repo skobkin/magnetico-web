@@ -5,10 +5,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/skobkin/magnetico-web/bencode"
 	"github.com/skobkin/magnetico-web/internal/netpolicy"
 	"github.com/skobkin/magnetico-web/metadata/btconn"
 )
@@ -198,12 +200,92 @@ type RetrievalStats struct {
 	// TimeoutConnect is the part of Timeout that ended before the TCP
 	// connection was established (stage connect). It is included in Timeout.
 	TimeoutConnect uint64
+
+	// Verify splits the attempts that failed verification by reason.
+	Verify VerifyRejections
+}
+
+// VerifyRejections counts the attempts whose metadata was transferred and then
+// refused, by reason (#89). They are attempts, not hashes: the same bad
+// metadata fetched from several peers counts once for each.
+type VerifyRejections struct {
+	InfohashMismatch uint64 // the bytes are not those of the info hash
+	TooDeep          uint64 // nesting deeper than MaxNestingDepth
+	Decode           uint64 // not a decodable info dictionary
+	V2Only           uint64 // BEP 52 without a v1 layer
+	Pieces           uint64 // pieces, piece length and file lengths at odds
+
+	HybridPaddingOnly     uint64
+	HybridSingleFileShape uint64
+	HybridEmptyNode       uint64
+	HybridFilesMismatch   uint64
+	HybridLayout          uint64
+
+	NoFiles uint64 // nothing left to persist
+	Other   uint64
+}
+
+// count adds the rejection err stands for.
+func (v *VerifyRejections) count(err error) {
+	var (
+		mismatch *hybridMismatchError
+		decode   decodeError
+	)
+	switch {
+	case errors.Is(err, errInfohashMismatch):
+		v.InfohashMismatch++
+	case errors.Is(err, bencode.ErrNestingTooDeep):
+		v.TooDeep++
+	case errors.As(err, &decode):
+		v.Decode++
+	case errors.Is(err, ErrV2OnlyUnsupported):
+		v.V2Only++
+	case errors.Is(err, errPiecesLength), errors.Is(err, errZeroPieceLength), errors.Is(err, errPieceCount):
+		v.Pieces++
+	case errors.As(err, &mismatch):
+		switch mismatch.reason {
+		case hybridPaddingOnly:
+			v.HybridPaddingOnly++
+		case hybridSingleFileShape:
+			v.HybridSingleFileShape++
+		case hybridEmptyNode:
+			v.HybridEmptyNode++
+		case hybridFilesMismatch:
+			v.HybridFilesMismatch++
+		case hybridLayout:
+			v.HybridLayout++
+		}
+	case errors.Is(err, errNoFiles):
+		v.NoFiles++
+	default:
+		v.Other++
+	}
 }
 
 type retrievalCounters struct {
 	succeeded, exhausted, cancelled          atomic.Uint64
 	connection, handshake, timeout, protocol atomic.Uint64
 	timeoutConnect                           atomic.Uint64
+
+	verifyMu sync.Mutex
+	verify   VerifyRejections
+}
+
+// verification counts the reason of an attempt that failed verification; err is
+// the failure f classifies.
+func (c *retrievalCounters) verification(f AttemptFailure, err error) {
+	if f.Stage != StageVerify || f.Kind != FailureProtocol {
+		return
+	}
+	c.verifyMu.Lock()
+	defer c.verifyMu.Unlock()
+	c.verify.count(err)
+}
+
+func (c *retrievalCounters) rejections() VerifyRejections {
+	c.verifyMu.Lock()
+	defer c.verifyMu.Unlock()
+	return c.verify
 }
 
 func (c *retrievalCounters) attempt(f AttemptFailure) {
@@ -224,6 +306,7 @@ func (c *retrievalCounters) attempt(f AttemptFailure) {
 
 func (c *retrievalCounters) snapshot() RetrievalStats {
 	return RetrievalStats{
+		Verify:    c.rejections(),
 		Succeeded: c.succeeded.Load(), Exhausted: c.exhausted.Load(), Cancelled: c.cancelled.Load(),
 		Connection: c.connection.Load(), Handshake: c.handshake.Load(),
 		Timeout: c.timeout.Load(), Protocol: c.protocol.Load(),

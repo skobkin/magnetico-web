@@ -537,6 +537,14 @@ file as it reaches it, stopping at the first mismatch: O(nodes) time, no per-fil
 252-level, 10 MiB tree: 5.3 s and ~2 GiB peak before, ~0.4 s and ~134 MiB after). Only the bencode
 decoder still recurses per level, and `CheckDepth(b, 256)` stays for it.
 
+*Amendment (#89, 0.9.0, **[APPROVED by the owner, 2026-12-04]**):* the hybrid check follows BEP 52
+strictly. Metadata is refused when: a v1 `files` list holds no real (non-padding) file; a single-file
+hybrid's v2 tree is not exactly one file at `name` (or `name.utf-8`) with the v1 length, a tree that is
+itself the file included; or the walk meets a node that has neither the `""` properties entry nor
+children. The decoder records the presence of that entry. Every verification failure is counted by
+reason, as attempts, in the `verify` group of the crawl summary line; no protocol, telemetry key or
+schema changed (persisting the counts is #104).
+
 ## 10. Configuration
 
 All operational configuration is available through environment variables (Docker-first); YAML stays

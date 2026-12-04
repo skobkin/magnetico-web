@@ -99,7 +99,7 @@ func validateHybrid(info *metainfo.Info) error {
 		expected = (total-1)/info.PieceLength + 1
 	}
 	if expected != int64(len(info.Pieces)/20) {
-		return errors.New("piece count and v1 file lengths are at odds")
+		return fmt.Errorf("hybrid v1 layer: %w", errPieceCount)
 	}
 
 	return validateHybridTree(info)
