@@ -27,7 +27,7 @@ var ErrV2OnlyUnsupported = errors.New("bep 52 v2-only metadata is not supported"
 // uint64.
 var ErrTotalSizeOverflow = errors.New("total file size overflows uint64")
 
-// Verification failures the crawler counts apart (see verifyRejection).
+// Verification failures the crawler counts apart (see VerifyRejections).
 var (
 	errInfohashMismatch = errors.New("infohash mismatch")
 	errPiecesLength     = errors.New("pieces has invalid length")
