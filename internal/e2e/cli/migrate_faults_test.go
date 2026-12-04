@@ -1136,7 +1136,8 @@ func waitFaultSourceReady(t *testing.T, name string, timeout time.Duration) {
 }
 
 // startFaultPostgresContainer starts a dedicated disposable postgres:17
-// container (removed on cleanup) and returns its name and source DSN.
+// container (removed on cleanup, with the anonymous data volume the image
+// declares) and returns its name and source DSN.
 func startFaultPostgresContainer(t *testing.T) (string, string) {
 	t.Helper()
 	name := "magnetico-04d-f6-" + faultRandHex(t, 6)
@@ -1148,7 +1149,7 @@ func startFaultPostgresContainer(t *testing.T) (string, string) {
 	}
 	t.Logf("%s: started container %s", faultTS(), name)
 	t.Cleanup(func() {
-		if o, err := exec.Command("docker", "rm", "-f", name).CombinedOutput(); err != nil {
+		if o, err := exec.Command("docker", "rm", "-f", "-v", name).CombinedOutput(); err != nil {
 			t.Logf("cleanup docker rm %s: %v: %s", name, err, o)
 		}
 	})
