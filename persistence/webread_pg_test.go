@@ -270,8 +270,11 @@ func TestSearchKeysetWalksAllSortsAndDirections(t *testing.T) {
 	for _, sort := range []SortKey{SortDiscovered, SortSize, SortName} {
 		for _, desc := range []bool{false, true} {
 			for _, byID := range []bool{false, true} {
-				for _, expanded := range []bool{false, true} {
-					t.Run(fmt.Sprintf("sort%d/desc=%v/byID=%v/expanded=%v", sort, desc, byID, expanded), func(t *testing.T) {
+				for _, form := range []searchForm{searchRowValue, searchExpanded, searchUnordered} {
+					if form == searchUnordered && sort == SortName {
+						continue // the sort by name has no such form
+					}
+					t.Run(fmt.Sprintf("sort%d/desc=%v/byID=%v/form=%d", sort, desc, byID, form), func(t *testing.T) {
 						ref := e.referenceOrder(t, sort, desc)
 						base := SearchSpec{Terms: []string{"item"}, Sort: sort, Desc: desc, Limit: page}
 
@@ -281,7 +284,7 @@ func TestSearchKeysetWalksAllSortsAndDirections(t *testing.T) {
 						for n := 0; ; n++ {
 							spec := base
 							spec.After = after
-							p, err := e.r.searchTorrents(ctx, spec, expanded)
+							p, err := e.r.searchTorrents(ctx, spec, form)
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -307,7 +310,7 @@ func TestSearchKeysetWalksAllSortsAndDirections(t *testing.T) {
 							spec := base
 							spec.Backward = true
 							spec.After = anchorOf(sort, cur[0], byID)
-							p, err := e.r.searchTorrents(ctx, spec, expanded)
+							p, err := e.r.searchTorrents(ctx, spec, form)
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -325,17 +328,17 @@ func TestSearchKeysetWalksAllSortsAndDirections(t *testing.T) {
 						}
 
 						// Return trip: page 1 → next → page 2 → previous == page 1 → next == page 2.
-						p1, _ := e.r.searchTorrents(ctx, base, expanded)
+						p1, _ := e.r.searchTorrents(ctx, base, form)
 						if !p1.Extra {
 							t.Fatal("page 1 must have more")
 						}
 						s2 := base
 						s2.After = anchorOf(sort, p1.Items[len(p1.Items)-1], byID)
-						p2, _ := e.r.searchTorrents(ctx, s2, expanded)
+						p2, _ := e.r.searchTorrents(ctx, s2, form)
 						sb := base
 						sb.Backward = true
 						sb.After = anchorOf(sort, p2.Items[0], byID)
-						pb, err := e.r.searchTorrents(ctx, sb, expanded)
+						pb, err := e.r.searchTorrents(ctx, sb, form)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -344,7 +347,7 @@ func TestSearchKeysetWalksAllSortsAndDirections(t *testing.T) {
 						}
 						s2b := base
 						s2b.After = anchorOf(sort, pb.Items[len(pb.Items)-1], byID)
-						p2b, _ := e.r.searchTorrents(ctx, s2b, expanded)
+						p2b, _ := e.r.searchTorrents(ctx, s2b, form)
 						if !slices.Equal(ids(p2b.Items), ids(p2.Items)) {
 							t.Fatalf("next after the return trip differs from page 2")
 						}
@@ -421,6 +424,12 @@ func waitingSearchBackends(t *testing.T, dsn string) int {
 }
 
 func TestSearchStatementTimeoutFiresBeforeTheContext(t *testing.T) {
+	for name, terms := range map[string][]string{"no words": nil, "with a word": {"xxx"}} {
+		t.Run(name, func(t *testing.T) { testSearchStatementTimeout(t, SearchSpec{Terms: terms, Limit: 10}) })
+	}
+}
+
+func testSearchStatementTimeout(t *testing.T, spec SearchSpec) {
 	e := newReaderEnv(t)
 	e.seed(t, "x", 1, 1, 1)
 	release := lockTorrents(t, e.dsn)
@@ -429,7 +438,7 @@ func TestSearchStatementTimeoutFiresBeforeTheContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	start := time.Now()
-	_, err := e.r.SearchTorrents(ctx, SearchSpec{Limit: 10})
+	_, err := e.r.SearchTorrents(ctx, spec)
 	took := time.Since(start)
 	if !errors.Is(err, ErrStatementTimeout) {
 		t.Fatalf("got %v, want ErrStatementTimeout (server-side timeout before the context deadline)", err)
@@ -448,6 +457,12 @@ func TestSearchStatementTimeoutFiresBeforeTheContext(t *testing.T) {
 }
 
 func TestSearchCancellationEndsTheBackendAndPoolRecovers(t *testing.T) {
+	for name, terms := range map[string][]string{"no words": nil, "with a word": {"xxx"}} {
+		t.Run(name, func(t *testing.T) { testSearchCancellation(t, SearchSpec{Terms: terms, Limit: 10}) })
+	}
+}
+
+func testSearchCancellation(t *testing.T, spec SearchSpec) {
 	e := newReaderEnv(t)
 	e.seed(t, "x", 1, 1, 1)
 	release := lockTorrents(t, e.dsn)
@@ -456,7 +471,7 @@ func TestSearchCancellationEndsTheBackendAndPoolRecovers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	errc := make(chan error, 1)
 	go func() {
-		_, err := e.r.SearchTorrents(ctx, SearchSpec{Limit: 10})
+		_, err := e.r.SearchTorrents(ctx, spec)
 		errc <- err
 	}()
 	deadline := time.Now().Add(10 * time.Second)

@@ -350,6 +350,8 @@ Commands MUST NOT print secrets other than the single link or token they were as
 
 6.2.6 **Indexes.** No new index is added to support search or listing without (a) query-plan and load measurements on a disposable realistic dataset showing a proven gain, and (b) owner approval, because indexes cost storage and the PHP version did not have them **[APPROVED policy]**. Existing indexes are used as they are.
 
+6.2.7 **Word combinations the ordered index cannot serve (#57) [APPROVED by the owner, 2026-12-05].** A search with at least one word, sorted by `discovered` or `size`, first runs with the ordered index available for at most 50 ms. If that is not enough, it runs again with the sort columns written as expressions, so that the matches come from the trigram index and are then sorted. Both statements are sent unnamed, so PostgreSQL plans them for the actual words each time instead of switching to a generic plan after repeated use. Both return the same rows in the same order; keyset pagination, `LIMIT n+1` and the absence of `COUNT(*)` and `OFFSET` are unchanged; each statement's timeout stays below the remaining request deadline; a request without time left for the 50 ms walk and a statement after it runs once. No index, schema or setting changes. This does not bound every search: see `docs/wip/57-search-rare-pairs-report.md`.
+
 ### 6.3 Ordering and pagination
 
 6.3.1 Sorts: `discovered` (default, descending), `size`, `name` (only with a query). Every sort uses `id` as a tie-breaker so ordering is deterministic. Unknown values fall back to the default.
@@ -731,3 +733,7 @@ W8 implements `magnetico migrate users` exactly as designed in `docs/wip/07H-use
 ### 14.13 Revision 12 (#99: callouts and the unverified-email warning)
 
 §4.9.7, §6.1, §6.1.2, §11.1 and §14.3 are updated and §11.5 and §11.6 are new: one callout element replaces the page-level and contextual notices (in-form validation errors stay as they were); a signed-in user with a stored, unverified address sees a non-dismissible warning when SMTP is configured, with actions to send the verification email or to remove the address; the account page accepts `open=remove-email`; and the administrator overview shows read-only diagnostics as dismissible callouts, the first being that SMTP is not configured (#100; further checks: #101). There is no schema, grant or API change, and the account page text of §14.9 is unchanged. Plan: [`docs/wip/99-unverified-email-warning-plan.md`](../wip/99-unverified-email-warning-plan.md).
+
+### 14.14 Revision 13 (#57: search of word combinations that rarely occur together) **[APPROVED by the owner, 2026-12-05]**
+
+§6.2.7 is new: date- and size-sorted word searches run under a 50 ms budget with the ordered index available and, when that ends, again from the trigram index. Before this revision such a search for two common words that rarely occur together read the whole table and took seconds.

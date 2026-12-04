@@ -54,6 +54,13 @@ const (
 	noDeadlineTimeout = 60 * time.Second
 )
 
+// searchWalkBudget is how long a date- or size-ordered name search may walk the
+// ordered index before it is run again without one (#57). The walk finds common
+// words within milliseconds; for words that rarely occur together, which the
+// planner cannot foresee, it reads the whole table where the trigram index
+// answers in milliseconds.
+const searchWalkBudget = 50 * time.Millisecond
+
 // StatementTimeout derives the PostgreSQL statement_timeout from the time
 // remaining before the request deadline. ok is false when too little remains to
 // start a statement; otherwise the result is positive and strictly below
@@ -68,14 +75,15 @@ func StatementTimeout(remaining time.Duration) (d time.Duration, ok bool) {
 
 // Reader is the read-only torrent query surface of the web service.
 type Reader struct {
-	pool   *pgxpool.Pool
-	limits codec.Limits
-	now    func() time.Time
+	pool       *pgxpool.Pool
+	limits     codec.Limits
+	now        func() time.Time
+	walkBudget time.Duration
 }
 
 // NewReader returns a Reader over a caller-owned pool (the caller closes it).
 func NewReader(pool *pgxpool.Pool, limits codec.Limits) *Reader {
-	return &Reader{pool: pool, limits: limits, now: time.Now}
+	return &Reader{pool: pool, limits: limits, now: time.Now, walkBudget: searchWalkBudget}
 }
 
 // readTx runs fn in a READ ONLY transaction with a statement_timeout strictly
@@ -99,7 +107,7 @@ func (r *Reader) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 	if !ok {
 		return fmt.Errorf("%w: %w", ErrBudgetExhausted, context.DeadlineExceeded)
 	}
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = "+strconv.FormatInt(st.Milliseconds(), 10)); err != nil {
+	if err := setStatementTimeout(ctx, tx, st); err != nil {
 		return r.classify(ctx, err)
 	}
 	if err := fn(tx); err != nil {
@@ -109,6 +117,12 @@ func (r *Reader) readTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
 		return r.classify(ctx, err)
 	}
 	return nil
+}
+
+// setStatementTimeout bounds the following statements of the transaction.
+func setStatementTimeout(ctx context.Context, tx pgx.Tx, d time.Duration) error {
+	_, err := tx.Exec(ctx, "SET LOCAL statement_timeout = "+strconv.FormatInt(d.Milliseconds(), 10))
+	return err
 }
 
 func (r *Reader) remaining(ctx context.Context) time.Duration {
@@ -400,17 +414,31 @@ func (s SortKey) column() (string, bool) {
 
 func validSearchText(s string) bool { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
 
+// searchForm selects how a search statement is written. Every form returns the
+// same rows in the same order.
+type searchForm int
+
+const (
+	// searchRowValue compares the keyset as a row value; an ordered index can
+	// serve it. This is the form the service runs first.
+	searchRowValue searchForm = iota
+	// searchExpanded is the OR-expanded keyset predicate (measured in the S1
+	// EXPLAIN review).
+	searchExpanded
+	// searchUnordered writes the sort columns as expressions, so that no
+	// ordered index applies and the matches come from the trigram index.
+	searchUnordered
+)
+
 // BuildSearchSQL renders the keyset query for spec with a resolved (value)
 // anchor. All user data are bind parameters; the SQL text depends only on the
 // term count, sort, effective direction and whether an anchor is present. It
 // contains no COUNT and no OFFSET.
 func BuildSearchSQL(spec SearchSpec) (string, []any, error) {
-	return buildSearchSQL(spec, false)
+	return buildSearchSQL(spec, searchRowValue)
 }
 
-// buildSearchSQL: expanded selects the OR-expanded keyset predicate instead of
-// the row-value comparison (measured in the S1 EXPLAIN review).
-func buildSearchSQL(spec SearchSpec, expanded bool) (string, []any, error) {
+func buildSearchSQL(spec SearchSpec, form searchForm) (string, []any, error) {
 	col, ok := spec.Sort.column()
 	if !ok || spec.Limit < 1 || spec.Limit > MaxSearchLimit || len(spec.Terms) > MaxSearchTerms {
 		return "", nil, ErrInvalidSearch
@@ -429,6 +457,14 @@ func buildSearchSQL(spec SearchSpec, expanded bool) (string, []any, error) {
 	if effDesc {
 		dir, op = "DESC", "<"
 	}
+	idCol := "id"
+	if form == searchUnordered {
+		// The sort by name is never run in this form: text has no "+ 0".
+		if spec.Sort == SortName {
+			return "", nil, ErrInvalidSearch
+		}
+		col, idCol = col+" + 0", "id + 0"
+	}
 	if a := spec.After; a != nil {
 		var key any
 		if spec.Sort == SortName {
@@ -441,10 +477,10 @@ func buildSearchSQL(spec SearchSpec, expanded bool) (string, []any, error) {
 		}
 		args = append(args, key, a.ID)
 		k, i := len(args)-1, len(args)
-		if expanded {
-			where = append(where, fmt.Sprintf("(%s %s $%d OR (%s = $%d AND id %s $%d))", col, op, k, col, k, op, i))
+		if form == searchExpanded {
+			where = append(where, fmt.Sprintf("(%s %s $%d OR (%s = $%d AND %s %s $%d))", col, op, k, col, k, idCol, op, i))
 		} else {
-			where = append(where, fmt.Sprintf("(%s, id) %s ($%d, $%d)", col, op, k, i))
+			where = append(where, fmt.Sprintf("(%s, %s) %s ($%d, $%d)", col, idCol, op, k, i))
 		}
 	}
 	var b strings.Builder
@@ -453,16 +489,16 @@ func buildSearchSQL(spec SearchSpec, expanded bool) (string, []any, error) {
 		b.WriteString(" WHERE " + strings.Join(where, " AND "))
 	}
 	args = append(args, int64(spec.Limit)+1)
-	fmt.Fprintf(&b, " ORDER BY %s %s, id %s LIMIT $%d", col, dir, dir, len(args))
+	fmt.Fprintf(&b, " ORDER BY %s %s, %s %s LIMIT $%d", col, dir, idCol, dir, len(args))
 	return b.String(), args, nil
 }
 
 // SearchTorrents runs one keyset page. Rows are returned in display order.
 func (r *Reader) SearchTorrents(ctx context.Context, spec SearchSpec) (SearchPage, error) {
-	return r.searchTorrents(ctx, spec, false)
+	return r.searchTorrents(ctx, spec, searchRowValue)
 }
 
-func (r *Reader) searchTorrents(ctx context.Context, spec SearchSpec, expanded bool) (SearchPage, error) {
+func (r *Reader) searchTorrents(ctx context.Context, spec SearchSpec, form searchForm) (SearchPage, error) {
 	var page SearchPage
 	err := r.readTx(ctx, func(tx pgx.Tx) error {
 		if a := spec.After; a != nil && a.ByID {
@@ -484,24 +520,17 @@ func (r *Reader) searchTorrents(ctx context.Context, spec SearchSpec, expanded b
 			}
 			spec.After = &resolved
 		}
-		sql, args, err := buildSearchSQL(spec, expanded)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, sql, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
 		var items []Torrent
-		for rows.Next() {
-			var t Torrent
-			if err := rows.Scan(&t.ID, &t.InfoHash, &t.Name, &t.TotalSize, &t.DiscoveredOn, &t.FileCount); err != nil {
-				return err
-			}
-			items = append(items, t)
+		var err error
+		// Only these searches can be left walking an ordered index and
+		// filtering row by row: the sort by name sorts its matches, and an
+		// empty query filters nothing.
+		if form == searchRowValue && spec.Sort != SortName && len(spec.Terms) > 0 {
+			items, err = r.walkOrFallBack(ctx, tx, spec)
+		} else {
+			items, err = querySearch(ctx, tx, spec, form)
 		}
-		if err := rows.Err(); err != nil {
+		if err != nil {
 			return err
 		}
 		if len(items) > spec.Limit {
@@ -517,4 +546,70 @@ func (r *Reader) searchTorrents(ctx context.Context, spec SearchSpec, expanded b
 		return nil
 	})
 	return page, err
+}
+
+// querySearch runs one search statement.
+func querySearch(ctx context.Context, tx pgx.Tx, spec SearchSpec, form searchForm) ([]Torrent, error) {
+	sql, args, err := buildSearchSQL(spec, form)
+	if err != nil {
+		return nil, err
+	}
+	// A word search that an ordered index can serve is planned for its words
+	// each time, as an unnamed statement: a named one can turn to a generic
+	// plan, which suits neither common nor rare words, and then its speed
+	// depends on what the connection ran before (#57). This mode costs a round
+	// trip for the description and keeps results binary: the one-round-trip
+	// mode returns text, which pgx cannot read for bytea_output = escape.
+	if len(spec.Terms) > 0 && spec.Sort != SortName {
+		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
+	}
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Torrent
+	for rows.Next() {
+		t, err := scanTorrent(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, t)
+	}
+	return items, rows.Err()
+}
+
+// walkOrFallBack runs the search with the ordered index available for at most
+// walkBudget, in a savepoint, and runs it again without one if the budget ends
+// it. A request without time for the walk and a statement after it runs the
+// search once.
+func (r *Reader) walkOrFallBack(ctx context.Context, tx pgx.Tx, spec SearchSpec) ([]Torrent, error) {
+	if _, ok := StatementTimeout(r.remaining(ctx) - r.walkBudget); !ok {
+		return querySearch(ctx, tx, spec, searchRowValue)
+	}
+	walk, err := tx.Begin(ctx) // SAVEPOINT
+	if err != nil {
+		return nil, err
+	}
+	if err := setStatementTimeout(ctx, walk, r.walkBudget); err != nil {
+		return nil, err
+	}
+	items, walkErr := querySearch(ctx, walk, spec, searchRowValue)
+	// The savepoint is rolled back either way: it read only, and this restores
+	// the transaction's statement_timeout (after an error, the transaction too).
+	if err := walk.Rollback(ctx); err != nil {
+		return nil, errors.Join(walkErr, err)
+	}
+	var pe *pgconn.PgError
+	if !errors.As(walkErr, &pe) || pe.Code != "57014" || ctx.Err() != nil {
+		return items, walkErr
+	}
+	st, ok := StatementTimeout(r.remaining(ctx))
+	if !ok {
+		return nil, fmt.Errorf("%w: %w", ErrBudgetExhausted, context.DeadlineExceeded)
+	}
+	if err := setStatementTimeout(ctx, tx, st); err != nil {
+		return nil, err
+	}
+	return querySearch(ctx, tx, spec, searchUnordered)
 }

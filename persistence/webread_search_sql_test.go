@@ -33,14 +33,15 @@ func (r *sqlRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEn
 func (r *sqlRecorder) reset() { r.mu.Lock(); r.sqls, r.args = nil, nil; r.mu.Unlock() }
 
 // payload returns the statements of the call that are not transaction control
-// (BEGIN, COMMIT, ROLLBACK, SET LOCAL statement_timeout): the statements that
-// read data.
+// (BEGIN, COMMIT, ROLLBACK, savepoints, SET LOCAL statement_timeout): the
+// statements that read data.
 func (r *sqlRecorder) payload() (sqls []string, args [][]any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i, s := range r.sqls {
 		u := strings.ToUpper(strings.TrimSpace(s))
-		if u == "BEGIN" || strings.HasPrefix(u, "BEGIN ") || u == "COMMIT" || u == "ROLLBACK" || strings.HasPrefix(u, "SET LOCAL STATEMENT_TIMEOUT") {
+		if u == "BEGIN" || strings.HasPrefix(u, "BEGIN ") || u == "COMMIT" || u == "ROLLBACK" || strings.HasPrefix(u, "SET LOCAL STATEMENT_TIMEOUT") ||
+			strings.HasPrefix(u, "SAVEPOINT ") || strings.HasPrefix(u, "ROLLBACK TO SAVEPOINT ") {
 			continue
 		}
 		sqls = append(sqls, s)

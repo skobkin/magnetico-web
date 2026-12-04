@@ -151,11 +151,12 @@ func TestMeasureSearchPlans(t *testing.T) {
 		return b.String()
 	}
 	for _, cs := range cases {
-		for _, expanded := range []bool{false, true} {
+		for _, searched := range []searchForm{searchRowValue, searchExpanded} {
+			expanded := searched == searchExpanded
 			if cs.spec.After == nil && expanded {
 				continue
 			}
-			sql, args, err := buildSearchSQL(cs.spec, expanded)
+			sql, args, err := buildSearchSQL(cs.spec, searched)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -185,7 +186,7 @@ func TestMeasureSearchPlans(t *testing.T) {
 	}
 	defer conn.Close(ctx)
 	for _, cs := range []c{cases[1], cases[5]} {
-		sql, args, _ := buildSearchSQL(cs.spec, false)
+		sql, args, _ := buildSearchSQL(cs.spec, searchRowValue)
 		name := "gp_" + strings.Fields(cs.name)[0]
 		if _, err := conn.Prepare(ctx, name, sql); err != nil {
 			t.Fatal(err)

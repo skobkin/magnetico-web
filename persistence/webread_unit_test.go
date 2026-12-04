@@ -72,12 +72,15 @@ func TestBuildSearchSQLShape(t *testing.T) {
 		for _, desc := range []bool{false, true} {
 			for _, back := range []bool{false, true} {
 				for _, after := range []bool{false, true} {
-					for _, expanded := range []bool{false, true} {
+					for _, form := range []searchForm{searchRowValue, searchExpanded, searchUnordered} {
+						if form == searchUnordered && sort == SortName {
+							continue
+						}
 						spec := SearchSpec{Terms: terms, Sort: sort, Desc: desc, Backward: back, Limit: 50}
 						if after {
 							spec.After = &Anchor{ID: 7, Int: 99, Name: "n"}
 						}
-						sql, args, err := buildSearchSQL(spec, expanded)
+						sql, args, err := buildSearchSQL(spec, form)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -108,7 +111,11 @@ func TestBuildSearchSQLShape(t *testing.T) {
 						effDesc := desc != back
 						wantDir := map[bool]string{true: "DESC", false: "ASC"}[effDesc]
 						col, _ := sort.column()
-						if !strings.Contains(sql, fmt.Sprintf("ORDER BY %s %s, id %s", col, wantDir, wantDir)) {
+						idCol := "id"
+						if form == searchUnordered {
+							col, idCol = col+" + 0", "id + 0"
+						}
+						if !strings.Contains(sql, fmt.Sprintf("ORDER BY %s %s, %s %s", col, wantDir, idCol, wantDir)) {
 							t.Errorf("ordering wrong for desc=%v back=%v: %q", desc, back, sql)
 						}
 						wantOp := map[bool]string{true: "<", false: ">"}[effDesc]
