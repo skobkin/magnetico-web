@@ -1,0 +1,41 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%ubuntu%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1390.11..1390.23 rows=51 width=97) (actual time=4.584..4.589 rows=51 loops=1)
+  Buffers: shared hit=23 read=512
+  ->  Sort  (cost=1390.11..1390.97 rows=346 width=97) (actual time=4.583..4.585 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: top-N heapsort  Memory: 39kB
+        Buffers: shared hit=23 read=512
+        ->  Bitmap Heap Scan on torrents  (cost=74.87..1378.56 rows=346 width=97) (actual time=0.837..4.502 rows=485 loops=1)
+              Recheck Cond: (name ~~* '%ubuntu%'::text)
+              Heap Blocks: exact=483
+              Buffers: shared hit=17 read=512
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..74.79 rows=346 width=0) (actual time=0.798..0.799 rows=485 loops=1)
+                    Index Cond: (name ~~* '%ubuntu%'::text)
+                    Buffers: shared hit=17 read=29
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.921 ms
+Execution Time: 4.668 ms
+
+---- warm3 ----
+Limit  (cost=1390.11..1390.23 rows=51 width=97) (actual time=1.426..1.431 rows=51 loops=1)
+  Buffers: shared hit=535
+  ->  Sort  (cost=1390.11..1390.97 rows=346 width=97) (actual time=1.425..1.427 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: top-N heapsort  Memory: 39kB
+        Buffers: shared hit=535
+        ->  Bitmap Heap Scan on torrents  (cost=74.87..1378.56 rows=346 width=97) (actual time=0.653..1.354 rows=485 loops=1)
+              Recheck Cond: (name ~~* '%ubuntu%'::text)
+              Heap Blocks: exact=483
+              Buffers: shared hit=529
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..74.79 rows=346 width=0) (actual time=0.623..0.623 rows=485 loops=1)
+                    Index Cond: (name ~~* '%ubuntu%'::text)
+                    Buffers: shared hit=46
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.703 ms
+Execution Time: 1.487 ms

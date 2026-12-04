@@ -1,0 +1,37 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%dvdrip%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=5.46..219.57 rows=51 width=97) (actual time=2.976..4.827 rows=51 loops=1)
+  Buffers: shared hit=262
+  ->  Incremental Sort  (cost=5.46..146775.26 rows=34959 width=97) (actual time=2.975..4.823 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=262
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..145411.44 rows=34959 width=97) (actual time=0.104..4.789 rows=52 loops=1)
+              Filter: (name ~~* '%dvdrip%'::text)
+              Rows Removed by Filter: 8836
+              Buffers: shared hit=253
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.856 ms
+Execution Time: 4.846 ms
+
+---- warm3 ----
+Limit  (cost=5.46..219.57 rows=51 width=97) (actual time=3.098..4.990 rows=51 loops=1)
+  Buffers: shared hit=262
+  ->  Incremental Sort  (cost=5.46..146775.26 rows=34959 width=97) (actual time=3.097..4.986 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=262
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..145411.44 rows=34959 width=97) (actual time=0.105..4.954 rows=52 loops=1)
+              Filter: (name ~~* '%dvdrip%'::text)
+              Rows Removed by Filter: 8836
+              Buffers: shared hit=253
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.743 ms
+Execution Time: 5.008 ms

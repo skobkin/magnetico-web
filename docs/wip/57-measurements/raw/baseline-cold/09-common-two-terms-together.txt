@@ -1,0 +1,37 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%1080p%' AND name ILIKE '%x264%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=8.60..381.51 rows=51 width=97) (actual time=1.500..2.106 rows=51 loops=1)
+  Buffers: shared hit=21 read=64
+  ->  Incremental Sort  (cost=8.60..154936.76 rows=21188 width=97) (actual time=1.499..2.102 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=21 read=64
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..154063.90 rows=21188 width=97) (actual time=0.124..2.056 rows=52 loops=1)
+              Filter: ((name ~~* '%1080p%'::text) AND (name ~~* '%x264%'::text))
+              Rows Removed by Filter: 2702
+              Buffers: shared hit=14 read=62
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.994 ms
+Execution Time: 2.130 ms
+
+---- warm3 ----
+Limit  (cost=8.60..381.51 rows=51 width=97) (actual time=1.239..1.767 rows=51 loops=1)
+  Buffers: shared hit=85
+  ->  Incremental Sort  (cost=8.60..154936.76 rows=21188 width=97) (actual time=1.238..1.764 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=85
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..154063.90 rows=21188 width=97) (actual time=0.040..1.730 rows=52 loops=1)
+              Filter: ((name ~~* '%1080p%'::text) AND (name ~~* '%x264%'::text))
+              Rows Removed by Filter: 2702
+              Buffers: shared hit=76
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.739 ms
+Execution Time: 1.787 ms

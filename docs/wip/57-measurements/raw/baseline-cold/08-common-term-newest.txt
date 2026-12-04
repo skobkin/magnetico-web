@@ -1,0 +1,37 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%1080p%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=2.15..24.76 rows=51 width=97) (actual time=0.190..0.272 rows=51 loops=1)
+  Buffers: shared hit=8 read=13
+  ->  Incremental Sort  (cost=2.15..155030.72 rows=349595 width=97) (actual time=0.189..0.269 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 32kB  Peak Memory: 32kB
+        Buffers: shared hit=8 read=13
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..145411.44 rows=349595 width=97) (actual time=0.033..0.225 rows=52 loops=1)
+              Filter: (name ~~* '%1080p%'::text)
+              Rows Removed by Filter: 224
+              Buffers: shared hit=1 read=11
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.927 ms
+Execution Time: 0.290 ms
+
+---- warm3 ----
+Limit  (cost=2.15..24.76 rows=51 width=97) (actual time=0.145..0.207 rows=51 loops=1)
+  Buffers: shared hit=21
+  ->  Incremental Sort  (cost=2.15..155030.72 rows=349595 width=97) (actual time=0.144..0.204 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 32kB  Peak Memory: 32kB
+        Buffers: shared hit=21
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..145411.44 rows=349595 width=97) (actual time=0.010..0.166 rows=52 loops=1)
+              Filter: (name ~~* '%1080p%'::text)
+              Rows Removed by Filter: 224
+              Buffers: shared hit=12
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.713 ms
+Execution Time: 0.226 ms

@@ -1,0 +1,39 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE (discovered_on, id) > (1640405809, 19770595) ORDER BY discovered_on ASC, id ASC LIMIT 51
+
+---- first ----
+Limit  (cost=1.56..5.70 rows=51 width=97) (actual time=0.076..0.090 rows=51 loops=1)
+  Buffers: shared hit=8 read=6
+  ->  Incremental Sort  (cost=1.56..120305.93 rows=1483891 width=97) (actual time=0.075..0.086 rows=51 loops=1)
+        Sort Key: discovered_on, id
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=8 read=6
+        ->  Index Scan using idx_torrents_discovered_on on torrents  (cost=0.43..69771.75 rows=1483891 width=97) (actual time=0.031..0.042 rows=52 loops=1)
+              Index Cond: (discovered_on >= 1640405809)
+              Filter: (ROW(discovered_on, id) > ROW(1640405809, 19770595))
+              Rows Removed by Filter: 1
+              Buffers: shared read=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=164 read=28
+Planning Time: 0.503 ms
+Execution Time: 0.110 ms
+
+---- warm3 ----
+Limit  (cost=1.56..5.70 rows=51 width=97) (actual time=0.036..0.043 rows=51 loops=1)
+  Buffers: shared hit=14
+  ->  Incremental Sort  (cost=1.56..120305.93 rows=1483891 width=97) (actual time=0.035..0.040 rows=51 loops=1)
+        Sort Key: discovered_on, id
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=14
+        ->  Index Scan using idx_torrents_discovered_on on torrents  (cost=0.43..69771.75 rows=1483891 width=97) (actual time=0.008..0.013 rows=52 loops=1)
+              Index Cond: (discovered_on >= 1640405809)
+              Filter: (ROW(discovered_on, id) > ROW(1640405809, 19770595))
+              Rows Removed by Filter: 1
+              Buffers: shared hit=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=197
+Planning Time: 0.352 ms
+Execution Time: 0.063 ms

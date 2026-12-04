@@ -1,0 +1,39 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE (discovered_on, id) < (1640405809, 19770595) ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1.99..6.21 rows=51 width=97) (actual time=0.065..0.072 rows=51 loops=1)
+  Buffers: shared hit=9 read=5
+  ->  Incremental Sort  (cost=1.99..163790.26 rows=1977056 width=97) (actual time=0.064..0.069 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=9 read=5
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..92954.93 rows=1977056 width=97) (actual time=0.031..0.041 rows=52 loops=1)
+              Index Cond: (discovered_on <= 1640405809)
+              Filter: (ROW(discovered_on, id) < ROW(1640405809, 19770595))
+              Rows Removed by Filter: 1
+              Buffers: shared read=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=168 read=28
+Planning Time: 0.515 ms
+Execution Time: 0.096 ms
+
+---- warm3 ----
+Limit  (cost=1.99..6.21 rows=51 width=97) (actual time=0.032..0.040 rows=51 loops=1)
+  Buffers: shared hit=14
+  ->  Incremental Sort  (cost=1.99..163790.26 rows=1977056 width=97) (actual time=0.031..0.036 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=14
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..92954.93 rows=1977056 width=97) (actual time=0.009..0.013 rows=52 loops=1)
+              Index Cond: (discovered_on <= 1640405809)
+              Filter: (ROW(discovered_on, id) < ROW(1640405809, 19770595))
+              Rows Removed by Filter: 1
+              Buffers: shared hit=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=201
+Planning Time: 0.457 ms
+Execution Time: 0.067 ms

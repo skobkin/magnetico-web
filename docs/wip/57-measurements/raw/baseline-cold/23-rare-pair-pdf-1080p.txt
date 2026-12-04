@@ -1,0 +1,41 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%pdf%' AND name ILIKE '%1080p%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=212.07..212.15 rows=35 width=97) (actual time=9.249..9.250 rows=11 loops=1)
+  Buffers: shared hit=219 read=236
+  ->  Sort  (cost=212.07..212.15 rows=35 width=97) (actual time=9.248..9.249 rows=11 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 28kB
+        Buffers: shared hit=219 read=236
+        ->  Bitmap Heap Scan on torrents  (cost=73.25..211.17 rows=35 width=97) (actual time=9.129..9.226 rows=11 loops=1)
+              Recheck Cond: ((name ~~* '%pdf%'::text) AND (name ~~* '%1080p%'::text))
+              Heap Blocks: exact=11
+              Buffers: shared hit=213 read=236
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..73.24 rows=35 width=0) (actual time=9.113..9.114 rows=11 loops=1)
+                    Index Cond: ((name ~~* '%pdf%'::text) AND (name ~~* '%1080p%'::text))
+                    Buffers: shared hit=213 read=225
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.965 ms
+Execution Time: 9.305 ms
+
+---- warm3 ----
+Limit  (cost=212.07..212.15 rows=35 width=97) (actual time=7.823..7.825 rows=11 loops=1)
+  Buffers: shared hit=455
+  ->  Sort  (cost=212.07..212.15 rows=35 width=97) (actual time=7.822..7.823 rows=11 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 28kB
+        Buffers: shared hit=455
+        ->  Bitmap Heap Scan on torrents  (cost=73.25..211.17 rows=35 width=97) (actual time=7.775..7.803 rows=11 loops=1)
+              Recheck Cond: ((name ~~* '%pdf%'::text) AND (name ~~* '%1080p%'::text))
+              Heap Blocks: exact=11
+              Buffers: shared hit=449
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..73.24 rows=35 width=0) (actual time=7.763..7.764 rows=11 loops=1)
+                    Index Cond: ((name ~~* '%pdf%'::text) AND (name ~~* '%1080p%'::text))
+                    Buffers: shared hit=438
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.771 ms
+Execution Time: 7.874 ms

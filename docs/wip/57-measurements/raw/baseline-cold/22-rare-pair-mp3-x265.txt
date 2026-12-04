@@ -1,0 +1,41 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%mp3%' AND name ILIKE '%x265%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1399.65..1399.78 rows=51 width=97) (actual time=4.583..4.584 rows=7 loops=1)
+  Buffers: shared hit=91 read=102
+  ->  Sort  (cost=1399.65..1400.54 rows=353 width=97) (actual time=4.582..4.583 rows=7 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 26kB
+        Buffers: shared hit=91 read=102
+        ->  Bitmap Heap Scan on torrents  (cost=57.68..1387.88 rows=353 width=97) (actual time=4.506..4.562 rows=7 loops=1)
+              Recheck Cond: ((name ~~* '%mp3%'::text) AND (name ~~* '%x265%'::text))
+              Heap Blocks: exact=7
+              Buffers: shared hit=85 read=102
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..57.60 rows=353 width=0) (actual time=4.492..4.493 rows=7 loops=1)
+                    Index Cond: ((name ~~* '%mp3%'::text) AND (name ~~* '%x265%'::text))
+                    Buffers: shared hit=85 read=95
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.929 ms
+Execution Time: 4.655 ms
+
+---- warm3 ----
+Limit  (cost=1399.65..1399.78 rows=51 width=97) (actual time=3.931..3.933 rows=7 loops=1)
+  Buffers: shared hit=193
+  ->  Sort  (cost=1399.65..1400.54 rows=353 width=97) (actual time=3.930..3.931 rows=7 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 26kB
+        Buffers: shared hit=193
+        ->  Bitmap Heap Scan on torrents  (cost=57.68..1387.88 rows=353 width=97) (actual time=3.900..3.912 rows=7 loops=1)
+              Recheck Cond: ((name ~~* '%mp3%'::text) AND (name ~~* '%x265%'::text))
+              Heap Blocks: exact=7
+              Buffers: shared hit=187
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..57.60 rows=353 width=0) (actual time=3.892..3.892 rows=7 loops=1)
+                    Index Cond: ((name ~~* '%mp3%'::text) AND (name ~~* '%x265%'::text))
+                    Buffers: shared hit=180
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.741 ms
+Execution Time: 3.985 ms

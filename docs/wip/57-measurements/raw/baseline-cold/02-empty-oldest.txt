@@ -1,0 +1,33 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents ORDER BY discovered_on ASC, id ASC LIMIT 51
+
+---- first ----
+Limit  (cost=3.02..7.05 rows=51 width=97) (actual time=0.103..0.108 rows=51 loops=1)
+  Buffers: shared hit=6 read=9
+  ->  Incremental Sort  (cost=3.02..273417.90 rows=3460986 width=97) (actual time=0.102..0.104 rows=51 loops=1)
+        Sort Key: discovered_on, id
+        Presorted Key: discovered_on
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 35kB  Peak Memory: 35kB
+        Buffers: shared hit=6 read=9
+        ->  Index Scan using idx_torrents_discovered_on on torrents  (cost=0.43..136758.97 rows=3460986 width=97) (actual time=0.036..0.045 rows=64 loops=1)
+              Buffers: shared read=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=150 read=32
+Planning Time: 0.476 ms
+Execution Time: 0.128 ms
+
+---- warm3 ----
+Limit  (cost=3.02..7.05 rows=51 width=97) (actual time=0.101..0.105 rows=51 loops=1)
+  Buffers: shared hit=15
+  ->  Incremental Sort  (cost=3.02..273417.90 rows=3460986 width=97) (actual time=0.100..0.102 rows=51 loops=1)
+        Sort Key: discovered_on, id
+        Presorted Key: discovered_on
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 35kB  Peak Memory: 35kB
+        Buffers: shared hit=15
+        ->  Index Scan using idx_torrents_discovered_on on torrents  (cost=0.43..136758.97 rows=3460986 width=97) (actual time=0.012..0.019 rows=64 loops=1)
+              Buffers: shared hit=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=187
+Planning Time: 0.347 ms
+Execution Time: 0.129 ms

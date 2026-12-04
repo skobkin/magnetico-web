@@ -1,0 +1,37 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%1080p%' AND name ILIKE '%x264%' ORDER BY total_size DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=16.17..817.73 rows=51 width=97) (actual time=10.207..14.821 rows=51 loops=1)
+  Buffers: shared hit=5290
+  ->  Incremental Sort  (cost=16.17..333026.79 rows=21188 width=97) (actual time=10.206..14.818 rows=51 loops=1)
+        Sort Key: total_size DESC, id DESC
+        Presorted Key: total_size
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=5290
+        ->  Index Scan Backward using idx_torrents_total_size on torrents  (cost=0.43..332076.02 rows=21188 width=97) (actual time=0.680..14.776 rows=52 loops=1)
+              Filter: ((name ~~* '%1080p%'::text) AND (name ~~* '%x264%'::text))
+              Rows Removed by Filter: 5200
+              Buffers: shared hit=5281
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.793 ms
+Execution Time: 14.844 ms
+
+---- warm3 ----
+Limit  (cost=16.17..817.73 rows=51 width=97) (actual time=10.136..14.452 rows=51 loops=1)
+  Buffers: shared hit=5290
+  ->  Incremental Sort  (cost=16.17..333026.79 rows=21188 width=97) (actual time=10.134..14.448 rows=51 loops=1)
+        Sort Key: total_size DESC, id DESC
+        Presorted Key: total_size
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=5290
+        ->  Index Scan Backward using idx_torrents_total_size on torrents  (cost=0.43..332076.02 rows=21188 width=97) (actual time=0.683..14.410 rows=52 loops=1)
+              Filter: ((name ~~* '%1080p%'::text) AND (name ~~* '%x264%'::text))
+              Rows Removed by Filter: 5200
+              Buffers: shared hit=5281
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.778 ms
+Execution Time: 14.473 ms

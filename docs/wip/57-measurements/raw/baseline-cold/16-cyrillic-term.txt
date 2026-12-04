@@ -1,0 +1,41 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%сезон%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1372.87..1373.00 rows=51 width=97) (actual time=25.105..25.111 rows=51 loops=1)
+  Buffers: shared hit=11 read=3338
+  ->  Sort  (cost=1372.87..1373.74 rows=346 width=97) (actual time=25.104..25.107 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: top-N heapsort  Memory: 44kB
+        Buffers: shared hit=11 read=3338
+        ->  Bitmap Heap Scan on torrents  (cost=57.64..1361.33 rows=346 width=97) (actual time=0.830..24.641 rows=3448 loops=1)
+              Recheck Cond: (name ~~* '%сезон%'::text)
+              Heap Blocks: exact=3322
+              Buffers: shared hit=5 read=3338
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..57.55 rows=346 width=0) (actual time=0.618..0.618 rows=3448 loops=1)
+                    Index Cond: (name ~~* '%сезон%'::text)
+                    Buffers: shared hit=5 read=16
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.871 ms
+Execution Time: 25.195 ms
+
+---- warm3 ----
+Limit  (cost=1372.87..1373.00 rows=51 width=97) (actual time=6.228..6.233 rows=51 loops=1)
+  Buffers: shared hit=3349
+  ->  Sort  (cost=1372.87..1373.74 rows=346 width=97) (actual time=6.227..6.229 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: top-N heapsort  Memory: 44kB
+        Buffers: shared hit=3349
+        ->  Bitmap Heap Scan on torrents  (cost=57.64..1361.33 rows=346 width=97) (actual time=0.755..5.803 rows=3448 loops=1)
+              Recheck Cond: (name ~~* '%сезон%'::text)
+              Heap Blocks: exact=3322
+              Buffers: shared hit=3343
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..57.55 rows=346 width=0) (actual time=0.548..0.548 rows=3448 loops=1)
+                    Index Cond: (name ~~* '%сезон%'::text)
+                    Buffers: shared hit=21
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.680 ms
+Execution Time: 6.303 ms

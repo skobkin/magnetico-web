@@ -1,0 +1,13 @@
+worse: [1080p hevc] sort 0: 106ms -> 212ms
+worse: [1080p hevc] sort 1: 103ms -> 205ms
+worse: [1080p xxx] sort 1: 130ms -> 271ms
+worse: [720p mp4] sort 1: 104ms -> 234ms
+worse: [720p mkv] sort 1: 122ms -> 257ms
+worse: [x265 hevc] sort 0: 124ms -> 230ms
+worse: [x265 hevc] sort 1: 115ms -> 229ms
+worse: [hevc] sort 0: 108ms -> 218ms
+worse: [hevc] sort 1: 102ms -> 207ms
+without fallback: 650 searches, p50 9.6ms, p90 858ms, p99 2.809s, max 5.591s, over 100 ms: 143
+with fallback: 650 searches, p50 9.9ms, p90 147ms, p99 326ms, max 421ms, over 100 ms: 143
+searches made worse (over 1.5x + 10 ms): 9
+walk budget with fallback: 100ms

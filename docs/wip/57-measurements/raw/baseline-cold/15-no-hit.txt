@@ -1,0 +1,39 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%zzqxj%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1372.87..1373.00 rows=51 width=97) (actual time=0.063..0.064 rows=0 loops=1)
+  Buffers: shared hit=10 read=6
+  ->  Sort  (cost=1372.87..1373.74 rows=346 width=97) (actual time=0.062..0.062 rows=0 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=10 read=6
+        ->  Bitmap Heap Scan on torrents  (cost=57.64..1361.33 rows=346 width=97) (actual time=0.048..0.048 rows=0 loops=1)
+              Recheck Cond: (name ~~* '%zzqxj%'::text)
+              Buffers: shared hit=4 read=6
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..57.55 rows=346 width=0) (actual time=0.046..0.046 rows=0 loops=1)
+                    Index Cond: (name ~~* '%zzqxj%'::text)
+                    Buffers: shared hit=4 read=6
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.877 ms
+Execution Time: 0.125 ms
+
+---- warm3 ----
+Limit  (cost=1372.87..1373.00 rows=51 width=97) (actual time=0.032..0.032 rows=0 loops=1)
+  Buffers: shared hit=16
+  ->  Sort  (cost=1372.87..1373.74 rows=346 width=97) (actual time=0.031..0.031 rows=0 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 25kB
+        Buffers: shared hit=16
+        ->  Bitmap Heap Scan on torrents  (cost=57.64..1361.33 rows=346 width=97) (actual time=0.014..0.015 rows=0 loops=1)
+              Recheck Cond: (name ~~* '%zzqxj%'::text)
+              Buffers: shared hit=10
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..57.55 rows=346 width=0) (actual time=0.012..0.012 rows=0 loops=1)
+                    Index Cond: (name ~~* '%zzqxj%'::text)
+                    Buffers: shared hit=10
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.724 ms
+Execution Time: 0.082 ms

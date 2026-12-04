@@ -1,0 +1,39 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE (discovered_on, id) > (1640405809, 19770595) ORDER BY discovered_on ASC, id ASC LIMIT 51
+
+---- first ----
+Limit  (cost=1.56..5.70 rows=51 width=97) (actual time=0.058..0.073 rows=51 loops=1)
+  Buffers: shared hit=14
+  ->  Incremental Sort  (cost=1.56..120305.93 rows=1483891 width=97) (actual time=0.057..0.069 rows=51 loops=1)
+        Sort Key: discovered_on, id
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=14
+        ->  Index Scan using idx_torrents_discovered_on on torrents  (cost=0.43..69771.75 rows=1483891 width=97) (actual time=0.028..0.040 rows=52 loops=1)
+              Index Cond: (discovered_on >= 1640405809)
+              Filter: (ROW(discovered_on, id) > ROW(1640405809, 19770595))
+              Rows Removed by Filter: 1
+              Buffers: shared hit=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=197
+Planning Time: 0.403 ms
+Execution Time: 0.094 ms
+
+---- warm3 ----
+Limit  (cost=1.56..5.70 rows=51 width=97) (actual time=0.058..0.072 rows=51 loops=1)
+  Buffers: shared hit=14
+  ->  Incremental Sort  (cost=1.56..120305.93 rows=1483891 width=97) (actual time=0.057..0.068 rows=51 loops=1)
+        Sort Key: discovered_on, id
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+        Buffers: shared hit=14
+        ->  Index Scan using idx_torrents_discovered_on on torrents  (cost=0.43..69771.75 rows=1483891 width=97) (actual time=0.027..0.039 rows=52 loops=1)
+              Index Cond: (discovered_on >= 1640405809)
+              Filter: (ROW(discovered_on, id) > ROW(1640405809, 19770595))
+              Rows Removed by Filter: 1
+              Buffers: shared hit=5
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=197
+Planning Time: 0.396 ms
+Execution Time: 0.092 ms

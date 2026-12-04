@@ -1,0 +1,43 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%mp4%' AND name ILIKE '%flac%' ORDER BY discovered_on + 0 DESC, id + 0 DESC LIMIT 51
+
+---- first ----
+Limit  (cost=41528.30..41528.42 rows=51 width=109) (actual time=7.764..7.768 rows=20 loops=1)
+  Buffers: shared hit=147 read=108
+  ->  Sort  (cost=41528.30..41578.62 rows=20128 width=109) (actual time=7.763..7.765 rows=20 loops=1)
+        Sort Key: ((discovered_on + 0)) DESC, ((id + 0)) DESC
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=147 read=108
+        ->  Bitmap Heap Scan on torrents  (cost=190.38..40856.78 rows=20128 width=109) (actual time=7.459..7.733 rows=20 loops=1)
+              Recheck Cond: ((name ~~* '%mp4%'::text) AND (name ~~* '%flac%'::text))
+              Rows Removed by Index Recheck: 14
+              Heap Blocks: exact=34
+              Buffers: shared hit=141 read=108
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..185.35 rows=20128 width=0) (actual time=7.414..7.415 rows=34 loops=1)
+                    Index Cond: ((name ~~* '%mp4%'::text) AND (name ~~* '%flac%'::text))
+                    Buffers: shared hit=107 read=108
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.776 ms
+Execution Time: 7.837 ms
+
+---- warm3 ----
+Limit  (cost=41528.30..41528.42 rows=51 width=109) (actual time=7.117..7.119 rows=20 loops=1)
+  Buffers: shared hit=255
+  ->  Sort  (cost=41528.30..41578.62 rows=20128 width=109) (actual time=7.117..7.118 rows=20 loops=1)
+        Sort Key: ((discovered_on + 0)) DESC, ((id + 0)) DESC
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=255
+        ->  Bitmap Heap Scan on torrents  (cost=190.38..40856.78 rows=20128 width=109) (actual time=6.873..7.085 rows=20 loops=1)
+              Recheck Cond: ((name ~~* '%mp4%'::text) AND (name ~~* '%flac%'::text))
+              Rows Removed by Index Recheck: 14
+              Heap Blocks: exact=34
+              Buffers: shared hit=249
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..185.35 rows=20128 width=0) (actual time=6.849..6.849 rows=34 loops=1)
+                    Index Cond: ((name ~~* '%mp4%'::text) AND (name ~~* '%flac%'::text))
+                    Buffers: shared hit=215
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.743 ms
+Execution Time: 7.200 ms

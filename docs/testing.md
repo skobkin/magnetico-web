@@ -149,6 +149,7 @@ MAGNETICO_BENCH_LARGE=1 MAGNETICO_LOAD_DSN=… go test -tags loadtest -run 'Test
 
 # Other opt-in measurements: each skips with a message naming the variable it needs
 #   TestMeasure (MAGNETICO_CRAWLQUEUE_MEASURE_DIR), TestE2E* (MAGNETICO_E2E_*_DIR), TestMeasureSearchPlans (MAGNETICO_MEASURE=1),
+#   TestMeasureRealSearch, TestMeasureRealSearchSweep (MAGNETICO_MEASURE_SEARCH_DSN),
 #   TestColdBuildReport/TestMeasureTreeSize/… (MAGNETICO_BENCH_LARGE=1), TestWebDemoServer (MAGNETICO_DEMO_DIR)
 
 # The pre-RC qualification of Task 09A (docs/wip/09A-pre-rc-qualification-report.md)

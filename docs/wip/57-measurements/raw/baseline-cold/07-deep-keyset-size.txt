@@ -1,0 +1,39 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE (total_size, id) < (1082585091, 12208518) ORDER BY total_size DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=0.66..9.94 rows=51 width=97) (actual time=0.276..0.395 rows=51 loops=1)
+  Buffers: shared hit=9 read=56
+  ->  Incremental Sort  (cost=0.66..356612.99 rows=1959139 width=97) (actual time=0.275..0.391 rows=51 loops=1)
+        Sort Key: total_size DESC, id DESC
+        Presorted Key: total_size
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=9 read=56
+        ->  Index Scan Backward using idx_torrents_total_size on torrents  (cost=0.43..290544.75 rows=1959139 width=97) (actual time=0.035..0.358 rows=52 loops=1)
+              Index Cond: (total_size <= 1082585091)
+              Filter: (ROW(total_size, id) < ROW(1082585091, 12208518))
+              Rows Removed by Filter: 1
+              Buffers: shared read=56
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=168 read=28
+Planning Time: 0.477 ms
+Execution Time: 0.417 ms
+
+---- warm3 ----
+Limit  (cost=0.66..9.94 rows=51 width=97) (actual time=0.067..0.086 rows=51 loops=1)
+  Buffers: shared hit=65
+  ->  Incremental Sort  (cost=0.66..356612.99 rows=1959139 width=97) (actual time=0.066..0.083 rows=51 loops=1)
+        Sort Key: total_size DESC, id DESC
+        Presorted Key: total_size
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=65
+        ->  Index Scan Backward using idx_torrents_total_size on torrents  (cost=0.43..290544.75 rows=1959139 width=97) (actual time=0.012..0.059 rows=52 loops=1)
+              Index Cond: (total_size <= 1082585091)
+              Filter: (ROW(total_size, id) < ROW(1082585091, 12208518))
+              Rows Removed by Filter: 1
+              Buffers: shared hit=56
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=201
+Planning Time: 0.390 ms
+Execution Time: 0.112 ms

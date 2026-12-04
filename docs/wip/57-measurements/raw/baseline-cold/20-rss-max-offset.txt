@@ -1,0 +1,23 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents ORDER BY id DESC LIMIT 1000 OFFSET 9000
+
+---- first ----
+Limit  (cost=381.96..424.35 rows=1000 width=97) (actual time=1.871..2.080 rows=1000 loops=1)
+  Buffers: shared hit=55 read=209
+  ->  Index Scan Backward using torrents_pkey on torrents  (cost=0.43..146718.97 rows=3460986 width=97) (actual time=0.034..1.816 rows=10000 loops=1)
+        Buffers: shared hit=55 read=209
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=148 read=32
+Planning Time: 0.556 ms
+Execution Time: 2.124 ms
+
+---- warm3 ----
+Limit  (cost=381.96..424.35 rows=1000 width=97) (actual time=0.938..1.055 rows=1000 loops=1)
+  Buffers: shared hit=264
+  ->  Index Scan Backward using torrents_pkey on torrents  (cost=0.43..146718.97 rows=3460986 width=97) (actual time=0.009..0.790 rows=10000 loops=1)
+        Buffers: shared hit=264
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=185
+Planning Time: 0.258 ms
+Execution Time: 1.092 ms

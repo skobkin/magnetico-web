@@ -1,0 +1,12 @@
+worse: [1080p bluray] sort 0: 106ms -> 214ms
+worse: [1080p bluray] sort 1: 103ms -> 210ms
+worse: [1080p xxx] sort 1: 102ms -> 268ms
+worse: [720p mp4] sort 1: 94ms -> 187ms
+worse: [720p mkv] sort 1: 101ms -> 255ms
+worse: [x265 hevc] sort 0: 126ms -> 232ms
+worse: [x265 hevc] sort 1: 132ms -> 229ms
+worse: [bluray] sort 0: 106ms -> 215ms
+without fallback: 650 searches, p50 8.2ms, p90 266ms, p99 2.323s, max 3.965s, over 100 ms: 113
+with fallback: 650 searches, p50 8.3ms, p90 109ms, p99 210ms, max 268ms, over 100 ms: 115
+searches made worse (over 1.5x + 10 ms): 8
+walk budget with fallback: 100ms

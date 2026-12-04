@@ -1,0 +1,41 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%epub%' AND name ILIKE '%720p%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=196.29..196.37 rows=31 width=97) (actual time=5.759..5.763 rows=45 loops=1)
+  Buffers: shared hit=165 read=119
+  ->  Sort  (cost=196.29..196.37 rows=31 width=97) (actual time=5.758..5.759 rows=45 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 34kB
+        Buffers: shared hit=165 read=119
+        ->  Bitmap Heap Scan on torrents  (cost=73.23..195.52 rows=31 width=97) (actual time=5.415..5.734 rows=45 loops=1)
+              Recheck Cond: ((name ~~* '%epub%'::text) AND (name ~~* '%720p%'::text))
+              Heap Blocks: exact=45
+              Buffers: shared hit=159 read=119
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..73.22 rows=31 width=0) (actual time=5.397..5.397 rows=45 loops=1)
+                    Index Cond: ((name ~~* '%epub%'::text) AND (name ~~* '%720p%'::text))
+                    Buffers: shared hit=114 read=119
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.838 ms
+Execution Time: 5.827 ms
+
+---- warm3 ----
+Limit  (cost=196.29..196.37 rows=31 width=97) (actual time=5.222..5.226 rows=45 loops=1)
+  Buffers: shared hit=284
+  ->  Sort  (cost=196.29..196.37 rows=31 width=97) (actual time=5.221..5.223 rows=45 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: quicksort  Memory: 34kB
+        Buffers: shared hit=284
+        ->  Bitmap Heap Scan on torrents  (cost=73.23..195.52 rows=31 width=97) (actual time=4.848..5.198 rows=45 loops=1)
+              Recheck Cond: ((name ~~* '%epub%'::text) AND (name ~~* '%720p%'::text))
+              Heap Blocks: exact=45
+              Buffers: shared hit=278
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..73.22 rows=31 width=0) (actual time=4.825..4.825 rows=45 loops=1)
+                    Index Cond: ((name ~~* '%epub%'::text) AND (name ~~* '%720p%'::text))
+                    Buffers: shared hit=233
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.835 ms
+Execution Time: 5.293 ms

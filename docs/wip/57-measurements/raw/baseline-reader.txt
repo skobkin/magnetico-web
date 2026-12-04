@@ -1,0 +1,27 @@
+    webread_realdata_measure_test.go:119: | empty-newest                 |  50 rows |       0.3 ms |
+    webread_realdata_measure_test.go:119: | empty-size                   |  50 rows |       0.3 ms |
+    webread_realdata_measure_test.go:119: | deep-keyset-newest           |  50 rows |       0.3 ms |
+    webread_realdata_measure_test.go:119: | deep-keyset-size             |  50 rows |       0.4 ms |
+    webread_realdata_measure_test.go:119: | common-newest                |  50 rows |       0.5 ms |
+    webread_realdata_measure_test.go:119: | common-size                  |  50 rows |       1.0 ms |
+    webread_realdata_measure_test.go:119: | common-name                  |  50 rows |     186.0 ms |
+    webread_realdata_measure_test.go:119: | common-deep-keyset           |  50 rows |       0.6 ms |
+    webread_realdata_measure_test.go:119: | mid-newest                   |  50 rows |       2.0 ms |
+    webread_realdata_measure_test.go:119: | selective-newest             |  50 rows |      39.6 ms |
+    webread_realdata_measure_test.go:119: | rare-single-newest           |  50 rows |       1.3 ms |
+    webread_realdata_measure_test.go:119: | old-format-newest            |  50 rows |       5.1 ms |
+    webread_realdata_measure_test.go:119: | cyrillic-newest              |  50 rows |       5.2 ms |
+    webread_realdata_measure_test.go:119: | no-hit                       |   0 rows |       0.3 ms |
+    webread_realdata_measure_test.go:119: | together-newest              |  50 rows |       2.1 ms |
+    webread_realdata_measure_test.go:119: | together-size                |  50 rows |       4.3 ms |
+    webread_realdata_measure_test.go:119: | rare-mp4-flac-newest         |  20 rows |    1857.6 ms |
+    webread_realdata_measure_test.go:119: | rare-mp4-flac-size           |  20 rows |    3495.9 ms |
+    webread_realdata_measure_test.go:119: | rare-mp4-flac-oldest         |  20 rows |    1858.5 ms |
+    webread_realdata_measure_test.go:119: | rare-mp4-flac-deep-keyset    |  10 rows |    1048.3 ms |
+    webread_realdata_measure_test.go:119: | rare-pdf-1080p-newest        |  11 rows |       8.1 ms |
+    webread_realdata_measure_test.go:119: | rare-pdf-1080p-size          |  11 rows |       8.0 ms |
+    webread_realdata_measure_test.go:119: | rare-mp3-x265-newest         |   7 rows |       4.5 ms |
+    webread_realdata_measure_test.go:119: | rare-epub-720p-newest        |  45 rows |       5.4 ms |
+    webread_realdata_measure_test.go:119: | three-terms-newest           |   7 rows |    1827.9 ms |
+--- PASS: TestMeasureRealSearch (43.32s)
+ok  	github.com/skobkin/magnetico-web/persistence	43.321s

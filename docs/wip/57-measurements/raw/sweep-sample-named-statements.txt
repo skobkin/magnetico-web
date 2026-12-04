@@ -1,0 +1,71 @@
+worse: [1080p 2160p] sort 0: 10ms -> 61ms
+worse: [1080p 2160p] sort 1: 10ms -> 60ms
+worse: [1080p mp3] sort 0: 9ms -> 59ms
+worse: [1080p mp3] sort 1: 9ms -> 59ms
+worse: [1080p complete] sort 0: 12ms -> 63ms
+worse: [720p hevc] sort 1: 61ms -> 120ms
+worse: [720p dvdrip] sort 0: 12ms -> 64ms
+worse: [720p dvdrip] sort 1: 13ms -> 65ms
+worse: [720p xvid] sort 0: 17ms -> 40ms
+worse: [720p xvid] sort 1: 16ms -> 71ms
+worse: [720p bluray] sort 0: 57ms -> 110ms
+worse: [720p bluray] sort 1: 55ms -> 110ms
+worse: [720p mp3] sort 0: 6ms -> 58ms
+worse: [720p mp3] sort 1: 7ms -> 57ms
+worse: [720p flac] sort 0: 8ms -> 59ms
+worse: [720p flac] sort 1: 8ms -> 59ms
+worse: [720p iso] sort 0: 8ms -> 61ms
+worse: [720p iso] sort 1: 10ms -> 61ms
+worse: [720p xxx] sort 1: 81ms -> 133ms
+worse: [720p complete] sort 0: 12ms -> 64ms
+worse: [720p 2019] sort 0: 28ms -> 78ms
+worse: [720p 2019] sort 1: 23ms -> 79ms
+worse: [720p multi] sort 1: 12ms -> 64ms
+worse: [720p rus] sort 1: 15ms -> 43ms
+worse: [x264 bluray] sort 0: 78ms -> 133ms
+worse: [x264 bluray] sort 1: 79ms -> 130ms
+worse: [x264 mp3] sort 0: 8ms -> 60ms
+worse: [x264 mp4] sort 1: 62ms -> 118ms
+worse: [x264 flac] sort 0: 11ms -> 64ms
+worse: [x264 iso] sort 0: 9ms -> 61ms
+worse: [x264 2019] sort 0: 31ms -> 83ms
+worse: [x264 rus] sort 0: 11ms -> 65ms
+worse: [x265 mkv] sort 1: 62ms -> 117ms
+worse: [x265 xxx] sort 1: 63ms -> 118ms
+worse: [hevc mkv] sort 1: 59ms -> 118ms
+worse: [hevc xxx] sort 1: 65ms -> 113ms
+worse: [web flac] sort 1: 10ms -> 63ms
+worse: [web iso] sort 1: 7ms -> 59ms
+worse: [web xxx] sort 1: 32ms -> 85ms
+worse: [hdtv flac] sort 0: 5ms -> 57ms
+worse: [xvid 2019] sort 0: 10ms -> 62ms
+worse: [xvid multi] sort 0: 5ms -> 56ms
+worse: [xvid rus] sort 0: 10ms -> 48ms
+worse: [bluray] sort 1: 99ms -> 162ms
+worse: [bluray the] sort 0: 54ms -> 106ms
+worse: [mp3] sort 1: 56ms -> 113ms
+worse: [mp3 mp4] sort 0: 4ms -> 56ms
+worse: [mp3 mkv] sort 0: 7ms -> 57ms
+worse: [mp4 complete] sort 0: 8ms -> 58ms
+worse: [mp4 complete] sort 1: 7ms -> 59ms
+worse: [mp4 2019] sort 0: 24ms -> 78ms
+worse: [mp4 2019] sort 1: 24ms -> 76ms
+worse: [mp4 multi] sort 0: 7ms -> 59ms
+worse: [mp4 multi] sort 1: 7ms -> 58ms
+worse: [mp4 rus] sort 1: 14ms -> 64ms
+worse: [mkv flac] sort 0: 8ms -> 60ms
+worse: [mkv flac] sort 1: 8ms -> 36ms
+worse: [pdf] sort 0: 64ms -> 118ms
+worse: [pdf] sort 1: 58ms -> 117ms
+worse: [xxx the] sort 1: 56ms -> 107ms
+worse: [xxx 2019] sort 0: 7ms -> 58ms
+worse: [xxx 2019] sort 1: 7ms -> 59ms
+worse: [xxx multi] sort 0: 5ms -> 56ms
+worse: [xxx multi] sort 1: 5ms -> 56ms
+worse: [xxx rus] sort 0: 8ms -> 58ms
+worse: [xxx rus] sort 1: 6ms -> 58ms
+worse: [complete the] sort 0: 14ms -> 41ms
+without fallback: 650 searches, p50 8.2ms, p90 65ms, p99 211ms, max 346ms, over 100 ms: 49
+with fallback: 650 searches, p50 7.7ms, p90 58ms, p99 178ms, max 273ms, over 100 ms: 28
+searches made worse (over 1.5x + 10 ms): 67
+walk budget with fallback: 50ms

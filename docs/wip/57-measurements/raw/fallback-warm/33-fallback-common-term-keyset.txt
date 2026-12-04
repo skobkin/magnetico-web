@@ -1,0 +1,59 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%1080p%' AND (discovered_on + 0, id + 0) < (1640405809, 19770595) ORDER BY discovered_on + 0 DESC, id + 0 DESC LIMIT 51
+
+---- first ----
+Limit  (cost=65341.08..65347.03 rows=51 width=109) (actual time=235.702..250.884 rows=51 loops=1)
+  Buffers: shared hit=57044
+  ->  Gather Merge  (cost=65341.08..76671.37 rows=97110 width=109) (actual time=235.699..250.876 rows=51 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        Buffers: shared hit=57044
+        ->  Sort  (cost=64341.05..64462.44 rows=48555 width=109) (actual time=232.335..232.341 rows=40 loops=3)
+              Sort Key: ((discovered_on + 0)) DESC, ((id + 0)) DESC
+              Sort Method: top-N heapsort  Memory: 48kB
+              Buffers: shared hit=57044
+              Worker 0:  Sort Method: top-N heapsort  Memory: 48kB
+              Worker 1:  Sort Method: top-N heapsort  Memory: 47kB
+              ->  Parallel Bitmap Heap Scan on torrents  (cost=2360.93..62721.16 rows=48555 width=109) (actual time=50.995..219.785 rows=62771 loops=3)
+                    Recheck Cond: (name ~~* '%1080p%'::text)
+                    Rows Removed by Index Recheck: 2
+                    Filter: (ROW((discovered_on + 0), (id + 0)) < ROW(1640405809, 19770595))
+                    Rows Removed by Filter: 78839
+                    Heap Blocks: exact=19119
+                    Buffers: shared hit=57016
+                    ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..2331.80 rows=349595 width=0) (actual time=48.308..48.309 rows=424836 loops=1)
+                          Index Cond: (name ~~* '%1080p%'::text)
+                          Buffers: shared hit=333
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=197
+Planning Time: 1.265 ms
+Execution Time: 251.023 ms
+
+---- warm3 ----
+Limit  (cost=65341.08..65347.03 rows=51 width=109) (actual time=204.578..217.082 rows=51 loops=1)
+  Buffers: shared hit=57044
+  ->  Gather Merge  (cost=65341.08..76671.37 rows=97110 width=109) (actual time=204.576..217.076 rows=51 loops=1)
+        Workers Planned: 2
+        Workers Launched: 2
+        Buffers: shared hit=57044
+        ->  Sort  (cost=64341.05..64462.44 rows=48555 width=109) (actual time=202.362..202.367 rows=41 loops=3)
+              Sort Key: ((discovered_on + 0)) DESC, ((id + 0)) DESC
+              Sort Method: top-N heapsort  Memory: 47kB
+              Buffers: shared hit=57044
+              Worker 0:  Sort Method: top-N heapsort  Memory: 47kB
+              Worker 1:  Sort Method: top-N heapsort  Memory: 48kB
+              ->  Parallel Bitmap Heap Scan on torrents  (cost=2360.93..62721.16 rows=48555 width=109) (actual time=44.020..190.456 rows=62771 loops=3)
+                    Recheck Cond: (name ~~* '%1080p%'::text)
+                    Rows Removed by Index Recheck: 2
+                    Filter: (ROW((discovered_on + 0), (id + 0)) < ROW(1640405809, 19770595))
+                    Rows Removed by Filter: 78839
+                    Heap Blocks: exact=18116
+                    Buffers: shared hit=57016
+                    ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..2331.80 rows=349595 width=0) (actual time=40.430..40.430 rows=424836 loops=1)
+                          Index Cond: (name ~~* '%1080p%'::text)
+                          Buffers: shared hit=333
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=197
+Planning Time: 0.783 ms
+Execution Time: 217.173 ms

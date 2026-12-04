@@ -1,0 +1,41 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%ddp5%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1355.64..1355.77 rows=51 width=97) (actual time=161.815..161.821 rows=51 loops=1)
+  Buffers: shared hit=17 read=20094
+  ->  Sort  (cost=1355.64..1356.51 rows=346 width=97) (actual time=161.814..161.816 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: top-N heapsort  Memory: 49kB
+        Buffers: shared hit=17 read=20094
+        ->  Bitmap Heap Scan on torrents  (cost=40.41..1344.10 rows=346 width=97) (actual time=5.538..158.409 rows=28145 loops=1)
+              Recheck Cond: (name ~~* '%ddp5%'::text)
+              Heap Blocks: exact=20072
+              Buffers: shared hit=11 read=20094
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..40.32 rows=346 width=0) (actual time=3.536..3.536 rows=28145 loops=1)
+                    Index Cond: (name ~~* '%ddp5%'::text)
+                    Buffers: shared hit=11 read=22
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 0.876 ms
+Execution Time: 161.986 ms
+
+---- warm3 ----
+Limit  (cost=1355.64..1355.77 rows=51 width=97) (actual time=46.969..46.975 rows=51 loops=1)
+  Buffers: shared hit=20111
+  ->  Sort  (cost=1355.64..1356.51 rows=346 width=97) (actual time=46.967..46.970 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Sort Method: top-N heapsort  Memory: 49kB
+        Buffers: shared hit=20111
+        ->  Bitmap Heap Scan on torrents  (cost=40.41..1344.10 rows=346 width=97) (actual time=5.255..43.968 rows=28145 loops=1)
+              Recheck Cond: (name ~~* '%ddp5%'::text)
+              Heap Blocks: exact=20072
+              Buffers: shared hit=20105
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..40.32 rows=346 width=0) (actual time=3.670..3.670 rows=28145 loops=1)
+                    Index Cond: (name ~~* '%ddp5%'::text)
+                    Buffers: shared hit=33
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.717 ms
+Execution Time: 47.147 ms

@@ -1,0 +1,20 @@
+== x264 newest, after 3M non-matching newer rows
+        Sort Key: discovered_on DESC, id DESC
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..245613.51 rows=326263 width=82) (actual time=1023.734..1024.574 rows=52 loops=1)
+              Rows Removed by Filter: 3001305
+Execution Time: 1024.635 ms
+== dvdrip newest, after 3M non-matching newer rows
+        Sort Key: discovered_on DESC, id DESC
+        ->  Bitmap Heap Scan on torrents  (cost=76.45..2500.43 rows=646 width=82) (actual time=13.639..231.005 rows=54926 loops=1)
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..76.29 rows=646 width=0) (actual time=10.886..10.886 rows=54926 loops=1)
+Execution Time: 238.967 ms
+== ubuntu newest, after 3M non-matching newer rows
+        Sort Key: discovered_on DESC, id DESC
+        ->  Bitmap Heap Scan on torrents  (cost=76.45..2500.43 rows=646 width=82) (actual time=0.869..3.549 rows=485 loops=1)
+              ->  Bitmap Index Scan on idx_torrents_name_gin_trgm  (cost=0.00..76.29 rows=646 width=0) (actual time=0.803..0.803 rows=485 loops=1)
+Execution Time: 3.703 ms
+== 1080p newest, after 3M non-matching newer rows
+        Sort Key: discovered_on DESC, id DESC
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..245613.51 rows=391516 width=82) (actual time=1079.505..1079.672 rows=52 loops=1)
+              Rows Removed by Filter: 3000224
+Execution Time: 1079.763 ms

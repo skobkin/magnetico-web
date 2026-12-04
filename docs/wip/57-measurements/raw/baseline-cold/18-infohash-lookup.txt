@@ -1,0 +1,21 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE info_hash = decode('<hash>','hex')
+
+---- first ----
+Index Scan using torrents_info_hash_key on torrents  (cost=0.43..8.45 rows=1 width=97) (actual time=0.029..0.029 rows=1 loops=1)
+  Index Cond: (info_hash = '<hash>'::bytea)
+  Buffers: shared read=4
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=130 read=35
+Planning Time: 0.596 ms
+Execution Time: 0.043 ms
+
+---- warm3 ----
+Index Scan using torrents_info_hash_key on torrents  (cost=0.43..8.45 rows=1 width=97) (actual time=0.006..0.007 rows=1 loops=1)
+  Index Cond: (info_hash = '<hash>'::bytea)
+  Buffers: shared hit=4
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=170
+Planning Time: 0.312 ms
+Execution Time: 0.022 ms

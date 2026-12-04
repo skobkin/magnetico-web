@@ -1,0 +1,37 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%flac%' ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=2.79..75.06 rows=51 width=97) (actual time=1.111..1.600 rows=51 loops=1)
+  Buffers: shared hit=89
+  ->  Incremental Sort  (cost=2.79..148623.64 rows=104878 width=97) (actual time=1.110..1.596 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=89
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..145411.44 rows=104878 width=97) (actual time=0.062..1.568 rows=52 loops=1)
+              Filter: (name ~~* '%flac%'::text)
+              Rows Removed by Filter: 2846
+              Buffers: shared hit=80
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.736 ms
+Execution Time: 1.619 ms
+
+---- warm3 ----
+Limit  (cost=2.79..75.06 rows=51 width=97) (actual time=1.123..1.597 rows=51 loops=1)
+  Buffers: shared hit=89
+  ->  Incremental Sort  (cost=2.79..148623.64 rows=104878 width=97) (actual time=1.122..1.594 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=89
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..145411.44 rows=104878 width=97) (actual time=0.063..1.562 rows=52 loops=1)
+              Filter: (name ~~* '%flac%'::text)
+              Rows Removed by Filter: 2846
+              Buffers: shared hit=80
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.796 ms
+Execution Time: 1.617 ms

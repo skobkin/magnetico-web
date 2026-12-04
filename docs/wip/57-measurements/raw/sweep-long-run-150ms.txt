@@ -1,0 +1,4 @@
+without fallback: 650 searches, p50 9.7ms, p90 845ms, p99 2.817s, max 5.242s, over 100 ms: 142
+with fallback: 650 searches, p50 9.9ms, p90 185ms, p99 368ms, max 482ms, over 100 ms: 141
+searches made worse (over 1.5x + 10 ms): 0
+walk budget with fallback: 150ms

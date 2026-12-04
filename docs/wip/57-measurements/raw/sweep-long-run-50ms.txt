@@ -1,0 +1,29 @@
+worse: [1080p hevc] sort 0: 105ms -> 175ms
+worse: [1080p xxx] sort 1: 125ms -> 219ms
+worse: [720p hevc] sort 0: 71ms -> 117ms
+worse: [720p hevc] sort 1: 70ms -> 118ms
+worse: [720p mkv] sort 1: 107ms -> 202ms
+worse: [2160p] sort 0: 53ms -> 107ms
+worse: [2160p] sort 1: 55ms -> 106ms
+worse: [x264 mp4] sort 1: 61ms -> 119ms
+worse: [x265 mkv] sort 1: 62ms -> 114ms
+worse: [x265 xxx] sort 1: 61ms -> 122ms
+worse: [x265 the] sort 1: 51ms -> 105ms
+worse: [hevc] sort 1: 95ms -> 159ms
+worse: [hevc mkv] sort 0: 65ms -> 118ms
+worse: [hevc mkv] sort 1: 60ms -> 124ms
+worse: [hevc xxx] sort 0: 62ms -> 119ms
+worse: [hevc xxx] sort 1: 64ms -> 117ms
+worse: [dvdrip] sort 1: 72ms -> 133ms
+worse: [dvdrip xvid] sort 0: 46ms -> 113ms
+worse: [mp3] sort 0: 66ms -> 110ms
+worse: [mp3] sort 1: 50ms -> 106ms
+worse: [mp4 xxx] sort 1: 59ms -> 265ms
+worse: [flac] sort 0: 79ms -> 129ms
+worse: [flac] sort 1: 68ms -> 124ms
+worse: [rus] sort 0: 62ms -> 121ms
+worse: [rus] sort 1: 62ms -> 120ms
+without fallback: 650 searches, p50 10.1ms, p90 865ms, p99 2.93s, max 5.69s, over 100 ms: 142
+with fallback: 650 searches, p50 10.2ms, p90 118ms, p99 272ms, max 359ms, over 100 ms: 87
+searches made worse (over 1.5x + 10 ms): 25
+walk budget with fallback: 50ms

@@ -1,0 +1,21 @@
+SELECT discovered_on FROM magneticod.torrents WHERE id = 16091600
+
+---- first ----
+Index Scan using torrents_pkey on torrents  (cost=0.43..8.45 rows=1 width=8) (actual time=0.035..0.036 rows=1 loops=1)
+  Index Cond: (id = 16091600)
+  Buffers: shared hit=3 read=1
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=130
+Planning Time: 0.319 ms
+Execution Time: 0.058 ms
+
+---- warm3 ----
+Index Scan using torrents_pkey on torrents  (cost=0.43..8.45 rows=1 width=8) (actual time=0.027..0.028 rows=1 loops=1)
+  Index Cond: (id = 16091600)
+  Buffers: shared hit=4
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=130
+Planning Time: 0.315 ms
+Execution Time: 0.050 ms

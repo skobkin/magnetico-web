@@ -1,0 +1,39 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%1080p%' AND (discovered_on, id) < (1640405809, 19770595) ORDER BY discovered_on DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=1.68..28.06 rows=51 width=97) (actual time=0.230..0.320 rows=51 loops=1)
+  Buffers: shared hit=10 read=12
+  ->  Incremental Sort  (cost=1.68..103310.99 rows=199703 width=97) (actual time=0.229..0.316 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=10 read=12
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..97897.66 rows=199703 width=97) (actual time=0.040..0.294 rows=52 loops=1)
+              Index Cond: (discovered_on <= 1640405809)
+              Filter: ((name ~~* '%1080p%'::text) AND (ROW(discovered_on, id) < ROW(1640405809, 19770595)))
+              Rows Removed by Filter: 354
+              Buffers: shared hit=1 read=12
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=173 read=33
+Planning Time: 0.881 ms
+Execution Time: 0.346 ms
+
+---- warm3 ----
+Limit  (cost=1.68..28.06 rows=51 width=97) (actual time=0.172..0.241 rows=51 loops=1)
+  Buffers: shared hit=22
+  ->  Incremental Sort  (cost=1.68..103310.99 rows=199703 width=97) (actual time=0.171..0.237 rows=51 loops=1)
+        Sort Key: discovered_on DESC, id DESC
+        Presorted Key: discovered_on
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 31kB  Peak Memory: 31kB
+        Buffers: shared hit=22
+        ->  Index Scan Backward using idx_torrents_discovered_on on torrents  (cost=0.43..97897.66 rows=199703 width=97) (actual time=0.015..0.215 rows=52 loops=1)
+              Index Cond: (discovered_on <= 1640405809)
+              Filter: ((name ~~* '%1080p%'::text) AND (ROW(discovered_on, id) < ROW(1640405809, 19770595)))
+              Rows Removed by Filter: 354
+              Buffers: shared hit=13
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=211
+Planning Time: 0.786 ms
+Execution Time: 0.266 ms

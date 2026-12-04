@@ -1,0 +1,27 @@
+| empty-newest                 |  50 rows |       0.4 ms |
+| empty-size                   |  50 rows |       0.3 ms |
+| deep-keyset-newest           |  50 rows |       0.5 ms |
+| deep-keyset-size             |  50 rows |       0.4 ms |
+| common-newest                |  50 rows |       0.6 ms |
+| common-size                  |  50 rows |       1.0 ms |
+| common-name                  |  50 rows |     182.7 ms |
+| common-deep-keyset           |  50 rows |       0.7 ms |
+| mid-newest                   |  50 rows |       2.2 ms |
+| selective-newest             |  50 rows |      41.0 ms |
+| rare-single-newest           |  50 rows |       1.5 ms |
+| old-format-newest            |  50 rows |       5.3 ms |
+| cyrillic-newest              |  50 rows |       6.0 ms |
+| no-hit                       |   0 rows |       0.3 ms |
+| together-newest              |  50 rows |       2.2 ms |
+| together-size                |  50 rows |       4.0 ms |
+| rare-mp4-flac-newest         |  20 rows |    1850.1 ms |
+| rare-mp4-flac-size           |  20 rows |    3947.9 ms |
+| rare-mp4-flac-oldest         |  20 rows |    1865.3 ms |
+| rare-mp4-flac-deep-keyset    |  10 rows |    1042.7 ms |
+| rare-pdf-1080p-newest        |  11 rows |       8.0 ms |
+| rare-pdf-1080p-size          |  11 rows |       7.9 ms |
+| rare-mp3-x265-newest         |   7 rows |       4.4 ms |
+| rare-epub-720p-newest        |  45 rows |       5.2 ms |
+| three-terms-newest           |   7 rows |    1861.1 ms |
+--- PASS: TestMeasureRealSearch (45.41s)
+ok  	github.com/skobkin/magnetico-web/persistence	45.410s

@@ -1,0 +1,37 @@
+SELECT id, info_hash, name, total_size, discovered_on, file_count FROM magneticod.torrents WHERE name ILIKE '%mp4%' AND name ILIKE '%flac%' ORDER BY total_size DESC, id DESC LIMIT 51
+
+---- first ----
+Limit  (cost=16.99..860.65 rows=51 width=97) (actual time=3743.297..3743.301 rows=20 loops=1)
+  Buffers: shared hit=3410372 read=66103
+  ->  Incremental Sort  (cost=16.99..332979.37 rows=20128 width=97) (actual time=3743.296..3743.298 rows=20 loops=1)
+        Sort Key: total_size DESC, id DESC
+        Presorted Key: total_size
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 29kB  Peak Memory: 29kB
+        Buffers: shared hit=3410372 read=66103
+        ->  Index Scan Backward using idx_torrents_total_size on torrents  (cost=0.43..332076.02 rows=20128 width=97) (actual time=27.651..3743.227 rows=20 loops=1)
+              Filter: ((name ~~* '%mp4%'::text) AND (name ~~* '%flac%'::text))
+              Rows Removed by Filter: 3460077
+              Buffers: shared hit=3410365 read=66101
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=156 read=37
+Planning Time: 1.070 ms
+Execution Time: 3743.323 ms
+
+---- warm3 ----
+Limit  (cost=16.99..860.65 rows=51 width=97) (actual time=3478.447..3478.451 rows=20 loops=1)
+  Buffers: shared hit=3476475
+  ->  Incremental Sort  (cost=16.99..332979.37 rows=20128 width=97) (actual time=3478.446..3478.448 rows=20 loops=1)
+        Sort Key: total_size DESC, id DESC
+        Presorted Key: total_size
+        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 29kB  Peak Memory: 29kB
+        Buffers: shared hit=3476475
+        ->  Index Scan Backward using idx_torrents_total_size on torrents  (cost=0.43..332076.02 rows=20128 width=97) (actual time=5.624..3478.387 rows=20 loops=1)
+              Filter: ((name ~~* '%mp4%'::text) AND (name ~~* '%flac%'::text))
+              Rows Removed by Filter: 3460077
+              Buffers: shared hit=3476466
+Settings: effective_cache_size = '5GB'
+Planning:
+  Buffers: shared hit=198
+Planning Time: 0.711 ms
+Execution Time: 3478.474 ms
