@@ -4,6 +4,22 @@ User-facing and breaking changes that require action when deploying a new versio
 Entries are grouped by release date. Read the section covering your current version
 before upgrading.
 
+## 0.9.0
+
+### Management in the administrator pages (#94)
+
+The administrator pages can now manage accounts and invitations, crawler credentials and the public tracker list.
+There is no schema or configuration change.
+
+- **Default single database account:** nothing to do.
+- **Restricted web role:** accounts and invitations work with the existing grants. To manage trackers and crawlers
+  from the pages, run the optional statements under *Managing from the administrator pages* in
+  [`docs/web-deployment.md`](docs/web-deployment.md) §4. Without them the service starts as before and those
+  controls are off.
+- **Tracker checks:** an administrator can ask for a check from `/admin/trackers`. With
+  `MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false` the web service still connects to no tracker. The scheduled check now
+  counts its interval from the oldest of the latest results (before: the newest).
+
 ## 0.8.0
 
 > [!WARNING]

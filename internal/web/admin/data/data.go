@@ -1,5 +1,6 @@
-// Package data is the read-only data access of the administrator listings:
-// quarantine, users, invitations and trackers. Every function takes the
+// Package data is the read-only data access of the administrator pages:
+// quarantine, users, invitations, trackers and the privileges the changes need
+// (the changes themselves are in package manage). Every function takes the
 // access.Principal the guard produced, selects an explicit column list (never
 // SELECT *, never a credential column: no password hash, no invitation code,
 // no token digest, no quarantine payload or info hash), is keyset-paginated and

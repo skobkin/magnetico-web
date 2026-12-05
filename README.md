@@ -43,7 +43,8 @@ One executable, `magnetico`, with a subcommand per service:
   crawler and optional operating statistics. See [`docs/crawler.md`](docs/crawler.md) and
   [`docs/operator-statistics.md`](docs/operator-statistics.md).
 - `web`: the authenticated web UI and JSON API (search, torrent details and file browser, accounts and invitations,
-  API v2, RSS, magnet links) and a read-only administrator section. See
+  API v2, RSS, magnet links) and an administrator section (statistics and management of accounts, invitations, crawlers
+  and trackers). See
   [`docs/web-deployment.md`](docs/web-deployment.md).
 - `migrate`: the offline, resumable import of original magnetico v0.12.0 torrent databases and of the legacy PHP
   accounts. See [`docs/migration_0.8.0.md`](docs/migration_0.8.0.md).

@@ -367,6 +367,13 @@ needs `SELECT` on `crawlers`; the operator role of `ingest crawler …` needs `S
 `UPDATE`; a web role, if it reads the registry, needs only column-level `SELECT` on every column except
 `token_hash`.
 
+*Amendment (#94, 0.9.0, **approved by the owner in #94**):* the web administrator section may also manage
+the registry (add, rotate, disable, enable; `web-v1.md` §6.1.3) when the schema is in the web database. For
+that its role additionally holds, optionally, column-level `INSERT` on `crawler_id`, `name` and
+`token_hash` and `UPDATE` on `token_hash`, `token_rotated_at`, `enabled` and `disabled_at`; it still has no
+`SELECT` on `token_hash`. The registry code is shared with the CLI (`internal/crawlercred`). The schema, the
+token format and the 60 s bound of §5 are unchanged.
+
 Aggressive autovacuum storage parameters on `queue`. **Table names MUST NOT be `torrents`, `files`,
 `torrent_file_blobs` or `schema_version`**: `persistence/schema.go` classifies tables with those
 names in *any* schema as legacy markers.

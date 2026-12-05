@@ -43,8 +43,8 @@ Keep comparisons grounded in identifiable versions or commits of the other proje
 
 ## Statistics, telemetry and the administrator section
 
-- **Read-only.** Every `/admin` route is `GET` only and registered through the `Admin`/`AdminJSON` access classes. The section's data functions take a role-checked principal that only the guard can create. There is no administrator mutation in 0.8.0.
-- **Privacy.** Statistics and telemetry never store content, info hashes, paths, credentials or token digests, and never associate a crawler with a torrent. The administrator pages never select `password_hash`, an invitation `code`, `token_hash`, or the quarantine `payload` and `info_hash`; they use explicit column lists. A credential is shown once, by the command that creates it.
+- **Reads are `GET`, changes are `POST`.** Every `/admin` page and JSON route is `GET` only, registered through the `Admin`/`AdminJSON` access classes; a change is a `POST` of the `AdminForm` class (CSRF, then role) and goes through `internal/web/admin/manage`, which logs the actor, action, target id and outcome. Data and change functions take a role-checked principal that only the guard can create (web-v1 §6.1.2–6.1.3).
+- **Privacy.** Statistics and telemetry never store content, info hashes, paths, credentials or token digests, and never associate a crawler with a torrent. The administrator pages never select `password_hash`, an invitation `code`, `token_hash`, or the quarantine `payload` and `info_hash`; they use explicit column lists. A credential is shown once, by the command or request that creates it; an invitation code only to its owner; a log line never holds a secret, link, code or URL.
 - **Statistics and telemetry never affect** crawling, delivery, ingestion, admission or authentication.
 
 ## What to read before changing a part

@@ -901,6 +901,10 @@ These tests pin it:
 
 ### 8.1 Routes (read-only, `Admin` / `AdminJSON`, `GET` only)
 
+*Amendment (#94, 0.9.0):* the telemetry routes stay read-only. The crawler page additionally offers the
+registry changes of `web-v1.md` §6.1.3 (their own `POST` routes), and accepts `done`, the notice of such a
+change, next to `view`.
+
 | Route | Content |
 |---|---|
 | `GET /admin/crawlers` | the existing list, plus the columns **Telemetry** (state of §8.4, with age) and **Version** |

@@ -76,6 +76,7 @@ magnetico ingest crawler rotate-token paris-1
 magnetico ingest crawler disable paris-1    # and: enable paris-1
 ```
 
+- From 0.9.0 the web administrator pages (`/admin/crawlers`) can also add a crawler, rotate its token, disable and enable it, when `magnetico_ingest` is in the web database ([`web-deployment.md`](web-deployment.md) §4). The same rules apply.
 - `add` and `rotate-token` print `token: mgc_…`; it cannot be shown again. Names are 1–64 characters of `A-Z a-z 0-9 . _ -`, unique case-insensitively. There is no automatic registration, no second token and no expiry: **exactly one** valid token per crawler; rotating replaces it.
 - Give the printed token to that crawler as `MAGNETICO_CRAWL_INGEST_TOKEN`. Store it in a secret manager or a root-only file (`chmod 600`); **do not** commit it, put it literally in `docker-compose.yml`, pass it as an argument or paste it into tickets and logs. No stray whitespace: a trailing newline or space is part of the value. With Docker, use an `--env-file` entry `NAME=value` with no quotes.
 - **A new token works at once.** A disabled, rotated-away or removed token keeps working on a running ingest for **up to 60 seconds** (the positive authentication cache); after that the crawler gets `401`, keeps everything queued and retries slowly (§9). Nothing is lost. Rotate immediately if a token leaks, and disable the crawler if you need it refused.
