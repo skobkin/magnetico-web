@@ -110,6 +110,7 @@ type UserRow struct {
 	CreatedAt       time.Time
 	LastLoginAt     *time.Time
 	InvitedBy       string // the owner of the invitation this account used; empty if none
+	InvitedByID     int64  // 0 if none
 }
 
 // UsersPage is one page of accounts, ordered by id.
@@ -142,9 +143,7 @@ func (s *Store) Users(ctx context.Context, p access.Principal, q string, after i
 		return UsersPage{}, err
 	}
 	pattern := "%" + escapeLike(q) + "%"
-	rows, err := s.db.Query(ctx, `SELECT u.id, u.username, COALESCE(u.email, ''), u.email_verified_at, u.active, u.role, u.created_at, u.last_login_at,
-       COALESCE((SELECT o.username FROM magnetico_web.invites i JOIN magnetico_web.users o ON o.id = i.owner_id WHERE i.used_by = u.id ORDER BY i.id LIMIT 1), '')
-FROM magnetico_web.users u
+	rows, err := s.db.Query(ctx, `SELECT `+userColumns+` FROM magnetico_web.users u`+invitedBy+`
 WHERE u.id > $1 AND ($2 = '%%' OR u.username ILIKE $2 ESCAPE '\' OR COALESCE(u.email, '') ILIKE $2 ESCAPE '\')
 ORDER BY u.id LIMIT $3`, max(after, 0), pattern, PageSize+1)
 	if err != nil {
@@ -154,7 +153,7 @@ ORDER BY u.id LIMIT $3`, max(after, 0), pattern, PageSize+1)
 	var pg UsersPage
 	for rows.Next() {
 		var u UserRow
-		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.EmailVerifiedAt, &u.Active, &u.Role, &u.CreatedAt, &u.LastLoginAt, &u.InvitedBy); err != nil {
+		if err := scanUser(rows, &u); err != nil {
 			return UsersPage{}, err
 		}
 		pg.Items = append(pg.Items, u)
@@ -182,6 +181,8 @@ type InvitationRow struct {
 	ExpiresAt *time.Time
 	RevokedAt *time.Time
 	Status    string // used, revoked, expired or unused
+	OwnerID   int64
+	UsedByID  int64 // 0 while unused
 }
 
 // InvitationsPage is one page, newest first.
@@ -198,31 +199,40 @@ func (s *Store) Invitations(ctx context.Context, p access.Principal, after int64
 	if after <= 0 {
 		after = 1<<62 - 1
 	}
-	rows, err := s.db.Query(ctx, `SELECT i.id, o.username, COALESCE(u.username, ''), i.used_at, i.created_at, i.expires_at, i.revoked_at,
-       CASE WHEN i.used_by IS NOT NULL THEN 'used' WHEN i.revoked_at IS NOT NULL THEN 'revoked'
-            WHEN i.expires_at IS NOT NULL AND i.expires_at <= now() THEN 'expired' ELSE 'unused' END
-FROM magnetico_web.invites i JOIN magnetico_web.users o ON o.id = i.owner_id LEFT JOIN magnetico_web.users u ON u.id = i.used_by
-WHERE i.id < $1 ORDER BY i.id DESC LIMIT $2`, after, PageSize+1)
+	items, err := s.invitations(ctx, `i.id < $1`, after)
 	if err != nil {
 		return InvitationsPage{}, err
 	}
-	defer rows.Close()
-	var pg InvitationsPage
-	for rows.Next() {
-		var r InvitationRow
-		if err := rows.Scan(&r.ID, &r.Owner, &r.UsedBy, &r.UsedAt, &r.CreatedAt, &r.ExpiresAt, &r.RevokedAt, &r.Status); err != nil {
-			return InvitationsPage{}, err
-		}
-		pg.Items = append(pg.Items, r)
-	}
-	if err := rows.Err(); err != nil {
-		return InvitationsPage{}, err
-	}
+	pg := InvitationsPage{Items: items}
 	if len(pg.Items) > PageSize {
 		pg.Items = pg.Items[:PageSize]
 		pg.Next = pg.Items[PageSize-1].ID
 	}
 	return pg, nil
+}
+
+// invitations reads up to PageSize+1 invitations matching where (fixed text of
+// this package with the argument $1), newest first.
+func (s *Store) invitations(ctx context.Context, where string, arg int64) ([]InvitationRow, error) {
+	rows, err := s.db.Query(ctx, `SELECT i.id, o.username, COALESCE(u.username, ''), i.used_at, i.created_at, i.expires_at, i.revoked_at,
+       CASE WHEN i.used_by IS NOT NULL THEN 'used' WHEN i.revoked_at IS NOT NULL THEN 'revoked'
+            WHEN i.expires_at IS NOT NULL AND i.expires_at <= now() THEN 'expired' ELSE 'unused' END,
+       i.owner_id, COALESCE(i.used_by, 0)
+FROM magnetico_web.invites i JOIN magnetico_web.users o ON o.id = i.owner_id LEFT JOIN magnetico_web.users u ON u.id = i.used_by
+WHERE `+where+` ORDER BY i.id DESC LIMIT $2`, arg, PageSize+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InvitationRow
+	for rows.Next() {
+		var r InvitationRow
+		if err := rows.Scan(&r.ID, &r.Owner, &r.UsedBy, &r.UsedAt, &r.CreatedAt, &r.ExpiresAt, &r.RevokedAt, &r.Status, &r.OwnerID, &r.UsedByID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // ---- trackers -----------------------------------------------------------------------
