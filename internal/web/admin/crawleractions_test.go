@@ -136,6 +136,42 @@ func TestCrawlerControlsAreOffWithoutTheGrants(t *testing.T) {
 	e.refused("/admin/crawlers/"+id+"/disable", nil, http.StatusConflict, "lacks the privilege")
 }
 
+// A registry the pages cannot use is not written either: the same answer for a
+// POST sent without them (a page left open, or a request made by hand).
+func TestCrawlerChangesNeedAUsableIngestSchema(t *testing.T) {
+	t.Run("incompatible", func(t *testing.T) {
+		var id string
+		e := newActionEnv(t, withIngest(t), func(e *actionEnv) {
+			c, err := crawlercred.New(e.pool).Add(e.ctx, "node-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id = c.ID
+			// Incompatible, although every statement of the changes would run.
+			e.exec(`ALTER TABLE magnetico_ingest.quarantine DROP COLUMN detail`)
+		})
+		for _, p := range []string{"/admin/crawlers", "/admin/crawlers/" + id + "/disable", "/admin/crawlers/" + id + "/enable", "/admin/crawlers/" + id + "/rotate-token"} {
+			e.refused(p, url.Values{"name": {"node-2"}}, http.StatusConflict, "not compatible")
+		}
+		if n := e.count(`SELECT count(*) FROM magnetico_ingest.crawlers WHERE enabled AND token_rotated_at IS NULL`); n != 1 {
+			t.Errorf("%d untouched crawlers, want the 1 there was", n)
+		}
+		if n := e.count(`SELECT count(*) FROM magnetico_ingest.crawlers`); n != 1 {
+			t.Errorf("%d crawlers, want 1", n)
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		e := newActionEnv(t, func(e *actionEnv) {
+			e.actions.Manager = manage.New(manage.Config{Accounts: e.store, Crawlers: crawlercred.New(e.pool),
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		})
+		id := "/admin/crawlers/00000000-0000-4000-8000-000000000000"
+		for _, p := range []string{"/admin/crawlers", id + "/disable", id + "/enable", id + "/rotate-token"} {
+			e.refused(p, url.Values{"name": {"node-2"}}, http.StatusConflict, "does not exist in this database")
+		}
+	})
+}
+
 // readerRole creates a role with USAGE on schemas, SELECT on the web schema and
 // the extra grants, and returns a pool that connects as it.
 func readerRole(t *testing.T, e *actionEnv, schemas []string, extra ...string) *pgxpool.Pool {

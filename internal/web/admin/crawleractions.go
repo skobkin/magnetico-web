@@ -156,6 +156,17 @@ func (h *Handlers) addCrawler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The controls are not offered without a usable registry, and a request sent
+	// anyway writes nothing (the crawler routes with an id: readCrawler).
+	ingest, err := h.stats.IngestStatus(r.Context(), p)
+	if err != nil {
+		h.unavailable(w, r, err)
+		return
+	}
+	if ingest.State != stats.IngestOK {
+		h.renderCrawlers(w, r, p, stats.Cursor{}, http.StatusConflict, h.chrome(r, "crawlers"))
+		return
+	}
 	c, err := h.actions.Manager.AddCrawler(r.Context(), p, r.PostFormValue("name"))
 	h.stats.InvalidateCrawlers()
 	if err != nil {
@@ -198,15 +209,11 @@ func (h *Handlers) rotateCrawler(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) setCrawlerEnabled(enabled bool, done string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, ok := h.principal(w, r, false)
+		p, d, ok := h.readCrawler(w, r)
 		if !ok {
 			return
 		}
-		id := r.PathValue("id")
-		if !canonicalUUID.MatchString(id) {
-			h.badRequest(w, r)
-			return
-		}
+		id := d.Crawler.ID
 		err := h.actions.Manager.SetCrawlerEnabled(r.Context(), p, id, enabled)
 		h.stats.InvalidateCrawlers()
 		if err != nil {
