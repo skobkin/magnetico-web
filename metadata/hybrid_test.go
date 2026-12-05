@@ -186,7 +186,7 @@ func TestValidateHybridRejectsShape(t *testing.T) {
 		want hybridReason
 	}{
 		{"single file with two tree files", hybridInfo(hybridPiece, nil,
-			treeDir(map[string]metainfo.FileTree{"x": treeFile(hybridPiece), "y": treeFile(0)})), hybridSingleFileShape},
+			treeDir(map[string]metainfo.FileTree{"hybrid": treeFile(hybridPiece), "y": treeFile(0)})), hybridSingleFileShape},
 		{"single file with a different length", hybridInfo(hybridPiece, nil,
 			treeDir(map[string]metainfo.FileTree{"hybrid": treeFile(hybridPiece - 1)})), hybridSingleFileShape},
 		{"single file at the tree root", hybridInfo(hybridPiece, nil, treeFile(hybridPiece)), hybridSingleFileShape},
@@ -273,10 +273,10 @@ func wantHybridReason(t *testing.T, err error, want hybridReason) {
 	}
 }
 
-// TestExtractMetadataHybridIssue89 runs the examples of #89 (A to E, with C the
-// control case) through the crawler's real path. They are raw bencode because
-// marshalling a Go tree cannot produce an empty node.
-func TestExtractMetadataHybridIssue89(t *testing.T) {
+// TestExtractMetadataRejectsMalformedHybridLayouts runs the examples of #89 (A
+// to E, with C the control case) through the crawler's real path. They are raw
+// bencode because marshalling a Go tree cannot produce an empty node.
+func TestExtractMetadataRejectsMalformedHybridLayouts(t *testing.T) {
 	t.Parallel()
 
 	str := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
