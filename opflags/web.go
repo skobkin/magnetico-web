@@ -49,6 +49,7 @@ type WebOptions struct {
 
 	SearchTimeout     time.Duration `long:"search-timeout" description:"SQL deadline of a search (1s-15m). Reverse-proxy timeouts must exceed it." default:"60s"`
 	SearchConcurrency int           `long:"search-concurrency" description:"Maximum simultaneous searches (1 to pool-max-conns minus 2)." default:"4"`
+	SearchWalkBudget  time.Duration `long:"search-walk-budget" description:"How long a word search sorted by date or size may walk the ordered index before it is run again from the name index (1ms-10s, whole milliseconds; 0 turns the second run off)." default:"50ms"`
 	RequestTimeout    time.Duration `long:"request-timeout" description:"Deadline of non-search requests (5s-10m)." default:"30s"`
 	ShutdownTimeout   time.Duration `long:"shutdown-timeout" description:"Grace period for in-flight requests on SIGINT/SIGTERM (1s-10m)." default:"30s"`
 
@@ -97,6 +98,9 @@ type WebOptions struct {
 	// TrackerCheckOn is the parsed TrackerCheck. Its zero value (an options
 	// literal that skips check()) runs no scheduled check.
 	TrackerCheckOn bool `yaml:"-"`
+	// SearchFallbackDisabled records a SearchWalkBudget of 0; inverted like
+	// RSSV1Disabled, so that an options literal keeps the second run.
+	SearchFallbackDisabled bool `yaml:"-"`
 
 	// Administrator subcommands (`web user …`, `web tracker …`); bare `web`
 	// runs the service. Subcommand records the selected one as "user add",
@@ -146,6 +150,7 @@ var webEnvs = []webEnv{
 	{webEnvPrefix + "SESSION_REMEMBER_LIFETIME", "session-remember-lifetime", "sessionRememberLifetime", envDuration(func(o *WebOptions) *time.Duration { return &o.SessionRememberLifetime })},
 	{webEnvPrefix + "SEARCH_TIMEOUT", "search-timeout", "searchTimeout", envDuration(func(o *WebOptions) *time.Duration { return &o.SearchTimeout })},
 	{webEnvPrefix + "SEARCH_CONCURRENCY", "search-concurrency", "searchConcurrency", envInt(func(o *WebOptions) *int { return &o.SearchConcurrency })},
+	{webEnvPrefix + "SEARCH_WALK_BUDGET", "search-walk-budget", "searchWalkBudget", envDuration(func(o *WebOptions) *time.Duration { return &o.SearchWalkBudget })},
 	{webEnvPrefix + "REQUEST_TIMEOUT", "request-timeout", "requestTimeout", envDuration(func(o *WebOptions) *time.Duration { return &o.RequestTimeout })},
 	{webEnvPrefix + "SHUTDOWN_TIMEOUT", "shutdown-timeout", "shutdownTimeout", envDuration(func(o *WebOptions) *time.Duration { return &o.ShutdownTimeout })},
 	{webEnvPrefix + "INVITE_QUOTA", "invite-quota", "inviteQuota", envInt(func(o *WebOptions) *int { return &o.InviteQuota })},
@@ -405,6 +410,11 @@ func (o *WebOptions) checkLimits() error {
 	if !within(o.SearchTimeout, time.Second, 15*time.Minute) {
 		return errors.New("search-timeout must be between 1s and 15m")
 	}
+	// PostgreSQL takes the budget in whole milliseconds.
+	if b := o.SearchWalkBudget; b != 0 && (!within(b, time.Millisecond, 10*time.Second) || b%time.Millisecond != 0) {
+		return errors.New("search-walk-budget must be 0 or between 1ms and 10s in whole milliseconds")
+	}
+	o.SearchFallbackDisabled = o.SearchWalkBudget == 0
 	if !within(o.RequestTimeout, 5*time.Second, 10*time.Minute) {
 		return errors.New("request-timeout must be between 5s and 10m")
 	}

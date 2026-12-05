@@ -357,6 +357,53 @@ func TestWebLimitValidation(t *testing.T) {
 	}
 }
 
+// The search walk budget (web-v1 §6.2.7) is 50ms by default, in every source
+// a duration, and 0 turns the second run off. The zero value of an options
+// literal does not: it keeps the default.
+func TestWebSearchWalkBudget(t *testing.T) {
+	webEnvClean(t)
+	if (&WebOptions{}).SearchFallbackDisabled {
+		t.Fatal("the zero value must not turn the second run off")
+	}
+	const pub = "web:\n  publicURL: https://magnet.example.org\n"
+	check := func(name string, o *OpFlags, err error, want time.Duration) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if o.Web.SearchWalkBudget != want || o.Web.SearchFallbackDisabled != (want == 0) {
+			t.Errorf("%s: budget %v, off %v; want %v", name, o.Web.SearchWalkBudget, o.Web.SearchFallbackDisabled, want)
+		}
+	}
+	o, err := parseWeb(t, "--public-url", webPublic)
+	check("default", o, err, 50*time.Millisecond)
+	for _, v := range []string{"0", "0s", "1ms", "200ms", "10s"} {
+		want, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := parseWeb(t, "--public-url", webPublic, "--search-walk-budget", v)
+		check("flag "+v, o, err, want)
+	}
+	// A bare number is how a YAML file writes zero.
+	o, err = parseWebFile(t, writeWebConfig(t, pub+"  searchWalkBudget: 0\n"))
+	check("file 0", o, err, 0)
+	o, err = parseWebFile(t, writeWebConfig(t, pub+"  searchWalkBudget: 75ms\n"))
+	check("file 75ms", o, err, 75*time.Millisecond)
+	t.Setenv("MAGNETICO_WEB_SEARCH_WALK_BUDGET", "0")
+	o, err = parseWebFile(t, writeWebConfig(t, pub+"  searchWalkBudget: 75ms\n"))
+	check("ENV beats file", o, err, 0)
+	o, err = parseWeb(t, "--public-url", webPublic, "--search-walk-budget", "20ms")
+	check("CLI beats ENV", o, err, 20*time.Millisecond)
+
+	for _, v := range []string{"-1ms", "500us", "1500us", "11s"} {
+		t.Setenv("MAGNETICO_WEB_SEARCH_WALK_BUDGET", v)
+		if _, err := parseWeb(t, "--public-url", webPublic); err == nil || !strings.Contains(err.Error(), "search-walk-budget") {
+			t.Errorf("%s: %v, want it refused", v, err)
+		}
+	}
+}
+
 // The scheduled tracker check is on by default; the switch is a boolean
 // string in every source, and the zero value of an options literal runs no
 // check (tests that skip check() never probe the public list).

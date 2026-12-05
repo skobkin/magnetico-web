@@ -35,6 +35,18 @@ import (
 	"github.com/skobkin/magnetico-web/persistence"
 )
 
+// searchOptions are the search settings of o. An options literal that names no
+// walk budget keeps the Reader's default.
+func searchOptions(o *opflags.WebOptions) []persistence.ReaderOption {
+	switch {
+	case o.SearchFallbackDisabled:
+		return []persistence.ReaderOption{persistence.WithSearchWalkBudget(0)}
+	case o.SearchWalkBudget > 0:
+		return []persistence.ReaderOption{persistence.WithSearchWalkBudget(o.SearchWalkBudget)}
+	}
+	return nil
+}
+
 // Sources are the live objects a diagnostic build may report on.
 type Sources struct {
 	FileCache *filecache.Cache
@@ -116,7 +128,7 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 	// Search, details and the file browser (W4). The file-index cache owns the
 	// only request-detached work; it is stopped after requests drain and
 	// before the database closes.
-	reader := persistence.NewReader(backend.Pool(), codec.DefaultLimits())
+	reader := persistence.NewReader(backend.Pool(), codec.DefaultLimits(), searchOptions(o)...)
 	searchSvc, err := websearch.New(reader, websearch.Config{Concurrency: o.SearchConcurrency})
 	if err != nil {
 		return nil, err

@@ -55,10 +55,11 @@ const (
 )
 
 // searchWalkBudget is how long a date- or size-ordered name search may walk the
-// ordered index before it is run again without one (#57). The walk finds common
-// words within milliseconds; for words that rarely occur together, which the
-// planner cannot foresee, it reads the whole table where the trigram index
-// answers in milliseconds.
+// ordered index before it is run again without one (#57), unless
+// WithSearchWalkBudget says otherwise. The walk finds common words within
+// milliseconds; for words that rarely occur together, which the planner cannot
+// foresee, it reads the whole table where the trigram index answers in
+// milliseconds.
 const searchWalkBudget = 50 * time.Millisecond
 
 // StatementTimeout derives the PostgreSQL statement_timeout from the time
@@ -81,9 +82,25 @@ type Reader struct {
 	walkBudget time.Duration
 }
 
+// ReaderOption changes a setting of a new Reader.
+type ReaderOption func(*Reader)
+
+// WithSearchWalkBudget sets how long a date- or size-ordered word search may
+// walk the ordered index before it is run again without one. The budget is
+// rounded down to whole milliseconds, PostgreSQL's unit; below one millisecond
+// the second run is off, and the search runs once, planned for its words.
+func WithSearchWalkBudget(d time.Duration) ReaderOption {
+	// A statement_timeout of 0 would be no limit, so it is never sent.
+	return func(r *Reader) { r.walkBudget = d.Truncate(time.Millisecond) }
+}
+
 // NewReader returns a Reader over a caller-owned pool (the caller closes it).
-func NewReader(pool *pgxpool.Pool, limits codec.Limits) *Reader {
-	return &Reader{pool: pool, limits: limits, now: time.Now, walkBudget: searchWalkBudget}
+func NewReader(pool *pgxpool.Pool, limits codec.Limits, opts ...ReaderOption) *Reader {
+	r := &Reader{pool: pool, limits: limits, now: time.Now, walkBudget: searchWalkBudget}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // readTx runs fn in a READ ONLY transaction with a statement_timeout strictly
@@ -529,8 +546,8 @@ func (r *Reader) searchTorrents(ctx context.Context, spec SearchSpec, form searc
 		var err error
 		// Only these searches can be left walking an ordered index and
 		// filtering row by row: the sort by name sorts its matches, and an
-		// empty query filters nothing.
-		if form == searchRowValue && spec.Sort != SortName && len(spec.Terms) > 0 {
+		// empty query filters nothing. A budget of 0 turns the second run off.
+		if form == searchRowValue && spec.Sort != SortName && len(spec.Terms) > 0 && r.walkBudget > 0 {
 			items, err = r.walkOrFallBack(ctx, tx, spec)
 		} else {
 			items, err = querySearch(ctx, tx, spec, form)

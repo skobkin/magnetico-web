@@ -145,6 +145,56 @@ func TestSearchFallsBackWhenTheOrderedWalkIsSlow(t *testing.T) {
 	}
 }
 
+// The walk budget is the operator's: a value is what the walk runs under, and
+// zero turns the second run off. A search then runs once, still planned for its
+// words each time.
+func TestSearchWalkBudgetOption(t *testing.T) {
+	e := newReaderEnv(t)
+	e.seed(t, "needle", 1, 1, 1)
+	rec := &sqlRecorder{}
+	cfg, err := pgxpool.ParseConfig(e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = rec
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	for _, tt := range []struct {
+		name   string
+		budget time.Duration
+		walk   string // the walk's statement_timeout, "" for no walk
+	}{
+		{"set", 2 * time.Second, "2000"},
+		{"whole milliseconds", 2500*time.Millisecond + 700*time.Microsecond, "2500"},
+		{"off", 0, ""},
+		// PostgreSQL reads a statement_timeout of 0 as no limit at all.
+		{"below a millisecond", 700 * time.Microsecond, ""},
+		{"negative", -time.Second, ""},
+	} {
+		rec.reset()
+		r := NewReader(pool, codec.DefaultLimits(), WithSearchWalkBudget(tt.budget))
+		page, err := r.SearchTorrents(ctx, SearchSpec{Terms: []string{"needle"}, Sort: SortDiscovered, Limit: 5})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("%s: %d items, %v", tt.name, len(page.Items), err)
+		}
+		savepoint := slices.ContainsFunc(rec.sqls, func(s string) bool { return strings.HasPrefix(s, "savepoint") })
+		walk := slices.Contains(rec.sqls, "SET LOCAL statement_timeout = "+tt.walk)
+		if savepoint != (tt.walk != "") || (tt.walk != "" && !walk) {
+			t.Errorf("%s: statements %v, want the walk under %q", tt.name, rec.sqls, tt.walk)
+		}
+		sqls, args := rec.payload()
+		if len(sqls) != 1 || len(args[0]) == 0 || args[0][0] != pgx.QueryExecModeDescribeExec {
+			t.Errorf("%s: %d data statements, args %v, want one planned for its words", tt.name, len(sqls), args)
+		}
+	}
+}
+
 // A request whose time runs out between the walk and the second statement
 // reports a spent budget, not a storage failure.
 func TestSearchBudgetSpentByTheWalkIsNotAStorageError(t *testing.T) {
