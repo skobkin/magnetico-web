@@ -8,11 +8,13 @@ package cli
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -307,5 +309,91 @@ func TestAdministratorManagementWithTheDocumentedRoleBinary(t *testing.T) {
 		if strings.Contains(logs, strings.TrimPrefix(s, "/password/reset/")) {
 			t.Errorf("a secret (%.8s…) reached the web log", s)
 		}
+	}
+}
+
+// A check asked for on /admin/trackers runs in the real service and records its
+// result. The check is on here, so the seeded public trackers are removed before
+// the service starts (web-v1 §12.13); the only ones left are loopback, which the
+// egress policy refuses without sending a packet.
+func TestAdministratorTrackerCheckBinary(t *testing.T) {
+	bin := buildBinary(t)
+	dsn := harnessAppAccount(t)
+	for _, cmd := range []string{"schema-init", "web-schema-init"} {
+		if out, code := runWebSchemaInit(t, bin, dsn, cmd); code != 0 {
+			t.Fatalf("migrate %s: exit %d: %s", cmd, code, out)
+		}
+	}
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	sqlExec(t, dsn, `DELETE FROM magnetico_web.trackers`)
+	for i, u := range []string{"udp://" + udp.LocalAddr().String() + "/announce", "http://" + tcp.Addr().String() + "/announce"} {
+		sqlExec(t, dsn, `INSERT INTO magnetico_web.trackers (url, position) VALUES ($1, $2)`, u, i+1)
+	}
+	// The guard of this test: nothing but loopback may be checked.
+	if n := sqlCount(t, dsn, `SELECT count(*) FROM magnetico_web.trackers WHERE url !~ '^(udp|http)://127[.]0[.]0[.]1:'`); n != 0 {
+		t.Fatalf("%d trackers that are not loopback; the service is not started", n)
+	}
+	mkAccount(t, bin, dsn, "boss", "admin")
+	web := startWeb(t, bin, dsn, "http", "MAGNETICO_WEB_TRACKER_CHECK_ENABLED=true")
+	boss := newBrowser(t, web.addr)
+	if resp := boss.login("boss", adminPW); resp.StatusCode != 303 {
+		t.Fatalf("login: %d\n%s", resp.StatusCode, boss.body)
+	}
+	// A run records its results before it releases the run lock, so the next
+	// request may still be told that a check is running (409) for a moment.
+	ask := func(path string) {
+		waitFor(t, "POST "+path, func() bool {
+			boss.get("/admin/trackers")
+			resp := boss.post(path, url.Values{"csrf_token": {boss.token()}})
+			if resp.StatusCode != 303 && resp.StatusCode != 409 {
+				t.Fatalf("POST %s: %d\n%s", path, resp.StatusCode, boss.body)
+			}
+			return resp.StatusCode == 303
+		})
+	}
+	results := func() int {
+		return sqlCount(t, dsn, `SELECT count(*) FROM magnetico_web.tracker_status WHERE outcome = 'refused'`)
+	}
+	first := sqlString(t, dsn, `SELECT id::text FROM magnetico_web.trackers ORDER BY position LIMIT 1`)
+	ask("/admin/trackers/" + first + "/check")
+	waitFor(t, "the result of one check", func() bool { return results() == 1 })
+	ask("/admin/trackers/check")
+	waitFor(t, "the results of a check of all", func() bool { return results() == 2 })
+
+	// Nothing was sent to either listener.
+	if err := udp.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := udp.ReadFrom(make([]byte, 64)); err == nil {
+		t.Errorf("a %d byte datagram reached a refused tracker", n)
+	}
+	if err := tcp.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := tcp.Accept(); err == nil {
+		c.Close()
+		t.Error("a connection reached a refused tracker")
+	}
+
+	// The service with its check task stops cleanly.
+	if err := web.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-web.exited:
+		if err != nil {
+			t.Errorf("exit: %v\n%s", err, web.out.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the service did not stop:\n%s", web.out.String())
 	}
 }
