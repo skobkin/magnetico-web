@@ -240,7 +240,7 @@ func (v *VerifyRejections) count(err error) {
 		v.Decode++
 	case errors.Is(err, ErrV2OnlyUnsupported):
 		v.V2Only++
-	case errors.Is(err, errPiecesLength), errors.Is(err, errZeroPieceLength), errors.Is(err, errPieceCount):
+	case errors.Is(err, errPiecesLength), errors.Is(err, errNonPositivePieceLength), errors.Is(err, errPieceCount):
 		v.Pieces++
 	case errors.As(err, &mismatch):
 		switch mismatch.reason {

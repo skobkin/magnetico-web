@@ -29,11 +29,11 @@ var ErrTotalSizeOverflow = errors.New("total file size overflows uint64")
 
 // Verification failures the crawler counts apart (see VerifyRejections).
 var (
-	errInfohashMismatch = errors.New("infohash mismatch")
-	errPiecesLength     = errors.New("pieces has invalid length")
-	errZeroPieceLength  = errors.New("zero piece length")
-	errPieceCount       = errors.New("piece count and file lengths are at odds")
-	errNoFiles          = errors.New("no files would be persisted")
+	errInfohashMismatch       = errors.New("infohash mismatch")
+	errPiecesLength           = errors.New("pieces has invalid length")
+	errNonPositivePieceLength = errors.New("piece length is not positive")
+	errPieceCount             = errors.New("piece count and file lengths are at odds")
+	errNoFiles                = errors.New("no files would be persisted")
 )
 
 // decodeError marks metadata the bencode decoder refused; it reads as the
@@ -108,8 +108,10 @@ func validateInfo(info *metainfo.Info) error {
 	if len(info.Pieces)%20 != 0 {
 		return errPiecesLength
 	}
-	if info.PieceLength == 0 {
-		return errZeroPieceLength
+	// A negative length would pass the piece count below: Go's division
+	// truncates toward zero.
+	if info.PieceLength <= 0 {
+		return errNonPositivePieceLength
 	}
 	if info.HasV2() {
 		// Hybrid (v1 fields + v2 tree): the v1 layer is authoritative for

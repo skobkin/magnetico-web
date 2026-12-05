@@ -36,6 +36,12 @@ func TestVerifyRejectionCounts(t *testing.T) {
 		{"v2 only", extract("d9:file treed1:n" + emptyFile + "e" + hybrid + pieces(0)), VerifyRejections{V2Only: 1}},
 		{"pieces length", extract("d6:lengthi1e4:name1:n12:piece lengthi16384e6:pieces1:xe"), VerifyRejections{Pieces: 1}},
 		{"zero piece length", extract("d6:lengthi1e4:name1:n12:piece lengthi0e6:pieces0:e"), VerifyRejections{Pieces: 1}},
+		// Its piece count looks right, because the division truncates.
+		{
+			"negative piece length",
+			extract("d6:lengthi30000e4:name1:n12:piece lengthi-16384e6:pieces0:e"),
+			VerifyRejections{Pieces: 1},
+		},
 		{"piece count", extract("d6:lengthi1e4:name1:n" + pieces(2)), VerifyRejections{Pieces: 1}},
 		{
 			"hybrid piece count",
