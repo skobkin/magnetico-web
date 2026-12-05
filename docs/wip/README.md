@@ -38,6 +38,7 @@ This directory contains **implementation assignments**, not automatic execution 
 | 32 | Task 93 — application version in the administrator overview ([plan and verification](93-admin-app-version-plan.md)) | **Implemented; awaiting the owner's review.** The Status card shows the version of the running web process. |
 | 33 | Task 89 — strict BEP 52 check of hybrid torrents ([report](89-hybrid-strict-bep52-report.md), issue #89; telemetry follow-up #104) | **Implemented; awaiting the owner's review.** Hybrid v1/v2 layouts checked strictly; verification rejections counted by reason in the crawl summary line. No schema, protocol or telemetry change. |
 | 34 | Task 57 — search for words that rarely occur together ([report](57-search-rare-pairs-report.md), [measurements](57-measurements/), issue #57) | **Implemented; awaiting the owner's review** (web-v1 revision 13 approved by the owner, 2026-12-05). Date- and size-ordered word searches fall back to the trigram index after the walk budget (50 ms by default, configurable) and are always planned for their words. No schema or index change; very common words behind a long non-matching run stay at 220–275 ms (the 10 % sample with 3,000,000 newer synthetic rows added). |
+| 35 | Task 94 — management in the administrator section ([plan](94-admin-management-plan.md), issue #94; audit log #95) | **In progress.** |
 
 Approved reference contracts live in [`docs/specs/`](../specs/): [`wire-format-v1.md`](../specs/wire-format-v1.md) and [`postgresql-persistence-v2.md`](../specs/postgresql-persistence-v2.md).
 
