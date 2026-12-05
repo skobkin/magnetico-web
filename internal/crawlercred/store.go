@@ -113,13 +113,29 @@ FROM magnetico_ingest.crawlers ORDER BY lower(name), crawler_id`)
 	return out, nil
 }
 
+// The two ways a crawler is named: by the operator by name (case-insensitive),
+// by the web administrator section by id.
+const (
+	byName = `lower(name) = lower($1)`
+	byID   = `crawler_id = $1::uuid`
+)
+
 // SetEnabled disables or enables a crawler by name (case-insensitive). The
 // identity and the token are untouched.
 func (s *Store) SetEnabled(ctx context.Context, name string, enabled bool) error {
+	return s.setEnabled(ctx, byName, name, enabled)
+}
+
+// SetEnabledByID is SetEnabled for the crawler with this id (a UUID).
+func (s *Store) SetEnabledByID(ctx context.Context, id string, enabled bool) error {
+	return s.setEnabled(ctx, byID, id, enabled)
+}
+
+func (s *Store) setEnabled(ctx context.Context, where, key string, enabled bool) error {
 	tag, err := s.db.Exec(ctx, `UPDATE magnetico_ingest.crawlers
 SET enabled = $2,
     disabled_at = CASE WHEN $2 THEN NULL WHEN enabled THEN now() ELSE disabled_at END
-WHERE lower(name) = lower($1)`, name, enabled)
+WHERE `+where, key, enabled)
 	if err != nil {
 		return fmt.Errorf("crawlers: set enabled: %w", err)
 	}
@@ -132,6 +148,15 @@ WHERE lower(name) = lower($1)`, name, enabled)
 // RotateToken replaces the crawler's credential. The identity is unchanged and
 // the enabled state is not touched (a disabled crawler stays disabled).
 func (s *Store) RotateToken(ctx context.Context, name string) (Created, error) {
+	return s.rotateToken(ctx, byName, name)
+}
+
+// RotateTokenByID is RotateToken for the crawler with this id (a UUID).
+func (s *Store) RotateTokenByID(ctx context.Context, id string) (Created, error) {
+	return s.rotateToken(ctx, byID, id)
+}
+
+func (s *Store) rotateToken(ctx context.Context, where, key string) (Created, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		token, err := newToken()
 		if err != nil {
@@ -141,7 +166,7 @@ func (s *Store) RotateToken(ctx context.Context, name string) (Created, error) {
 		var c Created
 		err = s.db.QueryRow(ctx, `UPDATE magnetico_ingest.crawlers
 SET token_hash = $2, token_rotated_at = now()
-WHERE lower(name) = lower($1) RETURNING crawler_id::text, name`, name, digest[:]).Scan(&c.ID, &c.Name)
+WHERE `+where+` RETURNING crawler_id::text, name`, key, digest[:]).Scan(&c.ID, &c.Name)
 		switch {
 		case err == nil:
 			c.Token = token
