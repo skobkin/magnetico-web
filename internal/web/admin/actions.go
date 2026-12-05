@@ -67,6 +67,9 @@ var notices = map[string]string{
 	"invites-added":   "The invitations were created. Their owner finds them on the account page.",
 	"invites-revoked": "The unused invitations were revoked.",
 	"invite-revoked":  "The invitation was revoked.",
+
+	"crawler-disabled": "The crawler was disabled. " + propagation,
+	"crawler-enabled":  "The crawler was enabled. " + propagation,
 }
 
 // withNotice adds the success callout of the redirect that led here.

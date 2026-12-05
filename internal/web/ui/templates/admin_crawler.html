@@ -12,6 +12,8 @@
 {{if .Summary}}<ul class="summary-line" aria-label="Summary">{{range .Summary}}<li>{{if .Class}}<span class="status {{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}</li>{{end}}</ul>{{end}}</div></div>
 {{template "admintabs" .}}
 {{if .ViewTabs}}{{template "subtabs" .}}{{end}}
+{{if .NoChange}}<p class="subtext">{{.NoChange}}</p>
+{{else if .Actions}}<div class="form-actions">{{if .Enable}}<form method="post" action="{{.Enable}}">{{template "csrf" .CSRFToken}}<button type="submit" class="btn small">Enable crawler</button></form>{{end}}{{range .Actions}}{{template "confirm" .}}{{end}}<span class="subtext">Running ingest instances apply a change within 60 seconds.</span></div>{{end}}
 {{if not .Problem}}
 
 {{if eq .View "overview"}}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/server"
@@ -145,6 +146,8 @@ type crawlersPage struct {
 	// the cache, and after a failed refresh it is the last known good.
 	Stale     bool
 	FetchedAt string
+	// NoAdd says why a crawler cannot be added; empty if it can.
+	NoAdd string
 }
 
 func (h *Handlers) crawlersPage(w http.ResponseWriter, r *http.Request) {
@@ -164,12 +167,27 @@ func (h *Handlers) crawlersPage(w http.ResponseWriter, r *http.Request) {
 		}
 		after.Name = name
 	}
+	h.renderCrawlers(w, r, p, after, http.StatusOK, h.chrome(r, "crawlers"))
+}
+
+func (h *Handlers) renderCrawlers(w http.ResponseWriter, r *http.Request, p access.Principal, after stats.Cursor, status int, c chrome) {
 	page, f, err := h.stats.Crawlers(r.Context(), p, after)
 	if err != nil {
 		h.unavailable(w, r, err)
 		return
 	}
-	h.render(w, r, http.StatusOK, "admin_crawlers", buildCrawlersPage(h.chrome(r, "crawlers"), page, f, time.Now()))
+	pg := buildCrawlersPage(c, page, f, time.Now())
+	if pg.Problem == "" {
+		add, _, err := h.store.CrawlerWrites(r.Context(), p)
+		if err != nil {
+			h.unavailable(w, r, err)
+			return
+		}
+		if !add {
+			pg.NoAdd = noCrawlerAdd
+		}
+	}
+	h.render(w, r, status, "admin_crawlers", pg)
 }
 
 // buildCrawlersPage turns one page of the registry into its view; relative

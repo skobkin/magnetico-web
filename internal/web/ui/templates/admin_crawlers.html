@@ -1,15 +1,19 @@
 {{define "title"}}Crawlers · Administration{{end}}
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="{{asset "admin.css"}}">{{end}}
 {{define "stack"}}
 {{- if .Stale}}{{template "callout" (callout "warning" "The database could not be read just now; this is the last known state from " .FetchedAt ".")}}{{end}}
 {{- if .Problem}}{{template "callout" (callout "warning" .Problem)}}
 {{- else if not .StatsAvailable}}{{template "callout" (callout "warning" "Statistics are unavailable, so only the registry is shown (no activity).")}}{{end -}}
 {{end}}
 {{define "content"}}
-<div class="page-intro"><div class="page-title-wrap"><h1>Crawlers</h1><p>Registered crawlers and their last activity · read-only · times in UTC</p></div></div>
+<div class="page-intro"><div class="page-title-wrap"><h1>Crawlers</h1><p>Registered crawlers and their last activity · open one to rotate its token or disable it · times in UTC</p></div></div>
 {{template "admintabs" .}}
 {{if not .Problem}}
+<section class="section-card"><div class="section-card-head"><div><h2>Add a crawler</h2><p>Its token is created here and shown once.{{with .NoAdd}} {{.}}{{end}}</p></div></div><div class="section-card-body">
+<form method="post" action="/admin/crawlers" class="form-actions">{{template "csrf" .CSRFToken}}<label class="field">Name<input type="text" name="name" maxlength="64" required autocomplete="off"{{if .NoAdd}} disabled{{end}}></label><button type="submit" class="btn primary"{{if .NoAdd}} disabled{{end}}>Add crawler</button></form>
+</div></section>
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}
 <div class="table-wrap"><table class="data-table admin-table">
@@ -21,7 +25,7 @@
 </table></div>
 <p class="subtext">Totals since the crawler first connected. Hover a value for its exact figure, a time for the UTC date, an id for the full id.</p>
 {{if .NextHref}}<p><a class="btn small" href="{{.NextHref}}">Next page</a></p>{{end}}
-{{else}}<p class="subtext">No crawler is registered. Add one with <code>magnetico ingest crawler add &lt;name&gt;</code>.</p>{{end}}
+{{else}}<p class="subtext">No crawler is registered. Add one above or with <code>magnetico ingest crawler add &lt;name&gt;</code>.</p>{{end}}
 </div></section>
 <section class="section-card"><div class="section-card-head"><div><h2>States</h2></div></div><div class="section-card-body">
 <dl class="legend">
@@ -33,6 +37,6 @@
 </dl>
 <p class="subtext">Telemetry: <em>reporting</em> (a report within two intervals and 30 s), <em>stale</em> (within 15 minutes), <em>not reporting</em>, <em>stopped</em> (the crawler shut down gracefully), <em>no telemetry</em> (never reported, for example an older crawler) or <em>unavailable</em> (the telemetry tables cannot be read). Open a crawler for its telemetry.</p>
 </div></section>
-<p class="subtext">Read at {{.FetchedAt}} · credentials are managed with the <code>magnetico ingest crawler</code> commands; this page never shows a token or its digest.</p>
+<p class="subtext">Read at {{.FetchedAt}} · a token is shown only when it is created; this page never shows a token or its digest.</p>
 {{end}}
 {{end}}

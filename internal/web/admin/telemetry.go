@@ -96,6 +96,11 @@ type crawlerDetailPage struct {
 	Charts                    []telemetryCard
 	Stale                     bool
 	FetchedAt                 string
+	// The management controls (crawleractions.go). NoChange says why there are
+	// none; Enable is the POST target of "Enable crawler", empty if enabled.
+	Actions  []confirmation
+	Enable   string
+	NoChange string
 }
 
 func telemetryClass(s stats.TelemetryState) string {
@@ -135,7 +140,11 @@ func (h *Handlers) crawlerPage(w http.ResponseWriter, r *http.Request) {
 		h.unavailable(w, r, err)
 		return
 	}
-	h.render(w, r, http.StatusOK, "admin_crawler", buildCrawlerDetail(h.chrome(r, "crawlers"), view, d, f, time.Now()))
+	pg := buildCrawlerDetail(withNotice(h.chrome(r, "crawlers"), r), view, d, f, time.Now())
+	if !h.crawlerControls(w, r, p, &pg) {
+		return
+	}
+	h.render(w, r, http.StatusOK, "admin_crawler", pg)
 }
 
 // parseCrawlerView reads ?view= strictly: absent means the overview; an unknown
@@ -143,10 +152,14 @@ func (h *Handlers) crawlerPage(w http.ResponseWriter, r *http.Request) {
 func parseCrawlerView(q url.Values) (string, bool) {
 	view := viewOverview
 	for k, v := range q {
-		if k != "view" || len(v) != 1 {
+		switch {
+		case len(v) != 1:
+			return "", false
+		case k == "view":
+			view = v[0]
+		case k != "done": // the notice of the change that led here
 			return "", false
 		}
-		view = v[0]
 	}
 	for _, c := range crawlerViews {
 		if c.key == view {

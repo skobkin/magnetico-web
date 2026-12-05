@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/codec"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	webaccount "github.com/skobkin/magnetico-web/internal/web/account"
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	webadmin "github.com/skobkin/magnetico-web/internal/web/admin"
@@ -210,7 +211,9 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 		webadmin.TrackerCheck{Enabled: o.TrackerCheckOn, Interval: o.TrackerCheckInterval},
 		admindiag.New(admindiag.SMTPUnconfigured(o.SMTPConfigured())),
 		webadmin.Actions{
-			Manager:    adminmanage.New(adminmanage.Config{Accounts: accountStore, Logger: logger}),
+			Manager: adminmanage.New(adminmanage.Config{
+				Accounts: accountStore, Crawlers: crawlercred.New(backend.Pool()), Logger: logger,
+			}),
 			PublicBase: o.PublicBaseURL,
 		})
 

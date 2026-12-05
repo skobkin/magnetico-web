@@ -57,6 +57,7 @@ func Install(srv *server.Server, svc *stats.Service, store *data.Store, tc Track
 	h.installPages(rt)
 	h.installTelemetry(rt)
 	h.installActions(rt)
+	h.installCrawlerActions(rt)
 	return h
 }
 

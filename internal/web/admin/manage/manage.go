@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"strconv"
 
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 )
@@ -22,6 +23,8 @@ var ErrSelf = errors.New("an administrator cannot disable their own account")
 // Config holds what the changes are made with.
 type Config struct {
 	Accounts *accounts.Store
+	// Crawlers writes magnetico_ingest.crawlers through the web database.
+	Crawlers *crawlercred.Store
 	Logger   *slog.Logger
 }
 
@@ -33,10 +36,15 @@ func New(cfg Config) *Manager { return &Manager{cfg: cfg} }
 
 // act checks the administrator, runs fn and logs the outcome.
 func (m *Manager) act(ctx context.Context, p access.Principal, action, target string, fn func() error) error {
+	return m.actNew(ctx, p, action, func() (string, error) { return target, fn() })
+}
+
+// actNew is act for a change that names its target only when it is done.
+func (m *Manager) actNew(ctx context.Context, p access.Principal, action string, fn func() (target string, err error)) error {
 	if err := p.Check(); err != nil {
 		return err
 	}
-	err := fn()
+	target, err := fn()
 	outcome, level := "ok", slog.LevelInfo
 	if err != nil {
 		outcome, level = "failed", slog.LevelWarn

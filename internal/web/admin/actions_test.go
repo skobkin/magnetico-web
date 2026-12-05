@@ -38,6 +38,8 @@ type actionEnv struct {
 	srv     *server.Server
 	rootID  int64
 	actions Actions
+	// readPool, when set, is what the pages read through.
+	readPool *pgxpool.Pool
 }
 
 func newActionEnv(t *testing.T, tune ...func(*actionEnv)) *actionEnv {
@@ -73,7 +75,11 @@ func newActionEnv(t *testing.T, tune ...func(*actionEnv)) *actionEnv {
 	for _, a := range []server.Access{server.Admin, server.AdminJSON, server.AdminForm} {
 		e.srv.Router().SetGuard(a, guard)
 	}
-	Install(e.srv, stats.NewService(pool), data.New(pool), TrackerCheck{}, nil, e.actions)
+	read := e.pool
+	if e.readPool != nil {
+		read = e.readPool
+	}
+	Install(e.srv, stats.NewService(read), data.New(read), TrackerCheck{}, nil, e.actions)
 	return e
 }
 
@@ -287,24 +293,7 @@ func TestAChangeWithoutTheDatabasePrivilegeIsExplained(t *testing.T) {
 	var eve int64
 	e := newActionEnv(t, func(e *actionEnv) {
 		eve = e.user("eve")
-		role := pgtest.QuoteIdent("adm_" + pgtest.RandomSuffix())
-		e.exec(`CREATE ROLE ` + role + ` LOGIN`)
-		t.Cleanup(func() {
-			_, _ = e.pool.Exec(context.Background(), `DROP OWNED BY `+role)
-			_, _ = e.pool.Exec(context.Background(), `DROP ROLE `+role)
-		})
-		e.exec(`GRANT USAGE ON SCHEMA magnetico_web TO ` + role)
-		e.exec(`GRANT SELECT ON ALL TABLES IN SCHEMA magnetico_web TO ` + role)
-		cfg, err := pgxpool.ParseConfig(e.dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg.ConnConfig.User = strings.Trim(role, `"`)
-		pool, err := pgxpool.NewWithConfig(e.ctx, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(pool.Close)
+		pool := readerRole(t, e, []string{"magnetico_web"})
 		e.actions.Manager = manage.New(manage.Config{Accounts: accounts.New(pool), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	})
 	e.refused("/admin/users/"+num(eve)+"/disable", nil, http.StatusConflict, "lacks the privilege")
