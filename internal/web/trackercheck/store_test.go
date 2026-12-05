@@ -519,12 +519,15 @@ func TestJobRunWithoutPositiveIntervalDoesNothing(t *testing.T) {
 }
 
 // killLockSession terminates the backend that holds the run lock, as a
-// server restart, an administrator or a broken link would end it.
+// server restart, an administrator or a broken link would end it, and waits
+// until it is gone: only then is the lock free. pg_locks is cluster-wide, and
+// tests of other packages take the same lock in their own databases.
 func (e *dbEnv) killLockSession() {
 	e.t.Helper()
 	var n int
-	if err := e.owner.QueryRow(bg, `SELECT count(pg_terminate_backend(pid)) FROM pg_locks
-WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1`,
+	if err := e.owner.QueryRow(bg, `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 10000)) FROM pg_locks
+WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+AND locktype = 'advisory' AND granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1`,
 		advisory.TrackerCheck).Scan(&n); err != nil || n != 1 {
 		e.t.Fatalf("terminated %d lock sessions: %v", n, err)
 	}

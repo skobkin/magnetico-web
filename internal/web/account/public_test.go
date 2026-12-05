@@ -533,17 +533,22 @@ func TestMeasureForgotPasswordTimingShape(t *testing.T) {
 	c := e.client()
 	f := c.form("/password/forgot", "email", "x@example.org")
 	p50 := map[string]time.Duration{}
-	for _, addr := range classes {
-		var ds []time.Duration
-		for i := 0; i < 300; i++ {
+	took := map[string][]time.Duration{}
+	// The classes take turns, so that load from elsewhere on the machine falls
+	// on all of them alike and not on whichever class was being measured.
+	for i := 0; i < 300; i++ {
+		for _, addr := range classes {
 			f.Set("email", fmt.Sprintf("%d%s", i, addr)) // distinct addresses: per-address limits never apply
 			if i%2 == 0 {
 				f.Set("email", addr)
 			}
 			s := time.Now()
 			c.post("/password/forgot", f)
-			ds = append(ds, time.Since(s))
+			took[addr] = append(took[addr], time.Since(s))
 		}
+	}
+	for _, addr := range classes {
+		ds := took[addr]
 		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
 		p50[addr] = ds[150]
 		t.Logf("%-24s p50 %v  p95 %v", addr, ds[150], ds[285])

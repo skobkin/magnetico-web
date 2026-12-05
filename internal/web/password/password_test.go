@@ -189,8 +189,11 @@ func TestLimiterCapsConcurrencyAndCountsBusy(t *testing.T) {
 			}
 		}()
 	}
-	// Let the waiters time out while the two slots stay held.
-	time.Sleep(300 * time.Millisecond)
+	// Hold the two slots until every other caller has given up (a late
+	// goroutine starts its wait late); the checks below report a hang.
+	for deadline := time.Now().Add(20 * time.Second); l.BusyCount() < 30 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	close(release)
 	wg.Wait()
 	if p := peak.Load(); p > capacity {
@@ -204,8 +207,9 @@ func TestLimiterCapsConcurrencyAndCountsBusy(t *testing.T) {
 func TestLimiterHonoursContext(t *testing.T) {
 	l := NewLimiter(1, time.Minute)
 	hold := make(chan struct{})
-	go func() { _ = l.Do(context.Background(), func() { <-hold }) }()
-	time.Sleep(50 * time.Millisecond)
+	started := make(chan struct{})
+	go func() { _ = l.Do(context.Background(), func() { close(started); <-hold }) }()
+	<-started
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if err := l.Do(ctx, func() { t.Error("ran without a slot") }); !errors.Is(err, context.DeadlineExceeded) {
@@ -322,7 +326,11 @@ func TestPrepareFailureLeavesServiceRetryable(t *testing.T) {
 	svc := NewService(l, fastParams)
 	hold := make(chan struct{})
 	started := make(chan struct{})
-	go func() { _ = l.Do(context.Background(), func() { close(started); <-hold }) }()
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		_ = l.Do(context.Background(), func() { close(started); <-hold })
+	}()
 	<-started
 	if err := svc.Prepare(context.Background()); !errors.Is(err, ErrBusy) {
 		t.Fatalf("Prepare under load: %v", err)
@@ -336,6 +344,7 @@ func TestPrepareFailureLeavesServiceRetryable(t *testing.T) {
 		t.Fatalf("cancelled Prepare: %v", err)
 	}
 	close(hold)
+	<-held // the slot is free only once Do has returned
 	if err := svc.Prepare(context.Background()); err != nil {
 		t.Fatalf("retry after failure: %v", err)
 	}

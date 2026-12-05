@@ -32,6 +32,13 @@ func loopbackProber(timeout time.Duration) *Prober {
 	return p
 }
 
+// oneSend makes the first retransmission wait as long as the whole probe, so
+// that the number of requests does not depend on how fast the reply arrives.
+func oneSend(p *Prober) *Prober {
+	p.udpWait = p.timeout
+	return p
+}
+
 // udpTracker serves BEP 15 on 127.0.0.1; reply returns the datagrams to send
 // back for the n-th request (counting from 1). It returns the announce URL
 // and the request counter.
@@ -79,7 +86,7 @@ func TestUDPConnectAnswered(t *testing.T) {
 		validConnect(t, req)
 		return [][]byte{connectReply(req)}
 	})
-	r := loopbackProber(2*time.Second).Probe(context.Background(), u)
+	r := oneSend(loopbackProber(2*time.Second)).Probe(context.Background(), u)
 	if r.Outcome != OK || r.Latency <= 0 || count.Load() != 1 {
 		t.Fatalf("result %+v after %d requests", r, count.Load())
 	}
@@ -92,7 +99,11 @@ func TestUDPRetransmitsAfterALostDatagram(t *testing.T) {
 		}
 		return [][]byte{connectReply(req)}
 	})
-	r := loopbackProber(2*time.Second).Probe(context.Background(), u)
+	// No third request however late the second is answered: it would be due
+	// three waits after the first, past the timeout.
+	p := loopbackProber(2500 * time.Millisecond)
+	p.udpWait = time.Second
+	r := p.Probe(context.Background(), u)
 	if r.Outcome != OK || count.Load() != 2 {
 		t.Fatalf("result %+v after %d requests", r, count.Load())
 	}
@@ -121,6 +132,10 @@ func TestUDPSilenceIsATimeout(t *testing.T) {
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("the probe took %v, beyond its timeout", took)
+	}
+	// The tracker's goroutine may still be reading the last datagrams.
+	for deadline := time.Now().Add(10 * time.Second); count.Load() < udpMaxSends && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
 	}
 	if count.Load() != udpMaxSends {
 		t.Fatalf("%d requests, want %d", count.Load(), udpMaxSends)
@@ -228,7 +243,7 @@ func TestUDPFallsBackToTheOtherAddressFamily(t *testing.T) {
 	if pc, err := net.ListenPacket("udp6", "[::1]:"+pu.Port()); err == nil {
 		t.Cleanup(func() { _ = pc.Close() })
 	}
-	p := loopbackProber(2 * time.Second)
+	p := oneSend(loopbackProber(2 * time.Second))
 	var hosts []string
 	p.lookup = func(_ context.Context, network, host string) ([]netip.Addr, error) {
 		hosts = append(hosts, network+" "+host)
@@ -282,7 +297,7 @@ func listenLoopback2(t *testing.T) (string, *atomic.Int32) {
 // one: the policy is applied before the first address of a family is picked.
 func TestUDPSkipsAddressesThePolicyRefuses(t *testing.T) {
 	port, count := listenLoopback2(t)
-	p := denyingProber(2*time.Second, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}, "127.0.0.1/32")
+	p := oneSend(denyingProber(2*time.Second, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")}, "127.0.0.1/32"))
 	r := p.Probe(context.Background(), "udp://tracker.test:"+port+"/announce")
 	if r.Outcome != OK || count.Load() != 1 {
 		t.Fatalf("result %+v after %d requests", r, count.Load())

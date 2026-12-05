@@ -1,13 +1,16 @@
 package stats
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/opstats"
@@ -404,6 +407,29 @@ func (e *env) lockTables(tables ...string) {
 	}
 }
 
+// telemetryProbe records that a telemetry table was queried while the query's
+// context was still live.
+type telemetryProbe struct {
+	opstats.DB
+	reached *atomic.Bool
+}
+
+func (p telemetryProbe) note(ctx context.Context, sql string) {
+	if ctx.Err() == nil && strings.Contains(sql, "magnetico_stats.crawler_telemetry") {
+		p.reached.Store(true)
+	}
+}
+
+func (p telemetryProbe) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	p.note(ctx, sql)
+	return p.DB.Query(ctx, sql, args...)
+}
+
+func (p telemetryProbe) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	p.note(ctx, sql)
+	return p.DB.QueryRow(ctx, sql, args...)
+}
+
 // Degradation isolation, both directions (review of #72): telemetry tables
 // that do not answer leave the registry, the activity and the page intact;
 // statistics tables that do not answer, or a web role without grants on
@@ -450,17 +476,39 @@ VALUES ($1, now() - interval '1 day', now() - interval '1 minute', '192.0.2.1', 
 		// when the telemetry read starts: the registry and activity already
 		// read are kept, and telemetry is unavailable (review of #72).
 		e, id := setup(t)
-		e.svc.crawler.loadTimeout = TelemetryReadTimeout / 2
-		e.svc.crawlers.loadTimeout = TelemetryReadTimeout / 2
 		e.lockTables(opstats.GroupTableNames(opstats.GroupTelemetry)...)
-		d, f, err := e.svc.Crawler(bg, admin, id)
-		if err != nil || f.Stale || d.Crawler == nil || d.Crawler.Activity == nil || d.Telemetry.State != TelemetryUnavailable {
-			t.Fatalf("page: %+v %+v %v", d, f, err)
+		saved := TelemetryReadTimeout
+		t.Cleanup(func() { TelemetryReadTimeout = saved })
+		// cut runs read with a load budget below TelemetryReadTimeout. The
+		// budget also has to cover the reads before the telemetry one: it
+		// starts short and doubles while a slow machine uses it up first.
+		cut := func(read func(svc *Service) (ok bool, got string)) {
+			t.Helper()
+			for budget := saved / 2; ; budget *= 2 {
+				TelemetryReadTimeout = 2 * budget
+				var reached atomic.Bool
+				svc := NewService(telemetryProbe{e.pool, &reached}, WithClock(e.clk.now))
+				svc.crawler.loadTimeout, svc.crawlers.loadTimeout = budget, budget
+				ok, got := read(svc)
+				if !reached.Load() && budget < 8*saved {
+					continue
+				}
+				if !ok || !reached.Load() {
+					t.Fatalf("budget %v, telemetry read started in time %v: %s", budget, reached.Load(), got)
+				}
+				return
+			}
 		}
-		pg, f, err := e.svc.Crawlers(bg, admin, Cursor{})
-		if err != nil || f.Stale || pg.TelemetryAvailable || len(pg.Items) != 1 || pg.Items[0].Activity == nil {
-			t.Fatalf("list: %+v %+v %v", pg, f, err)
-		}
+		cut(func(svc *Service) (bool, string) {
+			d, f, err := svc.Crawler(bg, admin, id)
+			ok := err == nil && !f.Stale && d.Crawler != nil && d.Crawler.Activity != nil && d.Telemetry.State == TelemetryUnavailable
+			return ok, fmt.Sprintf("page: %+v %+v %v", d, f, err)
+		})
+		cut(func(svc *Service) (bool, string) {
+			pg, f, err := svc.Crawlers(bg, admin, Cursor{})
+			ok := err == nil && !f.Stale && !pg.TelemetryAvailable && len(pg.Items) == 1 && pg.Items[0].Activity != nil
+			return ok, fmt.Sprintf("list: %+v %+v %v", pg, f, err)
+		})
 	})
 
 	t.Run("activity table locked", func(t *testing.T) {
@@ -520,7 +568,6 @@ VALUES ($1, now() - interval '1 day', now() - interval '1 minute', '192.0.2.1', 
 // empty series is a successful read without observations (review of #72).
 func TestTelemetrySeriesUnavailableIsNotEmpty(t *testing.T) {
 	e, id := telEnv(t)
-	e.svc.telemetrySeries.loadTimeout = TelemetryReadTimeout / 2
 	q := TelemetryQuery{CrawlerID: id, Group: "dht", Range: RangeHour}
 	s, f, err := e.svc.TelemetrySeries(bg, admin, q)
 	if err != nil || f.Stale || len(s.Buckets) == 0 || line(s, "dht_results").Values == nil {
@@ -531,7 +578,9 @@ func TestTelemetrySeriesUnavailableIsNotEmpty(t *testing.T) {
 			t.Fatal("a value without observations")
 		}
 	}
-	// The telemetry tables do not answer.
+	// The telemetry tables do not answer. The short load budget only speeds up
+	// the failures below: the successful read above had the default one.
+	e.svc.telemetrySeries.loadTimeout = TelemetryReadTimeout / 2
 	e.lockTables(opstats.GroupTableNames(opstats.GroupTelemetry)...)
 	e.clk.t = e.clk.t.Add(2 * time.Minute) // past the cache TTL
 	s2, f, err := e.svc.TelemetrySeries(bg, admin, q)

@@ -519,29 +519,18 @@ func TestGenerationGateBoundsConcurrentBuilds(t *testing.T) {
 	seedGolden(e)
 	tok := e.rssToken()
 	e.rows.gate = make(chan struct{})
-	var wg sync.WaitGroup
-	statuses := make([]int, 3)
+	results := make(chan int, 3)
 	for i := 0; i < 3; i++ { // three distinct pages: two build, the third waits and gives up
-		wg.Add(1)
 		go func(i int) {
-			defer wg.Done()
-			statuses[i] = e.do(fmt.Sprintf("%s?feed_token=%s&page=%d", V2Path, tok.Plaintext, i+1), nil).Status
+			results <- e.do(fmt.Sprintf("%s?feed_token=%s&page=%d", V2Path, tok.Plaintext, i+1), nil).Status
 		}(i)
-		time.Sleep(30 * time.Millisecond)
 	}
-	time.Sleep(genWait + 500*time.Millisecond)
+	// The builds stay blocked until one request has given up, however late any
+	// of them arrives; the request timeout ends a hang.
+	statuses := []int{<-results}
 	close(e.rows.gate)
-	wg.Wait()
-	busy, ok := 0, 0
-	for _, s := range statuses {
-		switch s {
-		case 503:
-			busy++
-		case 200:
-			ok++
-		}
-	}
-	if busy != 1 || ok != 2 {
+	statuses = append(statuses, <-results, <-results)
+	if statuses[0] != 503 || statuses[1] != 200 || statuses[2] != 200 {
 		t.Fatalf("statuses = %v", statuses)
 	}
 }

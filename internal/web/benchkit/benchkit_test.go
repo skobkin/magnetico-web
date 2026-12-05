@@ -88,13 +88,19 @@ func TestMeasureSeesAllocations(t *testing.T) {
 }
 
 func TestProbeSeesAPeak(t *testing.T) {
-	p := StartProbe(2 * time.Millisecond)
-	big := make([]byte, 64<<20)
-	for i := 0; i < len(big); i += 4096 {
-		big[i] = 1
+	var pk Peak
+	var big []byte
+	// A probe whose goroutine was not scheduled within the window took only
+	// the final sample: that run proves nothing, try a longer window.
+	for window := 20 * time.Millisecond; pk.Samples < 2 && window < 10*time.Second; window *= 2 {
+		p := StartProbe(2 * time.Millisecond)
+		big = make([]byte, 64<<20)
+		for i := 0; i < len(big); i += 4096 {
+			big[i] = 1
+		}
+		time.Sleep(window)
+		pk = p.Stop()
 	}
-	time.Sleep(20 * time.Millisecond)
-	pk := p.Stop()
 	_ = big[0]
 	if pk.HeapAlloc < 64<<20 || pk.Samples < 2 {
 		t.Fatalf("%+v", pk)

@@ -843,6 +843,7 @@ func TestColdAndCachedLatencyBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	coldD := time.Since(cold)
+	queries := e.qs.Load()
 	warm := time.Now()
 	for i := 0; i < 100; i++ {
 		if _, _, err := e.svc.Overview(bg, admin); err != nil {
@@ -851,8 +852,13 @@ func TestColdAndCachedLatencyBudget(t *testing.T) {
 	}
 	warmD := time.Since(warm) / 100
 	t.Logf("cold overview %v, cached %v", coldD, warmD)
-	if coldD > 2*time.Second || warmD > 5*time.Millisecond {
-		t.Fatalf("latency budget exceeded: cold %v cached %v", coldD, warmD)
+	if coldD > 2*time.Second {
+		t.Fatalf("latency budget exceeded: cold %v", coldD)
+	}
+	// A cached answer costs no query. Its duration is only logged: one stall of
+	// the test process would decide an average of microseconds.
+	if n := e.qs.Load() - queries; n != 0 {
+		t.Fatalf("%d queries for cached answers", n)
 	}
 }
 

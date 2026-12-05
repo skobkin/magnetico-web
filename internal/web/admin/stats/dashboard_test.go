@@ -1,11 +1,14 @@
 package stats
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/internal/crawlercred"
+	"github.com/skobkin/magnetico-web/internal/opstats"
 )
 
 // TestOverviewCountsRegisteredEnabledAndRecentlyActiveCrawlers (Task 09A): the
@@ -217,6 +220,10 @@ VALUES ($1, now(), now() + interval '1 day', '192.0.2.1', 1)`, c.ID)
 // a load is bounded by 3 s.
 func TestAdminReadsDoNotWaitEightSecondsForLockedStatisticsTables(t *testing.T) {
 	e := newEnv(t, flags{stats: true})
+	// How long a read can wait is how long its queries are given; the elapsed
+	// time also measures how busy the machine is.
+	given := &budgetDB{DB: e.pool}
+	e.svc = NewService(given, WithClock(e.clk.now))
 	// something to serve stale: one successful read before the lock
 	if _, _, err := e.svc.Overview(bg, admin); err != nil {
 		t.Fatal(err)
@@ -234,19 +241,47 @@ func TestAdminReadsDoNotWaitEightSecondsForLockedStatisticsTables(t *testing.T) 
 	defer func() { _, _ = locker.Exec(bg, `ROLLBACK`) }()
 	e.clk.advance(time.Minute) // every cached answer is expired: the reads must go to the database
 
-	start := time.Now()
 	o, f, err := e.svc.Overview(bg, admin)
-	took := time.Since(start)
 	if err != nil || !f.Stale {
 		t.Fatalf("the overview must be served stale: err=%v stale=%v ingest=%v", err, f.Stale, o.Schema)
 	}
-	if took > 4*time.Second {
-		t.Fatalf("the overview waited %v for the locked tables (bound: 3 s per load)", took)
+	// No series was ever cached here: an error is the honest answer.
+	_, _, _ = e.svc.Series(bg, admin, Query{Chart: ChartThroughput, Granularity: GranDay})
+	if widest, unbounded := given.seen(); unbounded != 0 || widest > 3*time.Second {
+		t.Fatalf("queries were given up to %v, %d without a deadline (bound: 3 s per load)", widest, unbounded)
 	}
-	start = time.Now()
-	_, _, serr := e.svc.Series(bg, admin, Query{Chart: ChartThroughput, Granularity: GranDay})
-	if took := time.Since(start); took > 7*time.Second { // two loads in sequence at most
-		t.Fatalf("the chart waited %v for the locked tables (bound: 2 × 3 s)", took)
+}
+
+// budgetDB records the longest time a query was given to finish.
+type budgetDB struct {
+	opstats.DB
+	mu        sync.Mutex
+	widest    time.Duration
+	unbounded int
+}
+
+func (b *budgetDB) note(ctx context.Context) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if d, ok := ctx.Deadline(); ok {
+		b.widest = max(b.widest, time.Until(d))
+	} else {
+		b.unbounded++
 	}
-	_ = serr // no series was ever cached here: an error is the honest answer
+}
+
+func (b *budgetDB) seen() (time.Duration, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.widest, b.unbounded
+}
+
+func (b *budgetDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	b.note(ctx)
+	return b.DB.Query(ctx, sql, args...)
+}
+
+func (b *budgetDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	b.note(ctx)
+	return b.DB.QueryRow(ctx, sql, args...)
 }

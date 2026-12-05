@@ -773,17 +773,21 @@ func TestNewLogger(t *testing.T) {
 func TestMarginDoesNotExtendHandlerContextButAllowsErrorResponse(t *testing.T) {
 	f := newFixture(t, func(c *Config) { c.RequestTimeout = 150 * time.Millisecond })
 	f.srv.router.dl.requestMargin = 2 * time.Second
-	var cancelledAfter time.Duration
+	var deadline time.Time
+	var left time.Duration
+	var ended error
 	f.srv.Router().Handle("GET /slowdb", KindRequest, Public, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
+		deadline, _ = r.Context().Deadline()
+		left = time.Until(deadline)
 		<-r.Context().Done() // stands in for a query honouring its context
-		cancelledAfter = time.Since(start)
+		ended = r.Context().Err()
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, "timed out")
 	}))
 	addr, done, cancel := startServer(t, f)
 	defer func() { cancel(); _ = <-done }()
 
+	sent := time.Now()
 	resp, err := http.Get("http://" + addr + "/slowdb")
 	if err != nil {
 		t.Fatalf("the error response could not be written: %v", err)
@@ -793,8 +797,10 @@ func TestMarginDoesNotExtendHandlerContextButAllowsErrorResponse(t *testing.T) {
 	if resp.StatusCode != 503 || string(b) != "timed out" {
 		t.Fatalf("%d %q", resp.StatusCode, b)
 	}
-	if cancelledAfter < 100*time.Millisecond || cancelledAfter > 600*time.Millisecond {
-		t.Fatalf("context cancelled after %v, want about 150ms (not 150ms + margin)", cancelledAfter)
+	// The deadline itself, not the time until the handler saw it: at least
+	// REQUEST_TIMEOUT after the request was sent, at most that much left.
+	if !errors.Is(ended, context.DeadlineExceeded) || deadline.Sub(sent) < 150*time.Millisecond || left > 150*time.Millisecond {
+		t.Fatalf("context %v, deadline %v after sending with %v left, want 150ms (not 150ms + margin)", ended, deadline.Sub(sent), left)
 	}
 }
 

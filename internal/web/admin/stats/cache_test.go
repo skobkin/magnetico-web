@@ -212,14 +212,12 @@ func TestCacheCancelledCallerDoesNotCancelTheSharedLoad(t *testing.T) {
 func TestCacheLoadDeadlineCoversTheWaitForASlot(t *testing.T) {
 	c := newCache[int, int](time.Hour, 8, time.Now)
 	c.maxLoads, c.maxPending = 1, 8
-	c.loadTimeout = 100 * time.Millisecond
-	hold := make(chan struct{})
+	hold, started := make(chan struct{}), make(chan struct{})
 	go func() {
-		_, _, _, _ = c.get(bg, 1, func(ctx context.Context) (int, error) { <-hold; return 1, nil })
+		_, _, _, _ = c.get(bg, 1, func(ctx context.Context) (int, error) { close(started); <-hold; return 1, nil })
 	}()
-	for c.pending() < 1 {
-		time.Sleep(time.Millisecond)
-	}
+	<-started // load 1 holds the only slot: pending() alone does not say so
+	c.loadTimeout = 100 * time.Millisecond
 	var ran atomic.Bool
 	_, _, _, err := c.get(bg, 2, func(context.Context) (int, error) { ran.Store(true); return 2, nil })
 	if err == nil {

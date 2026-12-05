@@ -383,11 +383,18 @@ func TestReserveFailsWhenFullWithoutBlockingAndReleaseFrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := q.Reserve()
-	start := time.Now()
-	if _, err := q.Reserve(); !errors.Is(err, ErrQueueFull) {
-		t.Fatalf("err = %v", err)
+	// The fastest of a few calls: one preempted call says nothing about
+	// Reserve, a Reserve that waits is slow every time.
+	const refused = 5
+	fastest := time.Hour
+	for range refused {
+		start := time.Now()
+		if _, err := q.Reserve(); !errors.Is(err, ErrQueueFull) {
+			t.Fatalf("err = %v", err)
+		}
+		fastest = min(fastest, time.Since(start))
 	}
-	if time.Since(start) > 100*time.Millisecond {
+	if fastest > 100*time.Millisecond {
 		t.Fatal("Reserve blocked")
 	}
 	a.Release()
@@ -401,7 +408,7 @@ func TestReserveFailsWhenFullWithoutBlockingAndReleaseFrees(t *testing.T) {
 	}
 	b.Release()
 	c.Release()
-	if q.Stats().Rejected != 1 {
+	if q.Stats().Rejected != refused {
 		t.Fatalf("rejected = %d", q.Stats().Rejected)
 	}
 }

@@ -341,13 +341,18 @@ func TestServiceTimeoutAgainstALockedTable(t *testing.T) {
 	p, _ := ParseParams("item", "", "", "", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	start := time.Now()
+	// The lock is held until below, so a return is the timeout's doing. That the
+	// server's timeout fires before the context's is persistence's
+	// TestSearchStatementTimeoutFiresBeforeTheContext, with a controlled clock.
 	_, err := s.Search(ctx, p)
 	if !errors.Is(err, ErrTimeout) || errors.Is(err, ErrInvalidQuery) || errors.Is(err, ErrBusy) || Outcome(err) != "timeout" {
 		t.Fatalf("got %v, want ErrTimeout only", err)
 	}
-	if time.Since(start) > 1500*time.Millisecond {
-		t.Fatalf("took %v", time.Since(start))
+	for start := time.Now(); blockedBackends(t, e.dsn) != 0; {
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("timed out search still waiting on the server")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	if s.gate.InUse() != 0 {
 		t.Fatal("permit leaked")
@@ -384,18 +389,16 @@ func TestSlowSearchesDoNotStarveOtherPoolUsers(t *testing.T) {
 		t.Fatalf("third search: %v, want ErrBusy", err)
 	}
 	// Stand-ins for a session lookup and a login: they use the same pool.
-	start := time.Now()
 	for i := 0; i < 5; i++ {
 		var one int
-		qctx, qcancel := context.WithTimeout(ctx, 2*time.Second)
-		err := e.pool.QueryRow(qctx, `SELECT count(*) FROM magneticod.schema_version`).Scan(&one)
-		qcancel()
-		if err != nil {
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM magneticod.schema_version`).Scan(&one); err != nil {
 			t.Fatalf("other pool user starved: %v", err)
 		}
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("other pool users were slow: %v", d)
+	// Both searches are still blocked: the queries above did not have to wait
+	// for either to give its connection back.
+	if n := blockedBackends(t, e.dsn); n != 2 {
+		t.Fatalf("other pool users were served only after a search ended: %d still blocked", n)
 	}
 	cancel()
 	wg.Wait()

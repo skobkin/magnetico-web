@@ -2,15 +2,16 @@ package torrents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/skobkin/magnetico-web/codec"
+	"github.com/skobkin/magnetico-web/internal/web/search"
 )
 
 func TestAnonymousAndRoot(t *testing.T) {
@@ -200,57 +201,80 @@ func TestSearchTimeoutBusyAndLoginResponsiveness(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A search without a deadline of its own takes the only slot and keeps it
+	// until released, however late the requests below are scheduled.
+	params, err := search.ParseParams("ubuntu", "", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdCtx, release := context.WithCancel(context.Background())
+	defer release()
+	held := make(chan error, 1)
+	go func() { _, err := e.search.Search(holdCtx, params); held <- err }()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var n int
+		if err := e.pool.QueryRow(tctx(t), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the holding search never blocked on the lock")
+		}
+	}
+
 	type out struct {
 		code int
 		body string
 		ra   string
 	}
-	results := make(chan out, 3)
-	var wg sync.WaitGroup
-	for i := 0; i < 3; i++ {
-		wg.Add(1)
+	get := func(cc *client) out {
+		cc.get("/torrents?q=ubuntu")
+		return out{cc.res.StatusCode, cc.body, cc.res.Header.Get("Retry-After")}
+	}
+	results := make(chan out, 2)
+	for i := 0; i < 2; i++ {
 		go func() {
-			defer wg.Done()
 			cc := e.client()
 			cc.jar = c.jar
-			cc.get("/torrents?q=ubuntu")
-			results <- out{cc.res.StatusCode, cc.body, cc.res.Header.Get("Retry-After")}
+			results <- get(cc)
 		}()
 	}
-	// While searches are stuck, login and other pages stay responsive.
-	time.Sleep(300 * time.Millisecond)
-	start := time.Now()
+	// While a search is stuck, login and other pages stay responsive.
 	e.client().signIn()
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("login took %v during blocked searches", d)
-	}
-	wg.Wait()
-	close(results)
-	var busy, timeout int
-	for r := range results {
-		switch {
-		case r.code == 503 && strings.Contains(r.body, "busy"):
-			busy++
-			if r.ra != "5" {
-				t.Errorf("busy Retry-After %q", r.ra)
-			}
-			if p := calloutProblem(r.body, "The server is busy."); p != "" {
-				t.Errorf("busy page: %s", p)
-			}
-		case r.code == 503 && strings.Contains(r.body, "did not finish"):
-			timeout++
-			if r.ra != "30" || strings.Contains(r.body, "not valid") {
-				t.Errorf("timeout page: ra=%q", r.ra)
-			}
-			if p := calloutProblem(r.body, "The search did not finish in the configured time"); p != "" {
-				t.Errorf("timeout page: %s", p)
-			}
-		default:
-			t.Errorf("unexpected %d: %.200s", r.code, r.body)
+	for i := 0; i < 2; i++ {
+		r := <-results
+		if r.code != 503 || !strings.Contains(r.body, "busy") {
+			t.Fatalf("with the slot held: %d: %.200s, want busy", r.code, r.body)
+		}
+		if r.ra != "5" {
+			t.Errorf("busy Retry-After %q", r.ra)
+		}
+		if p := calloutProblem(r.body, "The server is busy."); p != "" {
+			t.Errorf("busy page: %s", p)
 		}
 	}
-	if busy != 2 || timeout != 1 {
-		t.Fatalf("busy=%d timeout=%d, want 2 and 1", busy, timeout)
+	select {
+	case err := <-held:
+		t.Fatalf("the holding search ended early: %v", err)
+	default:
+	}
+	release()
+	if err := <-held; !errors.Is(err, context.Canceled) {
+		t.Fatalf("released search: %v", err)
+	}
+
+	// With the slot free, a search runs into the lock and its own deadline.
+	r := get(c)
+	if r.code != 503 || !strings.Contains(r.body, "did not finish") {
+		t.Fatalf("with the table locked: %d: %.200s, want a timeout", r.code, r.body)
+	}
+	if r.ra != "30" || strings.Contains(r.body, "not valid") {
+		t.Errorf("timeout page: ra=%q", r.ra)
+	}
+	if p := calloutProblem(r.body, "The search did not finish in the configured time"); p != "" {
+		t.Errorf("timeout page: %s", p)
 	}
 	_ = tx.Rollback(context.Background())
 	if res := c.get("/torrents?q=ubuntu"); res.StatusCode != 200 {

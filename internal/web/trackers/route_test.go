@@ -104,6 +104,7 @@ func TestMagnetRouteSurvivesRefreshFailureAndPicksUpChangesWithinTheTTL(t *testi
 	clk.Advance(2 * time.Minute)
 	loc() // triggers a failing reload
 	waitFor(t, "failed reload", func() bool { return c.Failures.Load() == 1 })
+	waitRetryScheduled(t, c, clk)
 	if !strings.Contains(loc(), "udp%3A%2F%2Fa%3A1") {
 		t.Fatal("last good list lost after a failed refresh")
 	}

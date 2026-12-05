@@ -91,6 +91,18 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timeout waiting for %s", what)
 }
 
+// waitRetryScheduled waits until a failed reload has scheduled its retry. The
+// failure is counted before that: a clock advanced on the count alone can move
+// the retry beyond the advanced time, and no further reload happens.
+func waitRetryScheduled(t *testing.T, c *Cache, clk *clock) {
+	t.Helper()
+	waitFor(t, "retry scheduled", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.nextRefresh.After(clk.Now())
+	})
+}
+
 func TestLoadFailsStartupWhenTheListCannotBeRead(t *testing.T) {
 	src := &fakeSource{err: errors.New("db down")}
 	c, _, _ := newCache(t, src, time.Minute)
@@ -168,6 +180,7 @@ func TestFailedReloadKeepsTheLastGoodSnapshotAndRetriesAtTTLCadence(t *testing.T
 	clk.Advance(2 * time.Minute)
 	c.Snapshot()
 	waitFor(t, "failure counted", func() bool { return c.Failures.Load() == 1 })
+	waitRetryScheduled(t, c, clk)
 	if got := c.URLs(); len(got) != 2 {
 		t.Fatalf("the snapshot was replaced on error: %v", got)
 	}
