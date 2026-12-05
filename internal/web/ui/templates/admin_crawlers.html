@@ -12,7 +12,7 @@
 {{template "admintabs" .}}
 {{if not .Problem}}
 <section class="section-card"><div class="section-card-head"><div><h2>Add a crawler</h2><p>Its token is created here and shown once.{{with .NoAdd}} {{.}}{{end}}</p></div></div><div class="section-card-body">
-<form method="post" action="/admin/crawlers" class="form-actions">{{template "csrf" .CSRFToken}}<label class="field">Name<input type="text" name="name" maxlength="64" required autocomplete="off"{{if .NoAdd}} disabled{{end}}></label><button type="submit" class="btn primary"{{if .NoAdd}} disabled{{end}}>Add crawler</button></form>
+<form method="post" action="/admin/crawlers" class="form-actions inline-fields">{{template "csrf" .CSRFToken}}<label class="field">Name<input type="text" name="name" maxlength="64" required autocomplete="off"{{if .NoAdd}} disabled{{end}}></label><button type="submit" class="btn primary"{{if .NoAdd}} disabled{{end}}>Add crawler</button></form>
 </div></section>
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}

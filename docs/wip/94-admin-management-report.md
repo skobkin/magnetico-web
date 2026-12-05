@@ -1,7 +1,7 @@
 # Task 94: management in the administrator section (#94), report
 
-**Status:** implemented on `feat/94-admin-management` (from `origin/master` `f9b966b8`), targeting 0.9.0; not pushed,
-awaiting the owner's review. Plan: [`94-admin-management-plan.md`](94-admin-management-plan.md). The spec changes were
+**Status:** implemented on `feat/94-admin-management` (from `origin/master` `f9b966b8`), targeting 0.9.0; submitted
+as a pull request, awaiting the owner's review. Plan: [`94-admin-management-plan.md`](94-admin-management-plan.md). The spec changes were
 approved by the owner in #94 (`docs/specs/web-v1.md` revision 14, §14.15; amendments in `crawler-ingest-delivery-v1.md`
 and `crawler-telemetry-v1.md` §8.1).
 
@@ -60,12 +60,38 @@ Review was a self-review of the branch by its author, not an independent one. It
 that failed first: adding, enabling and disabling a crawler did not check the ingest schema, so a request sent without
 the page's controls could write into an incompatible registry.
 
+### 3.1 Browser check
+
+Run with the owner's permission after the review, against the real binary of the branch: headless Chrome
+159.0.8154.34 and axe-core 4.14.1 (the images and method of [`51-measurements`](51-measurements/README.md)), a
+temporary driver with real mouse and keyboard events, PostgreSQL 17, synthetic data. Every container shared one
+network with no route out, and the tracker list held loopback addresses only, so the check ran with the availability
+check on. 290 checks:
+
+- every change of the pages, through the dialog (opens as a modal, Escape and Cancel change nothing, focus returns to
+  the trigger) and, for a sample, without script through the confirmation page;
+- axe (WCAG 2.1 A and AA) on the changed pages in four theme variants, with dialogs open and on the secret pages;
+- keyboard reachability and focus indicators, no sideways page scroll from 1280 down to 320 px, no console or CSP
+  errors; the copy button of the password link copies exactly the link.
+
+The first run and the screenshots found five layout faults, fixed here; each failed its check before the fix:
+
+| Fault | Fix |
+|---|---|
+| The account page scrolled sideways at 320 px (400 % zoom) | the invitation controls wrap under their heading |
+| A dialog's text size and colour depended on where its trigger was; the count field touched the text | the dialog sets its own text style and spacing |
+| A copy button touched the line after it on the secret pages | spacing |
+| The two fields of the tracker edit form touched | spacing |
+| The URL field of the add-tracker form was 190 px wide, and the add buttons did not line up with their fields | the field takes the free width, buttons align with the inputs |
+
 ## 4. Limits and what was not done
 
 - No tracker was contacted: the manual check was tested against fakes and loopback only, and every test web server
   runs with the check off. The real public trackers stay unverified from the development machine.
-- No real-browser check of the dialog or of the new pages' layout, and no axe run over them; the static template
-  accessibility tests and the Node tests of the dialog script cover them in part.
+- The browser check (§3.1) used headless Chrome only: no Firefox or Safari, no screen reader, and the disabled
+  controls (check turned off, missing grants) were not viewed. Its driver was temporary and is not in the repository.
+- A dialog without a count field opens with the focus on its confirming button (the browser's default), so pressing
+  Enter on the trigger and again confirms. Left as it is.
 - Not every test was written before its code: the account-store operations by id, the first handlers and templates,
   the dialog's Node tests and the end-to-end tests were written with or after the implementation.
 - Minor, left as they are: the confirmation page for revoking an invitation renders for an id that does not exist (the

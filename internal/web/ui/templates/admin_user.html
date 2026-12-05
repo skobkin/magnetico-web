@@ -31,7 +31,7 @@
 {{else}}<p class="subtext">None.</p>{{end}}
 </div></section>
 {{end}}
-<section class="section-card"><div class="section-card-head"><div><h2>Invitations</h2><p>Invitations this account owns.{{if .MoreInvites}} The newest are listed.{{end}}</p></div><div class="form-actions">{{range .InviteActions}}{{template "confirm" .}}{{end}}<button type="button" class="btn small" disabled title="Not available yet">Invite graph</button></div></div><div class="section-card-body">
+<section class="section-card"><div class="section-card-head has-actions"><div><h2>Invitations</h2><p>Invitations this account owns.{{if .MoreInvites}} The newest are listed.{{end}}</p></div><div class="form-actions">{{range .InviteActions}}{{template "confirm" .}}{{end}}<button type="button" class="btn small" disabled title="Not available yet">Invite graph</button></div></div><div class="section-card-body">
 {{if .Invites}}
 <div class="table-wrap"><table class="data-table admin-table">
 <caption class="sr-only">Invitations of the account</caption>

@@ -1673,4 +1673,15 @@ a.table-sort:hover{text-decoration:none}
 .confirm-dialog::backdrop{background:#0008}
 .confirm-dialog h2{margin:0 0 8px;font-size:16px}
 .confirm-dialog .form-actions{justify-content:flex-end}
+/* The dialog sits next to its trigger in the document: card-head text styles must not reach it. */
+.confirm-dialog p{margin:0 0 8px;color:var(--text);font-size:14px}
+.confirm-dialog .field{display:block;margin-top:12px}
 .row-actions{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
+/* Administrator forms, card heads with several controls and secrets shown once (#94). */
+.section-card-head.has-actions{flex-wrap:wrap}
+.has-actions>.form-actions{margin-top:0}
+.inline-fields{align-items:flex-end}
+.inline-fields .btn{height:36px}
+.inline-fields .field.grow{flex:1 1 260px;min-width:0}
+.stacked-fields .field{display:block;margin-bottom:12px}
+.admin-secret>[data-copy]{margin-bottom:10px}
