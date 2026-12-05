@@ -104,10 +104,11 @@ The criteria approved with the plan could not all be met; the owner accepted the
 
 ## Costs and limits
 
-- A search that falls back spends the 50 ms walk for nothing, then does the second statement's work.
+- A search that falls back spends the 50 ms walk for nothing, then does the second statement's work. So a search whose walk would have finished just after 50 ms now takes 50 ms plus the whole second statement: up to 4.5× here (59 → 265 ms), and for very common words at full size possibly tens of times (an estimate). A cold cache, slow storage or a loaded server may push walks that are fast when warm past 50 ms. Full size, cold storage and load were **not measured**.
 - The second statement reads and sorts every match, so its cost grows with the number of matches. On a database ten times this size a very common word behind a long non-matching run would be correspondingly slower. This is **not measured**. `MAGNETICO_WEB_SEARCH_TIMEOUT` still bounds every search.
-- PostgreSQL logs each cut-off walk as an `ERROR` line (statement with placeholders only): [`web-deployment.md`](../web-deployment.md) §7.
-- Word searches by date or size are described and planned on every execution (both well under 1 ms here, with the database on the same host; a distant database adds one network round trip per statement).
+- `pg_trgm` finds no trigram in some words (`+++`, `c++`; with the `C` character type, also words in non-Latin scripts), so the trigram index cannot narrow them: the second statement reads every row, usually in a parallel sequential scan (web-v1 §6.2.7). Some such searches became slower, others faster. On 3,000,000 synthetic rows (2 parallel workers, warm), `+++` by date went from 63 ms to 427 ms and `c++` from 287 ms to 434 ms. Follow-up: #107.
+- PostgreSQL logs each cut-off walk as an `ERROR` line (statement with placeholders only), and for a parallel plan also lines from its workers: [`web-deployment.md`](../web-deployment.md) §7.
+- Word searches by date or size are described and planned on every execution (both well under 1 ms here, with the database on the same host). Together with the savepoint, even a search whose walk is enough makes four more round trips to the database than before: `SAVEPOINT`, `SET LOCAL statement_timeout`, the description and `ROLLBACK TO SAVEPOINT`. A database 5 ms away would add about 20 ms (counted from the code, not measured over a delayed link).
 - The sort by name is unchanged, including its cached statements.
 
 ## Tests

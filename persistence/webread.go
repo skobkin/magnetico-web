@@ -565,6 +565,9 @@ func querySearch(ctx context.Context, tx pgx.Tx, spec SearchSpec, form searchFor
 	// depends on what the connection ran before (#57). This mode costs a round
 	// trip for the description and keeps results binary: the one-round-trip
 	// mode returns text, which pgx cannot read for bytea_output = escape.
+	// The description and the execution each get their own statement_timeout,
+	// so a parse waiting on a lock can stretch the walk beyond its budget and
+	// the statement beyond the request deadline.
 	if len(spec.Terms) > 0 && spec.Sort != SortName {
 		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
 	}
