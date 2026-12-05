@@ -206,7 +206,9 @@ func (p *Pipeline) Summary() string {
 func verifySummary(v metadata.VerifyRejections) string {
 	return fmt.Sprintf(
 		"verify infohash_mismatch=%d too_deep=%d decode=%d v2_only=%d pieces=%d hybrid_padding_only=%d hybrid_single_file_shape=%d "+
-			"hybrid_empty_node=%d hybrid_files_mismatch=%d hybrid_layout=%d no_files=%d other=%d",
+			"hybrid_empty_node=%d hybrid_files_mismatch=%d hybrid_layout=%d hybrid_piece_length=%d hybrid_no_length=%d "+
+			"hybrid_file_with_entries=%d no_files=%d other=%d",
 		v.InfohashMismatch, v.TooDeep, v.Decode, v.V2Only, v.Pieces, v.HybridPaddingOnly, v.HybridSingleFileShape,
-		v.HybridEmptyNode, v.HybridFilesMismatch, v.HybridLayout, v.NoFiles, v.Other)
+		v.HybridEmptyNode, v.HybridFilesMismatch, v.HybridLayout, v.HybridPieceLength, v.HybridNoLength,
+		v.HybridFileWithEntries, v.NoFiles, v.Other)
 }

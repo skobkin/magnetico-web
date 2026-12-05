@@ -21,8 +21,12 @@ import (
 )
 
 // errHybridMismatch reports a hybrid whose v1 layer and v2 file tree carry
-// conflicting file information.
-var errHybridMismatch = errors.New("v1 file list and v2 file tree disagree")
+// conflicting file information, or whose v2 fields break BEP 52.
+var errHybridMismatch = errors.New("hybrid torrent metadata refused")
+
+// minHybridPieceLength is BEP 52's smallest piece length. A v1 torrent has no
+// such limit.
+const minHybridPieceLength = 16 << 10
 
 // hybridReason says which hybrid rule refused the metadata. The crawler counts
 // rejections by it (#89).
@@ -34,6 +38,9 @@ const (
 	hybridEmptyNode       hybridReason = "empty_node"        // neither a file nor a directory
 	hybridFilesMismatch   hybridReason = "files_mismatch"    // file count, paths, sizes or order
 	hybridLayout          hybridReason = "layout"            // alignment or padding placement
+	hybridPieceLength     hybridReason = "piece_length"      // not a power of two, or below 16 KiB
+	hybridNoLength        hybridReason = "no_length"         // a file's properties without a length
+	hybridFileWithEntries hybridReason = "file_with_entries" // a node with a length and children
 )
 
 // hybridMismatchError is errHybridMismatch with the rule that failed.
@@ -65,16 +72,23 @@ func isPaddingFile(fi *metainfo.FileInfo) bool {
 //     tree's files — same paths, sizes and order. A single-file hybrid (no v1
 //     file list) keeps its one file under the torrent's name; a file list
 //     without a real file (padding only, or empty), a tree that is itself a
-//     file and a node that is neither file nor directory are refused (#89);
+//     file and a node that is neither file nor directory are refused (#89), as
+//     are a file without a length and a node with a length and children;
 //  3. every real file must start at a piece boundary — including the last;
 //     a BEP 47 padding entry is accepted only where a filler is required:
 //     directly after a real file that ended mid-piece, filling the exact
 //     remainder of that piece.
 //
+// The piece length must be a power of two of at least 16 KiB (BEP 52).
+//
 // The v2 tree walk (NumPieces) is deliberately not used to validate v1
 // piece hashes: it would count per-file piece spans and reject any layout
 // that needs padding.
 func validateHybrid(info *metainfo.Info) error {
+	if info.PieceLength < minHybridPieceLength || info.PieceLength&(info.PieceLength-1) != 0 {
+		return hybridMismatch(hybridPieceLength)
+	}
+
 	var total int64
 	if len(info.Files) == 0 {
 		// Single-file hybrid: the v1 payload is info.Length.
@@ -116,10 +130,16 @@ func validateHybridTree(info *metainfo.Info) error {
 		shape = hybridSingleFileShape
 	}
 	// The root is a directory: BEP 52 puts even a single file under its name.
-	if !root.IsDir() {
-		if !root.HasProperties {
-			return hybridMismatch(hybridEmptyNode)
+	switch {
+	case root.IsDir():
+		if root.HasLength {
+			return hybridMismatch(hybridFileWithEntries)
 		}
+	case !root.HasProperties:
+		return hybridMismatch(hybridEmptyNode)
+	case !root.HasLength:
+		return hybridMismatch(hybridNoLength)
+	default:
 		return hybridMismatch(shape)
 	}
 
@@ -189,10 +209,14 @@ func validateHybridTree(info *metainfo.Info) error {
 func treeMismatch(ft *metainfo.FileTree, n int, match func(i int, path []string, length int64) bool) hybridReason {
 	i := 0
 	for path, node := range treeFiles(ft) {
-		if !node.HasProperties {
+		switch {
+		case !node.HasProperties:
 			return hybridEmptyNode
-		}
-		if i == n || !match(i, path, node.File.Length) {
+		case !node.HasLength:
+			return hybridNoLength
+		case node.IsDir():
+			return hybridFileWithEntries
+		case i == n || !match(i, path, node.File.Length):
 			return hybridFilesMismatch
 		}
 		i++
@@ -207,7 +231,9 @@ func treeMismatch(ft *metainfo.FileTree, n int, match func(i int, path []string,
 // depth-first in component byte order — the order BEP 52 requires the v1
 // layer's real files to mirror — as their path and node. A node without
 // entries other than the properties key ("") is a leaf: a file if it has that
-// entry, an empty node if not. The properties entry of a directory is skipped.
+// entry, an empty node if not. A node with a length and other entries is
+// yielded like a leaf and not entered, for the caller to refuse. The properties
+// entry of any other directory is skipped.
 //
 // The walk is iterative and reuses one path buffer, so its cost does not
 // grow with the number of files times their depth; the yielded path is
@@ -236,7 +262,7 @@ func treeFiles(root *metainfo.FileTree) iter.Seq2[[]string, *metainfo.FileTree] 
 				continue
 			}
 			child := top.dir[key]
-			if !child.IsDir() {
+			if !child.IsDir() || child.HasLength {
 				if !yield(append(path, key), &child) {
 					return
 				}

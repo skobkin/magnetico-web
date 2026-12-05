@@ -12,7 +12,7 @@ import (
 const hybridPiece = 16384
 
 func treeFile(length int64) metainfo.FileTree {
-	return metainfo.FileTree{File: metainfo.FileTreeFile{Length: length}, HasProperties: true}
+	return metainfo.FileTree{File: metainfo.FileTreeFile{Length: length}, HasProperties: true, HasLength: true}
 }
 
 func treeDir(entries map[string]metainfo.FileTree) metainfo.FileTree {
@@ -262,6 +262,91 @@ func TestTreeMismatchStopsAtFirstMismatch(t *testing.T) {
 			t.Errorf("%s: treeMismatch() = %q after %d match calls, want %q after 1",
 				tt.name, reason, calls, hybridFilesMismatch)
 		}
+	}
+}
+
+// BEP 52 limits that the file comparison does not cover: the piece length is a
+// power of two of at least 16 KiB, a file's properties hold its length, and a
+// node with a length has no other entries, the tree's root included. Raw
+// bencode, because only that can leave a length out.
+func TestExtractMetadataEnforcesBEP52HybridRules(t *testing.T) {
+	t.Parallel()
+
+	str := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
+	info := func(files, tree, length string, pieceLength, pieces int) []byte {
+		raw := "d"
+		if files != "" {
+			raw += "5:filesl" + files + "e"
+		}
+		raw += "9:file tree" + tree
+		if length != "" {
+			raw += "6:lengthi" + length + "e"
+		}
+		raw += "12:meta versioni2e4:name5:a.txt12:piece lengthi" + strconv.Itoa(pieceLength) + "e6:pieces" +
+			str(string(make([]byte, 20*pieces))) + "e"
+		return []byte(raw)
+	}
+	v1 := func(path ...string) string {
+		p := ""
+		for _, c := range path {
+			p += str(c)
+		}
+		return "d6:lengthi0e4:pathl" + p + "ee"
+	}
+	const (
+		file     = "d0:d6:lengthi0eee"          // a file node of length 0
+		noLength = "d0:dee"                     // properties without a length
+		one      = "d5:a.txtd0:d6:lengthi0eeee" // a.txt of length 0
+		single   = "d5:a.txtd0:d6:lengthi5eeee" // a.txt of length 5
+	)
+
+	for _, tt := range []struct {
+		name string
+		raw  []byte
+		want hybridReason // "" for accepted
+	}{
+		{"piece length 16 KiB", info(v1("a.txt"), one, "", 16384, 0), ""},
+		{"piece length 32 KiB", info("", single, "5", 32768, 1), ""},
+		{"piece length below 16 KiB", info("", single, "5", 8192, 1), hybridPieceLength},
+		{"piece length not a power of two", info("", single, "5", 49152, 1), hybridPieceLength},
+		{"file without a length", info(v1("a.txt"), "d5:a.txt"+noLength+"e", "", 16384, 0), hybridNoLength},
+		{
+			"file with a pieces root only",
+			info(v1("a.txt"), "d5:a.txtd0:d11:pieces root1:xeee", "", 16384, 0), hybridNoLength,
+		},
+		{"single file without a length", info("", "d5:a.txt"+noLength+"e", "5", 16384, 1), hybridNoLength},
+		{"root without a length or files", info(v1("a.txt"), noLength, "", 16384, 0), hybridNoLength},
+		{
+			"directory with a length",
+			info(v1("d", "b"), "d1:dd0:d6:lengthi0ee1:b"+file+"ee", "", 16384, 0), hybridFileWithEntries,
+		},
+		{
+			"directory properties without a length",
+			info(v1("d", "b"), "d1:dd0:de1:b"+file+"ee", "", 16384, 0), "",
+		},
+		{
+			"root with a length",
+			info(v1("a.txt"), "d0:d6:lengthi0ee5:a.txt"+file+"e", "", 16384, 0), hybridFileWithEntries,
+		},
+		{
+			"single file with a child",
+			info("", "d5:a.txtd0:d6:lengthi5ee1:b"+file+"ee", "5", 16384, 1), hybridFileWithEntries,
+		},
+		// The v1 layer on its own has no such limits.
+		{"v1 only, any piece length", []byte("d6:lengthi5e4:name1:n12:piece lengthi1000e6:pieces20:" +
+			string(make([]byte, 20)) + "e"), ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := auditExtract(t, tt.raw)
+			if tt.want == "" {
+				if err != nil {
+					t.Errorf("extractMetadata() = %v, want it accepted", err)
+				}
+				return
+			}
+			wantHybridReason(t, err, tt.want)
+		})
 	}
 }
 

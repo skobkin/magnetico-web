@@ -237,10 +237,12 @@ func TestVerifySummaryLabelsEachCount(t *testing.T) {
 	got := verifySummary(metadata.VerifyRejections{
 		InfohashMismatch: 1, TooDeep: 2, Decode: 3, V2Only: 4, Pieces: 5,
 		HybridPaddingOnly: 6, HybridSingleFileShape: 7, HybridEmptyNode: 8, HybridFilesMismatch: 9, HybridLayout: 10,
-		NoFiles: 11, Other: 12,
+		HybridPieceLength: 11, HybridNoLength: 12, HybridFileWithEntries: 13,
+		NoFiles: 14, Other: 15,
 	})
 	want := "verify infohash_mismatch=1 too_deep=2 decode=3 v2_only=4 pieces=5 hybrid_padding_only=6 hybrid_single_file_shape=7 " +
-		"hybrid_empty_node=8 hybrid_files_mismatch=9 hybrid_layout=10 no_files=11 other=12"
+		"hybrid_empty_node=8 hybrid_files_mismatch=9 hybrid_layout=10 hybrid_piece_length=11 hybrid_no_length=12 " +
+		"hybrid_file_with_entries=13 no_files=14 other=15"
 	if got != want {
 		t.Fatalf("verify group:\n got %s\nwant %s", got, want)
 	}
@@ -271,7 +273,8 @@ func TestSummaryLineIsUnchanged(t *testing.T) {
 		"send batches=17 acked=18 quarantined=19 retryable=20 ambiguous=21 unauthorized=22 crawl_send_unrecognised_rejections=23 guard_trips=24 bisections=25 | " +
 		"queue records=0 bytes=0 quarantine records=0 bytes=0 max_bytes=1073741824 | " +
 		"verify infohash_mismatch=0 too_deep=0 decode=0 v2_only=0 pieces=0 hybrid_padding_only=0 hybrid_single_file_shape=0 " +
-		"hybrid_empty_node=0 hybrid_files_mismatch=0 hybrid_layout=0 no_files=0 other=0")
+		"hybrid_empty_node=0 hybrid_files_mismatch=0 hybrid_layout=0 hybrid_piece_length=0 hybrid_no_length=0 " +
+		"hybrid_file_with_entries=0 no_files=0 other=0")
 	if got := p.Summary(); got != want {
 		t.Fatalf("summary line changed:\n got %s\nwant %s", got, want)
 	}

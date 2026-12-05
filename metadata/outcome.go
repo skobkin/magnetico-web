@@ -220,6 +220,9 @@ type VerifyRejections struct {
 	HybridEmptyNode       uint64
 	HybridFilesMismatch   uint64
 	HybridLayout          uint64
+	HybridPieceLength     uint64
+	HybridNoLength        uint64
+	HybridFileWithEntries uint64
 
 	NoFiles uint64 // nothing left to persist
 	Other   uint64
@@ -254,6 +257,12 @@ func (v *VerifyRejections) count(err error) {
 			v.HybridFilesMismatch++
 		case hybridLayout:
 			v.HybridLayout++
+		case hybridPieceLength:
+			v.HybridPieceLength++
+		case hybridNoLength:
+			v.HybridNoLength++
+		case hybridFileWithEntries:
+			v.HybridFileWithEntries++
 		}
 	case errors.Is(err, errNoFiles):
 		v.NoFiles++

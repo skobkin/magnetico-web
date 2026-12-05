@@ -82,6 +82,22 @@ func TestVerifyRejectionCounts(t *testing.T) {
 			VerifyRejections{HybridLayout: 1},
 		},
 		{
+			"hybrid piece length",
+			extract("d9:file treed1:n" + emptyFile + "e6:lengthi1e12:meta versioni2e4:name1:n12:piece lengthi3e6:pieces20:" +
+				strings.Repeat("x", 20) + "e"),
+			VerifyRejections{HybridPieceLength: 1},
+		},
+		{
+			"no length",
+			extract("d9:file treed1:nd0:deee6:lengthi1e" + hybrid + pieces(1)),
+			VerifyRejections{HybridNoLength: 1},
+		},
+		{
+			"file with entries",
+			extract("d9:file treed1:nd0:d6:lengthi1ee1:m" + emptyFile + "ee6:lengthi1e" + hybrid + pieces(1)),
+			VerifyRejections{HybridFileWithEntries: 1},
+		},
+		{
 			"no files",
 			extract("d5:filesld4:attr1:p6:lengthi1e4:pathl1:peee4:name1:n" + pieces(1)),
 			VerifyRejections{NoFiles: 1},

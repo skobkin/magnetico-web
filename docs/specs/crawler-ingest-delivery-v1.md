@@ -545,6 +545,11 @@ children. The decoder records the presence of that entry. Every verification fai
 reason, as attempts, in the `verify` group of the crawl summary line; no protocol, telemetry key or
 schema changed (persisting the counts is #104).
 
+*Amendment (#89 review, 0.9.0, **[APPROVED by the owner, 2026-12-05]**):* the hybrid check also
+refuses metadata whose `piece length` is not a power of two of at least 16 KiB; whose v2 file tree has
+a file entry without `length`; or that has a node, the root included, with both a `length` and entries
+under it. A directory whose properties hold no `length` is accepted. v1-only metadata is unaffected.
+
 ## 10. Configuration
 
 All operational configuration is available through environment variables (Docker-first); YAML stays

@@ -25,6 +25,9 @@ type FileTree struct {
 	// entry (""), which is what makes it a file: without it an empty node is
 	// indistinguishable from a zero-length file. Marshalling ignores it.
 	HasProperties bool
+	// HasLength records that the properties entry holds "length", which BEP 52
+	// says is what describes a file. Marshalling ignores it.
+	HasLength bool
 }
 
 // UnmarshalBencodeStream decodes the tree in a single pass over the input, iteratively, so that
@@ -64,10 +67,19 @@ func (ft *FileTree) UnmarshalBencodeStream(s *bencode.Stream) error {
 		if key == FileTreePropertiesKey {
 			// A repeated properties key replaces the earlier one rather than
 			// merging into it, as the map-based parser before #46 did.
-			top.tree.File = FileTreeFile{}
-			top.tree.HasProperties = true
-			if err := s.Decode(&top.tree.File); err != nil {
+			// FileTreeFile with a length that can be told from an absent one.
+			var props struct {
+				Length     *int64 `bencode:"length"`
+				PiecesRoot string `bencode:"pieces root"`
+			}
+			if err := s.Decode(&props); err != nil {
 				return err
+			}
+			top.tree.File = FileTreeFile{PiecesRoot: props.PiecesRoot}
+			top.tree.HasProperties = true
+			top.tree.HasLength = props.Length != nil
+			if props.Length != nil {
+				top.tree.File.Length = *props.Length
 			}
 			continue
 		}

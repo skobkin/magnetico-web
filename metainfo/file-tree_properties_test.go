@@ -32,3 +32,33 @@ func TestFileTreeDecodeRecordsPropertiesEntry(t *testing.T) {
 		}
 	}
 }
+
+// "length" in the properties is what BEP 52 says makes a node a file, so a
+// decoded length of zero must differ from none at all.
+func TestFileTreeDecodeRecordsLengthPresence(t *testing.T) {
+	t.Parallel()
+
+	var tree FileTree
+	// "twice" repeats the properties key, and the later one replaces the
+	// earlier one, its length included.
+	raw := "d4:zerod0:d6:lengthi0eee4:noned0:d11:pieces root1:xee5:twiced0:d6:lengthi7ee0:deee"
+	if err := bencode.Unmarshal([]byte(raw), &tree); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	for _, tt := range []struct {
+		name   string
+		has    bool
+		length int64
+		root   string
+	}{
+		{"zero", true, 0, ""},
+		{"none", false, 0, "x"},
+		{"twice", false, 0, ""},
+	} {
+		node := tree.Dir[tt.name]
+		if node.HasLength != tt.has || node.File.Length != tt.length || node.File.PiecesRoot != tt.root {
+			t.Errorf("%s: HasLength = %v, File = %+v, want %v, length %d, pieces root %q",
+				tt.name, node.HasLength, node.File, tt.has, tt.length, tt.root)
+		}
+	}
+}
