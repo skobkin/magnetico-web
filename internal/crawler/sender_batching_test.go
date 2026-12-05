@@ -2,6 +2,7 @@ package crawler
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -234,15 +235,13 @@ func waitUntil(t *testing.T, what string, d time.Duration, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// Only the time of the send is checked: a test goroutine that is scheduled late
+// may find the request already sent, correctly, after the linger.
 func TestWakeDoesNotSendImmediately(t *testing.T) {
 	r := startRun(t, 400*time.Millisecond, &countingSubmitter{})
 	start := time.Now()
 	r.add(t, 1, 1)
-	time.Sleep(150 * time.Millisecond)
-	if n := len(r.sub.snapshot()); n != 0 {
-		t.Fatalf("%d request(s) 150 ms after an append with a 400 ms linger", n)
-	}
-	waitUntil(t, "the lingering record to be sent", 3*time.Second, func() bool { return len(r.sub.snapshot()) == 1 })
+	waitUntil(t, "the lingering record to be sent", 10*time.Second, func() bool { return len(r.sub.snapshot()) == 1 })
 	if d := r.sub.snapshot()[0].at.Sub(start); d < 350*time.Millisecond {
 		t.Fatalf("sent after %v, before the linger expired", d)
 	}
@@ -287,31 +286,51 @@ func TestSenderDrainsABacklogBackToBackWithOneRequestInFlight(t *testing.T) {
 	}
 }
 
+// What makes it one request per linger interval: everything queued goes in one
+// request, and under traffic that never pauses every request waits out the
+// linger of its oldest record. Nothing is counted per unit of time, which would
+// measure the speed of the (durable) appends.
 func TestSenderSteadyStateIsAboutOneRequestPerSecond(t *testing.T) {
 	const linger = 250 * time.Millisecond
+	const queued = 20
 	sub := &countingSubmitter{}
-	r := startRun(t, linger, sub)
-	start := time.Now()
-	n := 0
-	for time.Since(start) < 3*time.Second {
-		n++
-		r.add(t, n, n)
+	r := newUnstartedRun(t, linger, sub)
+	r.add(t, 1, queued)
+	r.start(t)
+	waitUntil(t, "the queued records", 10*time.Second, func() bool { return len(sub.snapshot()) > 0 })
+	if c := sub.snapshot(); len(c) != 1 || c[0].records != queued {
+		t.Fatalf("%d queued records sent as %+v, want one request", queued, c)
+	}
+
+	// A sender that restarted the linger on every append would send nothing but
+	// full batches.
+	var appended []time.Time // taken before each append
+	var during []submitCall
+	for start := time.Now(); len(during) < 4; during = sub.snapshot()[1:] {
+		if time.Since(start) > 30*time.Second {
+			t.Fatalf("%d requests during continuous traffic", len(during))
+		}
+		appended = append(appended, time.Now())
+		r.add(t, queued+len(appended), queued+len(appended))
 		time.Sleep(10 * time.Millisecond)
 	}
-	waitUntil(t, "the tail", 3*time.Second, func() bool {
+	if !slices.ContainsFunc(during, func(c submitCall) bool { return c.records < SendMaxRecords }) {
+		t.Fatalf("only full batches during continuous traffic: %+v", during)
+	}
+	waitUntil(t, "the tail", 10*time.Second, func() bool {
 		total := 0
 		for _, c := range sub.snapshot() {
 			total += c.records
 		}
-		return total == n
+		return total == queued+len(appended)
 	})
-	calls := len(sub.snapshot())
-	perLinger := float64(calls) / (float64(3*time.Second) / float64(linger))
-	if perLinger < 0.6 || perLinger > 1.4 {
-		t.Fatalf("%d requests in 3 s with a %v linger = %.2f per linger interval, want ≈ 1", calls, linger, perLinger)
-	}
-	if mean := float64(n) / float64(calls); mean < 10 {
-		t.Fatalf("mean %.1f records per request", mean)
+	oldest := 0
+	for _, c := range sub.snapshot()[1:] {
+		// The tolerance is for the wall clock, which dates the queued record.
+		if d := c.at.Sub(appended[oldest]); d < linger-50*time.Millisecond {
+			t.Fatalf("a request of %d records went %v after its oldest, within the %v linger", c.records, d, linger)
+		}
+		oldest += c.records
 	}
 }
 

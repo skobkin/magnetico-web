@@ -324,11 +324,10 @@ func TestSenderNewOutageHonoursTheKeyThrottle(t *testing.T) {
 	for range 4 {
 		s.deliver(context.Background(), items)
 	}
-	want := []string{
-		"send: ingest unreachable (connection error); records stay queued, retrying with backoff",
-		"send: delivery to ingest recovered after 1 failed attempts over 0s",
-	}
-	if got := out.all(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+	// The duration of the outage is wall time and is not part of the check.
+	if got := out.all(); len(got) != 2 ||
+		got[0] != "send: ingest unreachable (connection error); records stay queued, retrying with backoff" ||
+		!strings.HasPrefix(got[1], "send: delivery to ingest recovered after 1 failed attempts over ") {
 		t.Fatalf("lines = %q", got)
 	}
 }

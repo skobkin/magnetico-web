@@ -4,7 +4,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"reflect"
-	"strconv"
 	"testing"
 	"time"
 
@@ -35,7 +34,7 @@ func (tr *TestResult) PeerAddrs() []net.TCPAddr {
 func TestChannelOutput(t *testing.T) {
 	t.Parallel()
 
-	address := ManagerAddress + ":" + strconv.Itoa(rand.IntN(64511)+1024)
+	address := ManagerAddress + ":0" // a random port may be taken
 	manager := NewManager([]string{address}, MaxNeighbours, []string{"dht.tgragnato.it"}, nil, nil)
 	peerPort := rand.IntN(64511) + 1024
 
@@ -63,7 +62,7 @@ func TestChannelOutput(t *testing.T) {
 func TestOnIndexingResult(t *testing.T) {
 	t.Parallel()
 
-	address := ManagerAddress + ":" + strconv.Itoa(rand.IntN(64511)+1024)
+	address := ManagerAddress + ":0" // a random port may be taken
 	manager := NewManager([]string{address}, MaxNeighbours, []string{"dht.tgragnato.it"}, nil, nil)
 
 	result := mainline.IndexingResult{}

@@ -1,10 +1,8 @@
 package mainline
 
 import (
-	"math/rand/v2"
 	"net"
 	"sort"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -16,6 +14,28 @@ func sortNodes(nodes []net.UDPAddr) {
 		}
 		return nodes[i].Port < nodes[j].Port
 	})
+}
+
+// waitForNodes returns once the routing table holds n nodes, which the handlers
+// add from a goroutine, all at once. With n == 0 there is nothing to wait for,
+// so a stray addition gets a second to show up.
+func waitForNodes(t *testing.T, rt *routingTable, n int) {
+	t.Helper()
+	if n == 0 {
+		time.Sleep(time.Second)
+		return
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		rt.RLock()
+		got := len(rt.nodes)
+		rt.RUnlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the routing table holds %d nodes, want %d", got, n)
+		}
+	}
 }
 
 func TestUint16BE(t *testing.T) {
@@ -47,7 +67,7 @@ func TestUint16BE(t *testing.T) {
 func TestBasicIndexingService(t *testing.T) {
 	t.Parallel()
 
-	randomPort := rand.IntN(64511) + 1024
+	// Port 0: a random port may be taken, and a failed bind ends the test binary.
 	tests := []struct {
 		name          string
 		laddr         string
@@ -56,13 +76,13 @@ func TestBasicIndexingService(t *testing.T) {
 	}{
 		{
 			name:          "Loopback Random IPv4",
-			laddr:         net.JoinHostPort("127.0.0.1", strconv.Itoa(randomPort)),
+			laddr:         "127.0.0.1:0",
 			maxNeighbors:  0,
 			eventHandlers: IndexingServiceEventHandlers{},
 		},
 		{
 			name:          "Loopback Random IPv6",
-			laddr:         net.JoinHostPort("::1", strconv.Itoa(randomPort)),
+			laddr:         "[::1]:0",
 			maxNeighbors:  0,
 			eventHandlers: IndexingServiceEventHandlers{},
 		},
@@ -144,7 +164,7 @@ func TestOnFindNodeResponse(t *testing.T) {
 				),
 			}
 			is.onFindNodeResponse(tt.response, tt.addr)
-			time.Sleep(time.Second)
+			waitForNodes(t, is.nodes, len(tt.wantNodes))
 
 			gotNodes := is.nodes.getNodes()
 			if len(gotNodes) != len(tt.wantNodes) {
@@ -252,7 +272,7 @@ func TestOnAnnouncePeerQuery(t *testing.T) {
 				nodeID: randomNodeID(),
 			}
 			is.onAnnouncePeerQuery(tt.msg, tt.addr)
-			time.Sleep(time.Second)
+			waitForNodes(t, is.nodes, len(tt.wantNodes))
 
 			gotNodes := is.nodes.getNodes()
 			if len(gotNodes) != len(tt.wantNodes) {
@@ -311,7 +331,7 @@ func TestOnPingQuery(t *testing.T) {
 				nodeID: randomNodeID(),
 			}
 			is.onPingQuery(tt.msg, tt.addr)
-			time.Sleep(time.Second)
+			waitForNodes(t, is.nodes, 1)
 
 			gotNodes := is.nodes.getNodes()
 			if len(gotNodes) != 1 {
@@ -367,7 +387,7 @@ func TestOnPingORAnnouncePeerResponse(t *testing.T) {
 				nodeID: randomNodeID(),
 			}
 			is.onPingORAnnouncePeerResponse(tt.msg, tt.addr)
-			time.Sleep(time.Second)
+			waitForNodes(t, is.nodes, 1)
 
 			gotNodes := is.nodes.getNodes()
 			if len(gotNodes) != 1 {
@@ -423,7 +443,7 @@ func TestOnFindNodeQuery(t *testing.T) {
 				nodeID: randomNodeID(),
 			}
 			is.onFindNodeQuery(tt.msg, tt.addr)
-			time.Sleep(time.Second)
+			waitForNodes(t, is.nodes, 1)
 
 			gotNodes := is.nodes.getNodes()
 			if len(gotNodes) != 1 {
@@ -537,7 +557,12 @@ func TestOnGetPeersResponse(t *testing.T) {
 				},
 			}
 			is.onGetPeersResponse(tt.msg, tt.addr)
-			time.Sleep(time.Second)
+			// OnResult is called from a goroutine. When no result is expected the
+			// wait is the time a stray one has to show up.
+			wait := 10 * time.Second
+			if len(tt.wantPeerAddrs) == 0 {
+				wait = 2 * time.Second
+			}
 
 			select {
 			case result := <-resultChan:
@@ -552,7 +577,7 @@ func TestOnGetPeersResponse(t *testing.T) {
 						t.Errorf("onGetPeersResponse() got peerAddr %v, want peerAddr %v", gotPeerAddr, tt.wantPeerAddrs[i])
 					}
 				}
-			case <-time.After(time.Second):
+			case <-time.After(wait):
 				if len(tt.wantPeerAddrs) > 0 {
 					t.Error("onGetPeersResponse() did not call OnResult")
 				}
@@ -660,7 +685,7 @@ func TestOnSampleInfohashesResponse(t *testing.T) {
 				getPeersRequests: make(map[[2]byte][20]byte),
 			}
 			is.onSampleInfohashesResponse(tt.msg, tt.addr)
-			time.Sleep(time.Second)
+			waitForNodes(t, is.nodes, len(tt.wantNodes))
 
 			gotNodes := is.nodes.getNodes()
 			if len(gotNodes) != len(tt.wantNodes) {
@@ -694,7 +719,7 @@ func TestOnGetPeersQuery(t *testing.T) {
 	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 6881}
 
 	is.onGetPeersQuery(NewGetPeersQuery(randomNodeID(), randomNodeID()), addr)
-	time.Sleep(time.Second)
+	waitForNodes(t, is.nodes, 1)
 
 	gotNodes := is.nodes.getNodes()
 	if len(gotNodes) != 1 {

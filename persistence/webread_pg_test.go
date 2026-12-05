@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -430,29 +431,48 @@ func TestSearchStatementTimeoutFiresBeforeTheContext(t *testing.T) {
 	}
 }
 
+// The reader's clock says that budget is left of a request whose context in fact
+// lasts far longer. The server-side timeout is derived from the former, so it
+// cannot lose a race against the context on a slow run.
 func testSearchStatementTimeout(t *testing.T, spec SearchSpec) {
+	const budget = 3 * time.Second
 	e := newReaderEnv(t)
 	e.seed(t, "x", 1, 1, 1)
+	rec := &sqlRecorder{}
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = rec })
+	r := NewReader(pool, codec.DefaultLimits())
 	release := lockTorrents(t, e.dsn)
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	start := time.Now()
-	_, err := e.r.SearchTorrents(ctx, spec)
-	took := time.Since(start)
+	deadline, _ := ctx.Deadline()
+	r.now = func() time.Time { return deadline.Add(-budget) }
+	_, err := r.SearchTorrents(ctx, spec)
 	if !errors.Is(err, ErrStatementTimeout) {
 		t.Fatalf("got %v, want ErrStatementTimeout (server-side timeout before the context deadline)", err)
-	}
-	if took > 2900*time.Millisecond {
-		t.Fatalf("statement timeout fired late: %v", took)
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("context already expired: the server-side timeout should win")
 	}
+	// Every timeout the server was given ends before the budget does.
+	timeouts := 0
+	for _, s := range rec.sqls {
+		v, ok := strings.CutPrefix(s, "SET LOCAL statement_timeout = ")
+		if !ok {
+			continue
+		}
+		timeouts++
+		if ms, err := strconv.Atoi(v); err != nil || ms <= 0 || time.Duration(ms)*time.Millisecond >= budget {
+			t.Errorf("statement_timeout %q, want one below the %v budget", v, budget)
+		}
+	}
+	if timeouts == 0 {
+		t.Errorf("no statement_timeout was set: %q", rec.sqls)
+	}
 	release()
 	// The pooled connection is reusable after a server-side cancel.
-	if _, err := e.r.SearchTorrents(context.Background(), SearchSpec{Limit: 10}); err != nil {
+	if _, err := r.SearchTorrents(context.Background(), SearchSpec{Limit: 10}); err != nil {
 		t.Fatalf("pool did not recover: %v", err)
 	}
 }

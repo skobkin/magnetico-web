@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -24,14 +25,15 @@ func TestCloseWithinAbandonsStalledWriter(t *testing.T) {
 		t.Fatalf("Append: %v %v", ok, err)
 	}
 	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
 	var once sync.Once
-	q.opts.hooks.beforeOp = func() { <-gate }
+	q.opts.hooks.beforeOp = func() { entered <- struct{}{}; <-gate }
 	t.Cleanup(func() { once.Do(func() { close(gate) }) })
 
 	// An operation that will be stuck in the writer when we close.
 	stuck := make(chan error, 1)
 	go func() { _, err := q.Append(bg, [20]byte{2}, 1, payload(2, 100)); stuck <- err }()
-	time.Sleep(100 * time.Millisecond)
+	<-entered
 
 	start := time.Now()
 	err := q.CloseWithin(200 * time.Millisecond)
@@ -75,25 +77,35 @@ func TestCloseWithinAbandonsStalledWriter(t *testing.T) {
 	}
 }
 
+// The two tests below run on the fake clock of a testing/synctest bubble:
+// CloseWithin's timers advance only while the writer is blocked, so a slow run
+// cannot lose one of its windows to the writer's own work.
+
 // An operation that does react to cancellation is interrupted in the second
 // phase and CloseWithin then completes normally.
 func TestCloseWithinInterruptsCancellableWork(t *testing.T) {
-	var q *Queue
-	q = open(t, func(o *Options) {
-		o.hooks.beforeOp = func() { <-q.dbCtx.Done() }
+	synctest.Test(t, func(t *testing.T) {
+		var q *Queue
+		q = open(t, func(o *Options) {
+			o.hooks.beforeOp = func() { <-q.dbCtx.Done() }
+		})
+		go func() { _, _ = q.Append(bg, [20]byte{1}, 1, payload(1, 10)) }()
+		synctest.Wait() // the writer is blocked in the operation
+		if err := q.CloseWithin(300 * time.Millisecond); err != nil {
+			t.Fatalf("CloseWithin = %v, want nil after interrupting the work", err)
+		}
+		if q.Abandoned() {
+			t.Fatal("must not be abandoned")
+		}
 	})
-	go func() { _, _ = q.Append(bg, [20]byte{1}, 1, payload(1, 10)) }()
-	time.Sleep(100 * time.Millisecond)
-	if err := q.CloseWithin(300 * time.Millisecond); err != nil {
-		t.Fatalf("CloseWithin = %v, want nil after interrupting the work", err)
-	}
-	if q.Abandoned() {
-		t.Fatal("must not be abandoned")
-	}
 }
 
 // A queue at its byte quota still shuts down promptly and keeps its rows.
 func TestCloseWithinFullQueue(t *testing.T) {
+	synctest.Test(t, testCloseWithinFullQueue)
+}
+
+func testCloseWithinFullQueue(t *testing.T) {
 	var dir string
 	q := open(t, func(o *Options) { o.MaxBytes = 300; dir = o.Dir })
 	for i := 0; i < 3; i++ {

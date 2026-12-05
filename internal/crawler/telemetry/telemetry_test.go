@@ -198,6 +198,7 @@ func TestStatusPaths(t *testing.T) {
 			r, _, _ := newReporter(rec, interval, nil)
 			before := time.Now()
 			r.tick(context.Background())
+			after := time.Now()
 			if (tc.res.Status == 202) != (r.failed == 0) {
 				t.Fatalf("failed = %d", r.failed)
 			}
@@ -205,9 +206,9 @@ func TestStatusPaths(t *testing.T) {
 			case tc.pause == 0 && !r.pausedUntil.IsZero():
 				t.Fatalf("paused until %v", r.pausedUntil)
 			case tc.pause > 0:
-				d := r.pausedUntil.Sub(before)
-				if d < tc.pause || d > tc.pause+time.Second {
-					t.Fatalf("pause %v, want %v", d, tc.pause)
+				// The pause starts at some moment during the tick.
+				if r.pausedUntil.Before(before.Add(tc.pause)) || r.pausedUntil.After(after.Add(tc.pause)) {
+					t.Fatalf("pause %v, want %v", r.pausedUntil.Sub(before), tc.pause)
 				}
 			}
 		})

@@ -276,10 +276,20 @@ func TestSinkCountsFailuresByCategory(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			addr, hash := c.peer()
-			sink, ev := runSink(t, c.deadline, &TestResult{infoHash: hash, peerAddrs: []net.TCPAddr{addr}})
-			waitIdle(t, sink)
-			sink.Terminate()
+			// A stalling peer is meant to time out after the connection is made. A
+			// slow run can spend the whole deadline connecting, which also counts a
+			// connect timeout: that attempt did not test the case, so try again.
+			var sink *Sink
+			var ev *events
+			for start := time.Now(); ; {
+				addr, hash := c.peer()
+				sink, ev = runSink(t, c.deadline, &TestResult{infoHash: hash, peerAddrs: []net.TCPAddr{addr}})
+				waitIdle(t, sink)
+				sink.Terminate()
+				if c.kind != FailureTimeout || sink.Outcomes().TimeoutConnect == 0 || time.Since(start) > 10*time.Second {
+					break
+				}
+			}
 			if got := sink.Outcomes(); got != c.want {
 				t.Fatalf("outcomes = %+v, want %+v", got, c.want)
 			}

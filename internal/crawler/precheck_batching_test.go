@@ -106,54 +106,86 @@ func (allExist) Check(_ context.Context, h [][20]byte) existence.Result {
 	return existence.Result{Exists: h}
 }
 
+// lingered checks that no batch is empty and that each one waited a whole
+// linger: the first from since, every other one from the batch before it.
+func lingered(t *testing.T, sizes []int, times []time.Time, since time.Time, linger time.Duration) {
+	t.Helper()
+	for i, n := range sizes {
+		if n == 0 {
+			t.Fatal("an empty request was sent")
+		}
+		if d := times[i].Sub(since); d < linger {
+			t.Fatalf("batch %d of %v went after %v, within the %v linger", i, sizes, d, linger)
+		}
+		since = times[i]
+	}
+}
+
+func hashesSent(ex *batchExist) (n int) {
+	sizes, _ := ex.snapshot()
+	for _, s := range sizes {
+		n += s
+	}
+	return n
+}
+
 func TestPrecheckDispatchesAtBatchSizeOrLingerAndNeverEmpty(t *testing.T) {
 	// Idle: no request at all, however long the linger would be.
+	const linger = 100 * time.Millisecond
 	ex := &batchExist{}
-	p := startPrecheck(t, 100*time.Millisecond, ex)
+	p := startPrecheck(t, linger, ex)
 	time.Sleep(400 * time.Millisecond)
 	if sizes, _ := ex.snapshot(); len(sizes) != 0 {
 		t.Fatalf("an idle prechecker sent %v", sizes)
 	}
-	// A partial batch goes after the linger of its first element.
+	// A partial batch goes after the linger of its first element. A stall longer
+	// than the linger may split the offers, so the hashes are counted, not the
+	// batches; that offers are gathered into one batch is checked below.
 	start := time.Now()
 	for i := 1; i <= 3; i++ {
 		p.Offer(&fakeRes{h: hashN(i)})
 	}
-	waitUntil(t, "the lingering batch", 3*time.Second, func() bool { s, _ := ex.snapshot(); return len(s) == 1 })
-	if s, tm := ex.snapshot(); s[0] != 3 || tm[0].Sub(start) < 80*time.Millisecond {
-		t.Fatalf("batch %v at +%v, want 3 hashes after the linger", s, tm[0].Sub(start))
-	}
-	// A full batch goes at once, long before a 1-hour linger.
+	waitUntil(t, "the lingering hashes", 10*time.Second, func() bool { return hashesSent(ex) == 3 })
+	sizes, times := ex.snapshot()
+	lingered(t, sizes, times, start, linger)
+	// A partial batch waits and keeps gathering; once full it goes at once, long
+	// before a 1-hour linger, as one request.
 	ex2 := &batchExist{}
 	p2 := startPrecheck(t, time.Hour, ex2)
-	t0 := time.Now()
-	for i := 1; i <= PrecheckBatch; i++ {
+	for i := 1; i <= 3; i++ {
 		p2.Offer(&fakeRes{h: hashN(i)})
 	}
-	waitUntil(t, "the full batch", 3*time.Second, func() bool { s, _ := ex2.snapshot(); return len(s) == 1 })
-	if s, tm := ex2.snapshot(); s[0] != PrecheckBatch || tm[0].Sub(t0) > time.Second {
-		t.Fatalf("full batch %v after %v", s, tm[0].Sub(t0))
+	waitUntil(t, "the first offers to be taken", 10*time.Second, func() bool { return p2.Buffered() == 0 })
+	if s, _ := ex2.snapshot(); len(s) != 0 {
+		t.Fatalf("a partial batch was sent before its linger: %v", s)
+	}
+	for i := 4; i <= PrecheckBatch; i++ {
+		p2.Offer(&fakeRes{h: hashN(i)})
+	}
+	waitUntil(t, "the full batch", 10*time.Second, func() bool { s, _ := ex2.snapshot(); return len(s) == 1 })
+	if s, _ := ex2.snapshot(); s[0] != PrecheckBatch {
+		t.Fatalf("full batch %v", s)
 	}
 }
 
+// Traffic that never pauses still gets its requests, at most one per linger.
 func TestPrecheckSparseTrafficOneRequestPerLinger(t *testing.T) {
+	const linger = 200 * time.Millisecond
 	ex := &batchExist{}
-	p := startPrecheck(t, 200*time.Millisecond, ex)
+	p := startPrecheck(t, linger, ex)
 	start := time.Now()
-	for i := 1; time.Since(start) < time.Second; i++ {
+	for i := 1; ; i++ {
+		if s, _ := ex.snapshot(); len(s) >= 3 {
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("no three requests during continuous traffic")
+		}
 		p.Offer(&fakeRes{h: hashN(i)})
 		time.Sleep(40 * time.Millisecond)
 	}
-	time.Sleep(300 * time.Millisecond)
-	sizes, _ := ex.snapshot()
-	if len(sizes) < 3 || len(sizes) > 7 {
-		t.Fatalf("%d requests in ~1 s with a 200 ms linger: %v", len(sizes), sizes)
-	}
-	for _, n := range sizes {
-		if n == 0 {
-			t.Fatal("an empty request was sent")
-		}
-	}
+	sizes, times := ex.snapshot()
+	lingered(t, sizes, times, start, linger)
 }
 
 // --- transport -----------------------------------------------------------

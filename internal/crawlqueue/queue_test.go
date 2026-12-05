@@ -664,14 +664,19 @@ func holdWriter(o *Options) (release func()) {
 	return func() { once.Do(func() { close(gate) }) }
 }
 
-// submitCancelled runs fn with a context that is cancelled as soon as the
-// operation has been handed to the writer, then waits for fn to return.
-func submitCancelled(t *testing.T, fn func(ctx context.Context) error) {
+// submitCancelled runs fn with a context that is cancelled once handedOff
+// reports that the operation has reached the writer, then waits for fn to
+// return.
+func submitCancelled(t *testing.T, handedOff func() bool, fn func(ctx context.Context) error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan error, 1)
 	go func() { done <- fn(ctx) }()
-	time.Sleep(50 * time.Millisecond) // let the op reach the writer
+	for deadline := time.Now().Add(10 * time.Second); !handedOff(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the operation never reached the writer")
+		}
+	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
@@ -680,11 +685,18 @@ func submitCancelled(t *testing.T, fn func(ctx context.Context) error) {
 
 func TestAppendCopiesPayloadBeforeHandoff(t *testing.T) {
 	var release func()
-	q := open(t, func(o *Options) { release = holdWriter(o) })
+	var held atomicBool
+	q := open(t, func(o *Options) {
+		release = holdWriter(o)
+		block := o.hooks.beforeOp
+		o.hooks.beforeOp = func() { held.Store(true); block() }
+	})
 	defer release()
 
 	buf := bytes.Repeat([]byte{'A'}, 64)
-	submitCancelled(t, func(ctx context.Context) error {
+	// The writer takes the first operation and is held; the second one then
+	// stays in the channel.
+	submitCancelled(t, held.Load, func(ctx context.Context) error {
 		_, err := q.Append(ctx, h(1), 1, buf)
 		return err
 	})
@@ -692,7 +704,7 @@ func TestAppendCopiesPayloadBeforeHandoff(t *testing.T) {
 		buf[i] = 'Z'
 	}
 	quar := bytes.Repeat([]byte{'B'}, 64)
-	submitCancelled(t, func(ctx context.Context) error {
+	submitCancelled(t, func() bool { return len(q.ops) == 1 }, func(ctx context.Context) error {
 		return q.AppendQuarantined(ctx, h(2), 1, quar, "record_too_large")
 	})
 	for i := range quar {
@@ -725,13 +737,14 @@ func TestAppendCopiesPayloadBeforeHandoff(t *testing.T) {
 
 func TestAckAndQuarantineCopyIDsBeforeHandoff(t *testing.T) {
 	var release func()
-	var holding atomicBool
+	var holding, held atomicBool
 	q := open(t, func(o *Options) {
 		gate := make(chan struct{})
 		var once sync.Once
 		release = func() { once.Do(func() { close(gate) }) }
 		o.hooks.beforeOp = func() {
 			if holding.Load() {
+				held.Store(true)
 				<-gate
 			}
 		}
@@ -749,11 +762,12 @@ func TestAckAndQuarantineCopyIDsBeforeHandoff(t *testing.T) {
 	holding.Store(true)
 
 	ackIDs := []int64{items[0].ID, items[1].ID}
-	submitCancelled(t, func(ctx context.Context) error { return q.Ack(ctx, ackIDs) })
+	submitCancelled(t, held.Load, func(ctx context.Context) error { return q.Ack(ctx, ackIDs) })
 	ackIDs[0], ackIDs[1] = items[2].ID, items[3].ID // reuse: must not affect the op
 
 	quarIDs := []int64{items[2].ID}
-	submitCancelled(t, func(ctx context.Context) error { return q.Quarantine(ctx, quarIDs, "x", 400) })
+	submitCancelled(t, func() bool { return len(q.ops) == 1 },
+		func(ctx context.Context) error { return q.Quarantine(ctx, quarIDs, "x", 400) })
 	quarIDs[0] = items[3].ID
 	release()
 

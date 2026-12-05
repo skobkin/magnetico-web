@@ -46,12 +46,14 @@ func expectNoAccept(t *testing.T, accepted <-chan struct{}) {
 // policy: a loopback peer is refused before any connection is attempted.
 func TestDefaultDialPathsRefuseNonGlobalPeer(t *testing.T) {
 	t.Parallel()
-	deadline := time.Now().Add(2 * time.Second)
+	// Taken inside each subtest: a parallel subtest may start much later than
+	// its parent ran, and an expired deadline hides the refusal.
+	deadline := func() time.Time { return time.Now().Add(2 * time.Second) }
 
 	t.Run("DialContext with nil control", func(t *testing.T) {
 		t.Parallel()
 		addr, accepted := watchAccepts(t)
-		_, _, _, _, err := DialContext(context.Background(), nil, addr, deadline, ext1, infoHash, id1)
+		_, _, _, _, err := DialContext(context.Background(), nil, addr, deadline(), ext1, infoHash, id1)
 		if !errors.Is(err, netpolicy.ErrRefused) {
 			t.Fatalf("DialContext(nil control) = %v, want ErrRefused", err)
 		}
@@ -61,7 +63,7 @@ func TestDefaultDialPathsRefuseNonGlobalPeer(t *testing.T) {
 	t.Run("Dial", func(t *testing.T) {
 		t.Parallel()
 		addr, accepted := watchAccepts(t)
-		_, _, _, _, err := Dial(addr, deadline, ext1, infoHash, id1)
+		_, _, _, _, err := Dial(addr, deadline(), ext1, infoHash, id1)
 		if !errors.Is(err, netpolicy.ErrRefused) {
 			t.Fatalf("Dial = %v, want ErrRefused", err)
 		}
