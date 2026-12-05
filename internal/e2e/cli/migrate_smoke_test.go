@@ -76,10 +76,9 @@ func buildBinary(t *testing.T) string {
 	return testkit.Binary(t)
 }
 
-// runMigrateTorrentsBinary runs one `migrate torrents` invocation. When
-// signalAfter > 0, SIGTERM is delivered after that delay (a zero value or
-// an already-exited process skips the signal).
-func runMigrateTorrentsBinary(t *testing.T, bin, sourceDSN, targetDSN string, signalAfter time.Duration) int {
+// runMigrateTorrentsBinary runs one uninterrupted `migrate torrents`
+// invocation and returns its exit code.
+func runMigrateTorrentsBinary(t *testing.T, bin, sourceDSN, targetDSN string) int {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
@@ -89,26 +88,6 @@ func runMigrateTorrentsBinary(t *testing.T, bin, sourceDSN, targetDSN string, si
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
-
-	if signalAfter > 0 {
-		if err := cmd.Start(); err != nil {
-			t.Fatalf("start: %v", err)
-		}
-		timer := time.AfterFunc(signalAfter, func() {
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-		})
-		defer timer.Stop()
-		waitErr := cmd.Wait()
-		t.Logf("interrupted-run output: %s", out.String())
-		if waitErr == nil {
-			return 0
-		}
-		exitErr, ok := waitErr.(*exec.ExitError)
-		if !ok {
-			t.Fatalf("wait: %v", waitErr)
-		}
-		return exitErr.ExitCode()
-	}
 
 	err := cmd.Run()
 	t.Logf("migration output: %s", out.String())
@@ -120,6 +99,17 @@ func runMigrateTorrentsBinary(t *testing.T, bin, sourceDSN, targetDSN string, si
 		t.Fatalf("wait: %v", err)
 	}
 	return exitErr.ExitCode()
+}
+
+// interruptMigrateTorrents starts an import, sends SIGTERM once it has
+// committed a batch and returns its exit code.
+func interruptMigrateTorrents(t *testing.T, bin, sourceDSN, targetDSN string) int {
+	t.Helper()
+	run := startFaultImport(t, bin, sourceDSN, targetDSN)
+	pollProgress(t, targetDSN, faultImportingAt(1), 90*time.Second)
+	run.signal(t, syscall.SIGTERM)
+	code, _, _ := run.waitExit()
+	return code
 }
 
 func smokeProgress(t *testing.T, dsn string) *state.Progress {
@@ -177,7 +167,7 @@ func TestMigrateTorrentsBinarySmoke(t *testing.T) {
 	bin := buildBinary(t)
 
 	// Run 1: SIGTERM mid-run → exit 2, phase importing, checkpoint advanced.
-	code := runMigrateTorrentsBinary(t, bin, src, tgt, 3*time.Second)
+	code := interruptMigrateTorrents(t, bin, src, tgt)
 	if code != 2 {
 		t.Fatalf("interrupted run exit code = %d, want 2", code)
 	}
@@ -187,7 +177,7 @@ func TestMigrateTorrentsBinarySmoke(t *testing.T) {
 	}
 
 	// Run 2: uninterrupted resume → exit 0, everything present, completed.
-	code = runMigrateTorrentsBinary(t, bin, src, tgt, 0)
+	code = runMigrateTorrentsBinary(t, bin, src, tgt)
 	if code != 0 {
 		t.Fatalf("resume exit code = %d, want 0", code)
 	}
@@ -200,7 +190,7 @@ func TestMigrateTorrentsBinarySmoke(t *testing.T) {
 	}
 
 	// Run 3: re-running a completed migration is an idempotent exit 0.
-	code = runMigrateTorrentsBinary(t, bin, src, tgt, 0)
+	code = runMigrateTorrentsBinary(t, bin, src, tgt)
 	if code != 0 {
 		t.Fatalf("completed-run re-run exit code = %d, want 0", code)
 	}

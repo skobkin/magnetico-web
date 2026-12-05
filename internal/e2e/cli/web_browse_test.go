@@ -204,7 +204,8 @@ func TestWebBinaryForcedShutdownAndResponsiveness(t *testing.T) {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		var n int
-		_ = obs.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query ILIKE '%magneticod.torrents%'`).Scan(&n)
+		// This database only: other tests of the shared server wait on locks too.
+		_ = obs.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type='Lock' AND query ILIKE '%magneticod.torrents%'`).Scan(&n)
 		if n > 0 {
 			break
 		}
@@ -214,11 +215,16 @@ func TestWebBinaryForcedShutdownAndResponsiveness(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// Login (another browser) stays responsive while the search is stuck.
+	// Login (another browser) stays responsive while the search is stuck: it is
+	// answered before the search ends.
 	other := newBrowser(t, w.addr)
-	start := time.Now()
-	if resp := other.login("alice", "binary-browse-password-1"); resp.StatusCode != 303 || time.Since(start) > 3*time.Second {
-		t.Fatalf("login during a blocked search: %d in %v", resp.StatusCode, time.Since(start))
+	if resp := other.login("alice", "binary-browse-password-1"); resp.StatusCode != 303 {
+		t.Fatalf("login during a blocked search: %d", resp.StatusCode)
+	}
+	select {
+	case code := <-done:
+		t.Fatalf("the blocked search ended (%d) before the login was answered", code)
+	default:
 	}
 
 	if err := w.cmd.Process.Signal(syscall.SIGTERM); err != nil {

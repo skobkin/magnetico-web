@@ -6,6 +6,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/skobkin/magnetico-web/codec"
+	"github.com/skobkin/magnetico-web/internal/web/password"
 	"github.com/skobkin/magnetico-web/opflags"
 )
 
@@ -212,15 +214,30 @@ func TestMalformedAndOversizedRequests(t *testing.T) {
 	}
 
 	// A login with a 5000-character username and an over-long password is a
-	// generic failure that does not cost a hash.
+	// generic failure that does not cost a hash: with every hashing slot taken,
+	// anything that hashed would be refused as busy.
 	b := newBrowser(t, s.web.addr)
 	b.get("/login")
-	start := time.Now()
+	limiter := password.Default.Limiter() // the in-process service hashes through it
+	release := make(chan struct{})
+	defer close(release)
+	for range limiter.Capacity() {
+		held := make(chan error)
+		go func() {
+			if err := limiter.Do(context.Background(), func() { held <- nil; <-release }); err != nil {
+				held <- err
+			}
+		}()
+		if err := <-held; err != nil {
+			t.Fatalf("take a hashing slot: %v", err)
+		}
+	}
+	busy := limiter.BusyCount()
 	if resp := b.post("/login", url.Values{"username": {big(5000)}, "password": {big(5000)}, "csrf_token": {b.token()}}); resp.StatusCode >= 500 || resp.StatusCode == 303 {
 		t.Errorf("over-long credentials: %d", resp.StatusCode)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("an over-long password took %s to refuse (it must be rejected before hashing)", d)
+	if n := limiter.BusyCount() - busy; n != 0 {
+		t.Errorf("an over-long password reached the hasher (it must be rejected before hashing): %d busy refusals", n)
 	}
 	alive("the over-long login")
 }

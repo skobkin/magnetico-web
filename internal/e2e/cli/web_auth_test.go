@@ -480,6 +480,7 @@ func TestWebBinaryRateLimitIgnoresSpoofedForwardedFor(t *testing.T) {
 	b.get("/login")
 	tok := b.token()
 	limited := -1
+	start := time.Now()
 	for i := 0; i < 40; i++ {
 		resp := b.post("/login", url.Values{"username": {"ghost" + strconv.Itoa(i)}, "password": {"whatever-password"}, "csrf_token": {tok}},
 			"X-Forwarded-For", "198.51.100."+strconv.Itoa(1+i%250))
@@ -494,8 +495,9 @@ func TestWebBinaryRateLimitIgnoresSpoofedForwardedFor(t *testing.T) {
 			t.Fatalf("attempt %d: %d", i, resp.StatusCode)
 		}
 	}
-	if limited != 20 {
-		t.Fatalf("limited at attempt %d, want 20 (the per-IP burst): the spoofed header changed the identity", limited)
+	// The per-IP burst is 20, and one more attempt is let through per 30 s.
+	if most := 20 + int(time.Since(start)/(30*time.Second)); limited < 20 || limited > most {
+		t.Fatalf("limited at attempt %d, want 20..%d (the per-IP burst and its refill): the spoofed header changed the identity", limited, most)
 	}
 	w.stop(t)
 	if strings.Contains(w.out.String(), "ghost") || strings.Contains(w.out.String(), "whatever-password") {

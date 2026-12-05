@@ -143,7 +143,9 @@ func TestUnrelatedSchemaVersionTableIsIgnored(t *testing.T) {
 	if _, err := schemamig.Migrate(ctx, dsn, []*schemamig.Set{Set()}, schemamig.Options{Create: true}); err != nil {
 		t.Fatalf("initialisation: %v", err)
 	}
-	ro := schemamig.RollbackOptions{}
+	// The session check is not under test, and the backends of the connections
+	// closed above may not have exited yet.
+	ro := schemamig.RollbackOptions{AllowOtherSessions: true}
 	if out, err := schemamig.DropHistory(ctx, dsn, Set(), ro); err != nil || out != schemamig.HistoryRemoved {
 		t.Fatalf("history removal: %v %v", out, err)
 	}

@@ -999,8 +999,20 @@ func TestFaultConcurrentImportLockExclusion(t *testing.T) {
 	initFaultTarget(t, tgt)
 	bin := buildBinary(t)
 
+	// Hold back the first import's writes (reads stay possible) so that it
+	// cannot finish before the second one has tried.
+	ctx := context.Background()
+	hold, err := pgx.Connect(ctx, tgt)
+	if err != nil {
+		t.Fatalf("connect: %v", redactDSN(err.Error()))
+	}
+	defer func() { _ = hold.Close(ctx) }()
+	if _, err := hold.Exec(ctx, `BEGIN; LOCK TABLE magneticod.torrents IN EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("hold the import: %v", err)
+	}
+
 	first := startFaultImport(t, bin, src, tgt)
-	pollProgress(t, tgt, faultImportingAt(faultTorrents/10), 90*time.Second)
+	pollProgress(t, tgt, faultImportingAt(0), 90*time.Second)
 
 	second := startFaultImport(t, bin, src, tgt)
 	code2, sig2, _ := second.waitExit()
@@ -1008,6 +1020,9 @@ func TestFaultConcurrentImportLockExclusion(t *testing.T) {
 		t.Fatalf("second invocation exit=%d signal=%v output=%s; want exit 1 with the lock-busy refusal", code2, sig2, second.out.String())
 	}
 
+	if _, err := hold.Exec(ctx, `ROLLBACK`); err != nil {
+		t.Fatalf("release the import: %v", err)
+	}
 	code1, sig1, _ := first.waitExit()
 	if code1 != 0 {
 		t.Fatalf("first invocation exit=%d signal=%v; want 0", code1, sig1)

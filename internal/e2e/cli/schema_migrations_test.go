@@ -220,7 +220,31 @@ func runBin(t *testing.T, bin string, env []string, args ...string) (string, int
 
 func migrateCmd(t *testing.T, bin, dsn string, args ...string) (string, int) {
 	t.Helper()
+	if len(args) > 1 && args[0] == "schema" && args[1] == "down" {
+		waitNoSessions(t, dsn)
+	}
 	return runBin(t, bin, []string{"MAGNETICO_MIGRATE_DATABASE=" + dsn}, append([]string{"migrate"}, args...)...)
+}
+
+// waitNoSessions waits until nothing is connected to the database of dsn. A
+// rollback refuses while other sessions are connected, and the backend of a
+// closed connection or of an exited process ends asynchronously.
+func waitNoSessions(t *testing.T, dsn string) {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := pgtest.IntegrationCluster(t).AdminDSN // not one of the counted sessions
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		n := sqlStrings(t, admin, `SELECT count(*)::text FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'`, cfg.Database)[0]
+		if n == "0" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s sessions still connected to %s", n, cfg.Database)
+		}
+	}
 }
 
 // startIngest starts `ingest` and waits for its listener. It returns the
@@ -684,7 +708,7 @@ func TestInterruptedImportResumesAcrossASchemaMigration(t *testing.T) {
 	if out, code := migrateCmd(t, current, tgt, "schema-init"); code != 0 {
 		t.Fatalf("schema-init: %d\n%s", code, out)
 	}
-	if code := runMigrateTorrentsBinary(t, current, src, tgt, 3*time.Second); code != 2 {
+	if code := interruptMigrateTorrents(t, current, src, tgt); code != 2 {
 		t.Fatalf("interrupted run exit %d, want 2", code)
 	}
 	if out, code := migrateCmd(t, next, tgt, "schema", "up", "--schema", "magneticod"); code != 0 {
@@ -704,10 +728,10 @@ func TestInterruptedImportResumesAcrossASchemaMigration(t *testing.T) {
 	if got := historyOf(t, tgt, "magnetico_migration"); got != baselineID("magnetico_migration") {
 		t.Fatalf("the export changed the magnetico_migration history: %s", got)
 	}
-	if code := runMigrateTorrentsBinary(t, current, src, tgt, 0); code == 0 {
+	if code := runMigrateTorrentsBinary(t, current, src, tgt); code == 0 {
 		t.Fatal("the older binary resumed over a newer magneticod history")
 	}
-	if code := runMigrateTorrentsBinary(t, next, src, tgt, 0); code != 0 {
+	if code := runMigrateTorrentsBinary(t, next, src, tgt); code != 0 {
 		t.Fatalf("resume with the next release: exit %d", code)
 	}
 	if got := historyOf(t, tgt, "magnetico_migration"); got != baselineID("magnetico_migration")+","+syntheticID("magnetico_migration") {

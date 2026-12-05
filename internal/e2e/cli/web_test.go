@@ -243,7 +243,14 @@ func TestWebBinaryExitsWithStatus3WhenGraceExpires(t *testing.T) {
 	if _, err := c.Write([]byte("GET /healthz HTTP/1.1\r\nHost: x\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Connections are accepted in order, so an answer on a later connection
+	// shows that the server holds the half-sent one.
+	later := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := later.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	resp.Body.Close()
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

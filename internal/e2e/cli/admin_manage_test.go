@@ -286,12 +286,16 @@ func TestAdministratorManagementWithTheDocumentedRoleBinary(t *testing.T) {
 	}
 
 	// ---- crawlers: the running ingest applies rotate and disable --------------
+	// The bound is judged by when the requests were sent: the sections above take
+	// their own time, which does not count against ingest.
 	waitFor(t, "ingest to refuse the old and the disabled token", func() bool {
-		return existsStatus(w.ingestAddr, oldA) == 401 && existsStatus(w.ingestAddr, tokB) == 401
+		sent := time.Since(begin)
+		refused := existsStatus(w.ingestAddr, oldA) == 401 && existsStatus(w.ingestAddr, tokB) == 401
+		if !refused && sent > 75*time.Second {
+			t.Fatalf("rotate and disable had not reached ingest %v later (bound: 60 s)", sent)
+		}
+		return refused
 	})
-	if d := time.Since(begin); d > 75*time.Second {
-		t.Errorf("rotate and disable took %v to reach ingest (bound: 60 s)", d)
-	}
 	if st := existsStatus(w.ingestAddr, newA); st != 200 {
 		t.Errorf("the rotated crawler: %d", st)
 	}

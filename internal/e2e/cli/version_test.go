@@ -29,8 +29,9 @@ func TestVersionFlagPrintsBuildInfo(t *testing.T) {
 
 // Version output needs no configuration file, no database and no network.
 func TestVersionFlagNeedsNoConfigNetworkOrDatabase(t *testing.T) {
+	bin := testkit.Binary(t) // may build; not part of the measured time
 	start := time.Now()
-	res := testkit.Run(t, testkit.Binary(t), testkit.RunOptions{
+	res := testkit.Run(t, bin, testkit.RunOptions{
 		Args: []string{"--version"},
 		Env: []string{
 			"MAGNETICO_CONFIG_FILE_PATH=/nonexistent/magnetico.yaml",

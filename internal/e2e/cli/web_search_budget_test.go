@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -83,21 +84,40 @@ func TestSearchWalkBudgetSettingReachesTheSearch(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			// The second statement orders by expressions.
-			var seen time.Duration
-			for time.Since(start) < tt.earliest+2*time.Second {
-				if waiting("%+ 0 DESC%") {
-					seen = time.Since(start)
-					break
+			// The second statement orders by expressions. How long after the start
+			// of its transaction it began is read from the server, so that a late
+			// test goroutine does not change the answer.
+			secondAfter := func() (time.Duration, bool) {
+				var sec float64
+				err := obs.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM query_start - xact_start)::float8 FROM pg_stat_activity
+				    WHERE datname = current_database() AND pid <> pg_backend_pid()
+				      AND wait_event_type = 'Lock' AND query LIKE '%+ 0 DESC%'`).Scan(&sec)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return 0, false
 				}
-				time.Sleep(10 * time.Millisecond)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return time.Duration(sec * float64(time.Second)), true
+			}
+			// A second run is waited for; its absence is watched for a while.
+			limit := 2 * time.Second
+			if tt.second {
+				limit = 30 * time.Second
+			}
+			var seen time.Duration
+			var again bool
+			for watch := time.Now(); !again && time.Since(watch) < limit; {
+				if seen, again = secondAfter(); !again {
+					time.Sleep(10 * time.Millisecond)
+				}
 			}
 			switch {
-			case tt.second && seen == 0:
+			case tt.second && !again:
 				t.Error("the search was not run a second time")
-			case tt.second && seen < tt.earliest:
-				t.Errorf("run again after %v, want not before %v", seen, tt.earliest)
-			case !tt.second && seen != 0:
+			case tt.second && (seen < tt.earliest || seen >= tt.earliest+2*time.Second):
+				t.Errorf("run again after %v, want from %v to under %v", seen, tt.earliest, tt.earliest+2*time.Second)
+			case !tt.second && again:
 				t.Errorf("run again after %v, want one run", seen)
 			}
 

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skobkin/magnetico-web/codec"
 )
@@ -173,39 +174,50 @@ func TestTrustedProxyBoundaryDecidesTheRateLimitIdentity(t *testing.T) {
 		resp := b.post("/login", url.Values{"username": {fmt.Sprintf("nobody%d", n)}, "password": {"wrong-password-x"}, "csrf_token": {b.token()}}, hdr...)
 		return resp.StatusCode
 	}
-	exhaust := func(xff string) {
+	// A bucket lets 20 attempts through at once and one more per 30 s since its
+	// first one, so a slow run may see a few more before the refusal.
+	type bucket struct {
+		first    time.Time
+		admitted int
+	}
+	limited := func(bk *bucket, what, xff string) {
 		t.Helper()
-		for i := 1; i <= 20; i++ {
-			if st := attempt(xff); st == 429 {
-				t.Fatalf("%q: limited after %d attempts, the burst is 20", xff, i-1)
+		for {
+			st := attempt(xff)
+			if st == 429 {
+				return
+			}
+			bk.admitted++
+			if st != 401 || bk.admitted > 20+int(time.Since(bk.first)/(30*time.Second)) {
+				t.Fatalf("%s: %d, want 429 (%d attempts let through)", what, st, bk.admitted)
 			}
 		}
-		if st := attempt(xff); st != 429 {
-			t.Fatalf("%q: attempt 21: %d, want 429", xff, st)
+	}
+	exhaust := func(xff string) *bucket {
+		t.Helper()
+		bk := &bucket{first: time.Now()}
+		for ; bk.admitted < 20; bk.admitted++ {
+			if st := attempt(xff); st == 429 {
+				t.Fatalf("%q: limited after %d attempts, the burst is 20", xff, bk.admitted)
+			}
 		}
+		limited(bk, fmt.Sprintf("%q: after the burst", xff), xff)
+		return bk
 	}
 
-	exhaust("9.9.9.9")
+	nine := exhaust("9.9.9.9")
 	// Prepending addresses does not change the identity: the rightmost
 	// untrusted hop is still 9.9.9.9.
-	if st := attempt("1.2.3.4, 9.9.9.9"); st != 429 {
-		t.Errorf("a prepended address changed the identity: %d, want 429", st)
-	}
+	limited(nine, "a prepended address changed the identity", "1.2.3.4, 9.9.9.9")
 	// A trusted hop on the right is skipped (127.0.0.1 is the proxy itself).
-	if st := attempt("9.9.9.9, 127.0.0.1"); st != 429 {
-		t.Errorf("a trailing trusted hop changed the identity: %d, want 429", st)
-	}
+	limited(nine, "a trailing trusted hop changed the identity", "9.9.9.9, 127.0.0.1")
 	// Another client is unaffected.
 	if st := attempt("8.8.8.8"); st == 429 {
 		t.Error("a different client address shared the exhausted bucket")
 	}
 	// A malformed chain falls back to the peer address, and so do a request with
 	// no header and one with an over-long chain: they all share the peer's bucket.
-	exhaust("not-an-ip, ;;")
-	if st := attempt(""); st != 429 {
-		t.Errorf("no header after the peer bucket was exhausted: %d, want 429", st)
-	}
-	if st := attempt(strings.Repeat("7.7.7.7, ", 200) + "7.7.7.7"); st != 429 {
-		t.Errorf("an over-long chain did not fall back to the peer: %d, want 429", st)
-	}
+	peer := exhaust("not-an-ip, ;;")
+	limited(peer, "no header after the peer bucket was exhausted", "")
+	limited(peer, "an over-long chain did not fall back to the peer", strings.Repeat("7.7.7.7, ", 200)+"7.7.7.7")
 }

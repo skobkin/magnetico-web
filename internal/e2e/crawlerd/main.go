@@ -356,16 +356,20 @@ loop:
 			exit = 1
 			break loop
 		case <-stats.C:
+			// Read before the snapshot: a snapshot taken while the producer was
+			// still appending can show an empty queue with records still to come.
+			produced := false
+			select {
+			case <-enqDone:
+				produced = true
+			default:
+			}
 			s := q.Stats()
 			fmt.Printf("STATS queue_records=%d queue_bytes=%d quarantine_records=%d appended=%d acked=%d unrecognised=%d\n",
 				s.QueueRecords, s.QueueBytes, s.QuarantineRecords, counters.EnqueueAppended.Load(), counters.SendAcked.Load(),
 				counters.SendUnrecognised.Load())
-			select {
-			case <-enqDone:
-				if !*hold && s.QueueRecords == 0 {
-					break loop
-				}
-			default:
+			if produced && !*hold && s.QueueRecords == 0 {
+				break loop
 			}
 		}
 	}

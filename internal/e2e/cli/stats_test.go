@@ -137,32 +137,41 @@ func TestStatsCredentialLifecycleIsolatedAndBoundedBy60Seconds(t *testing.T) {
 	begin := time.Now()
 	check("b", newB, 200) // the new credential works at once (a cache miss, one lookup)
 	rejectedB, rejectedC := time.Duration(0), time.Duration(0)
+	// The 60 s cache bound is judged by when a request was sent, not by when a
+	// late test goroutine saw the answer: one sent after it must be refused.
+	revoked := func(name, tok string) time.Duration {
+		sent := time.Since(begin)
+		if st := check(name, tok, 0); st == http.StatusUnauthorized {
+			return time.Since(begin)
+		} else if sent > 62*time.Second {
+			t.Fatalf("%s: a revocation took longer than the 60 s cache bound: status %d to a request sent after %v", name, st, sent)
+		}
+		return 0
+	}
 	for rejectedB == 0 || rejectedC == 0 {
-		if time.Since(begin) > 70*time.Second {
-			t.Fatalf("after 70 s: the old b token rejected after %v, the disabled c after %v", rejectedB, rejectedC)
-		}
 		check("a", s.tokens["a"], 200) // unaffected throughout
-		if rejectedB == 0 && check("b", oldB, 0) == http.StatusUnauthorized {
-			rejectedB = time.Since(begin)
+		if rejectedB == 0 {
+			rejectedB = revoked("b", oldB)
 		}
-		if rejectedC == 0 && check("c", oldC, 0) == http.StatusUnauthorized {
-			rejectedC = time.Since(begin)
+		if rejectedC == 0 {
+			rejectedC = revoked("c", oldC)
 		}
 		time.Sleep(time.Second)
 	}
 	t.Logf("propagation: old token of b rejected after %v, disabled c after %v", rejectedB.Round(time.Second), rejectedC.Round(time.Second))
-	if rejectedB > 62*time.Second || rejectedC > 62*time.Second {
-		t.Errorf("a revocation took longer than the 60 s cache bound: %v / %v", rejectedB, rejectedC)
-	}
 	check("b", newB, 200)
 	// Enable c again: its old token works again within the same bound.
 	if _, errOut, code = runIngestCrawlerBinary(t, s.bin, s.dsn, nil, "enable", "c"); code != 0 {
 		t.Fatalf("enable: %d %s", code, errOut)
 	}
 	begin = time.Now()
-	for check("c", oldC, 0) != 200 {
-		if time.Since(begin) > 70*time.Second {
-			t.Fatal("c is still refused 70 s after enabling")
+	for {
+		sent := time.Since(begin)
+		if check("c", oldC, 0) == 200 {
+			break
+		}
+		if sent > 70*time.Second {
+			t.Fatalf("c is still refused to a request sent %v after enabling", sent)
 		}
 		time.Sleep(time.Second)
 	}
