@@ -64,8 +64,8 @@ func isPaddingFile(fi *metainfo.FileInfo) bool {
 //  2. the v1 real files (padding excluded) must be exactly the v2 file
 //     tree's files — same paths, sizes and order. A single-file hybrid (no v1
 //     file list) keeps its one file under the torrent's name; a file list
-//     with padding only, a tree that is itself a file and a node that is
-//     neither file nor directory are refused (#89);
+//     without a real file (padding only, or empty), a tree that is itself a
+//     file and a node that is neither file nor directory are refused (#89);
 //  3. every real file must start at a piece boundary — including the last;
 //     a BEP 47 padding entry is accepted only where a filler is required:
 //     directly after a real file that ended mid-piece, filling the exact
@@ -107,9 +107,10 @@ func validateHybrid(info *metainfo.Info) error {
 
 func validateHybridTree(info *metainfo.Info) error {
 	root := &info.FileTree
-	// Single-file hybrids carry no v1 Files entries; the v1 file is
-	// info.Length.
-	singleFile := len(info.Files) == 0
+	// A single-file hybrid has no v1 files list; the v1 file is info.Length.
+	// The decoder leaves Files nil only when the key is absent, so an empty
+	// list is a list without a real file.
+	singleFile := info.Files == nil
 	shape := hybridFilesMismatch
 	if singleFile {
 		shape = hybridSingleFileShape

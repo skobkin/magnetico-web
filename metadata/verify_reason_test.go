@@ -47,6 +47,13 @@ func TestVerifyRejectionCounts(t *testing.T) {
 			extract("d5:filesld4:attr1:p6:lengthi1e4:pathl1:peee9:file treed1:n" + emptyFile + "e" + hybrid + pieces(1)),
 			VerifyRejections{HybridPaddingOnly: 1},
 		},
+		// A files list that is present but empty is not a single-file hybrid,
+		// although the rest matches one.
+		{
+			"empty file list",
+			extract("d5:filesle9:file treed1:nd0:d6:lengthi1eeee6:lengthi1e" + hybrid + pieces(1)),
+			VerifyRejections{HybridPaddingOnly: 1},
+		},
 		{
 			"single file shape",
 			extract("d9:file treed1:m" + emptyFile + "e6:lengthi1e" + hybrid + pieces(1)),
