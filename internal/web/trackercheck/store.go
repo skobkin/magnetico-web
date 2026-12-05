@@ -66,8 +66,8 @@ func (s *Store) Targets(ctx context.Context) ([]Target, error) {
 	return out, rows.Err()
 }
 
-// recordSQL upserts one result. A tracker removed while the check ran has no
-// row in trackers any more and is skipped (the SELECT returns nothing; Record
+// recordSQL upserts one result. A tracker removed or given another URL while
+// the check ran has no such row any more and is skipped (the SELECT returns nothing; Record
 // takes advisory.TrackersWrite first, so a removal cannot commit between the
 // SELECT and the foreign key check). An OK
 // result sets last_ok_at and resets the failure count; a failure increments
@@ -77,7 +77,7 @@ const recordSQL = `INSERT INTO magnetico_web.tracker_status AS s
 SELECT t.id, $2, $3, $4, $5, $6,
     CASE WHEN $3 = 'ok' THEN $2::timestamptz END,
     CASE WHEN $3 IN ('ok', 'unsupported') THEN 0 ELSE 1 END
-FROM magnetico_web.trackers t WHERE t.id = $1
+FROM magnetico_web.trackers t WHERE t.id = $1 AND t.url = $7
 ON CONFLICT (tracker_id) DO UPDATE SET
     checked_at = EXCLUDED.checked_at,
     outcome = EXCLUDED.outcome,
@@ -123,7 +123,7 @@ func record(ctx context.Context, db beginner, checkedAt time.Time, results []Che
 				detail = &d
 			}
 			attempts := int16(min(max(r.Attempts, 1), MaxAttempts)) //nolint:gosec // G115: clamped to 1..5
-			b.Queue(recordSQL, r.ID, checkedAt.UTC(), string(r.Outcome), latency, attempts, detail)
+			b.Queue(recordSQL, r.ID, checkedAt.UTC(), string(r.Outcome), latency, attempts, detail, r.URL)
 		}
 		return tx.SendBatch(ctx, b).Close()
 	})

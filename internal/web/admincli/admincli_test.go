@@ -18,6 +18,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/password"
 	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
+	"github.com/skobkin/magnetico-web/internal/web/trackers"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
 	"github.com/skobkin/magnetico-web/persistence"
 )
@@ -56,7 +57,7 @@ func newEnv(t *testing.T) (*Env, *bytes.Buffer, *pgxpool.Pool) {
 	base, _ := url.Parse("https://magnet.example.org")
 	return &Env{
 		Store:      accounts.New(pool),
-		Trackers:   NewTrackerStore(pool),
+		Trackers:   trackers.NewEditor(pool),
 		Out:        out,
 		PublicBase: base,
 		Hasher:     password.NewService(password.NewLimiter(2, time.Minute), password.Params{Memory: 64, Time: 1, Threads: 1}),

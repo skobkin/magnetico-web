@@ -18,6 +18,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/password"
 	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
+	"github.com/skobkin/magnetico-web/internal/web/trackers"
 	"golang.org/x/term"
 )
 
@@ -29,7 +30,7 @@ type PasswordSource interface {
 // Env is everything a command needs.
 type Env struct {
 	Store       *accounts.Store
-	Trackers    *TrackerStore
+	Trackers    *trackers.Editor
 	Out         io.Writer // stdout: results and the requested links
 	PublicBase  *url.URL  // set for commands that print links
 	InviteQuota int       // default invitations for `user add`

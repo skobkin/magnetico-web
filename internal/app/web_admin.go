@@ -13,6 +13,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/admincli"
 	"github.com/skobkin/magnetico-web/internal/web/password"
 	"github.com/skobkin/magnetico-web/internal/web/trackercheck"
+	webtrackers "github.com/skobkin/magnetico-web/internal/web/trackers"
 	"github.com/skobkin/magnetico-web/internal/web/webdb"
 	"github.com/skobkin/magnetico-web/opflags"
 )
@@ -56,7 +57,7 @@ func runWebAdmin(o *opflags.WebOptions) {
 
 	env := &admincli.Env{
 		Store:       accounts.New(pool),
-		Trackers:    admincli.NewTrackerStore(pool),
+		Trackers:    webtrackers.NewEditor(pool),
 		Out:         os.Stdout,
 		PublicBase:  o.PublicBaseURL,
 		InviteQuota: o.InviteQuota,
