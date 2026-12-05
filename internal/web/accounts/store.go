@@ -135,6 +135,20 @@ func lockUserByName(ctx context.Context, tx pgx.Tx, username string) (lockedUser
 	return u, err
 }
 
+// userRef names the account of an operation: by username (the operator CLI) or
+// by id (the administrator section). A username is never empty.
+type userRef struct {
+	name string
+	id   int64
+}
+
+func (r userRef) lock(ctx context.Context, tx pgx.Tx) (lockedUser, error) {
+	if r.name != "" {
+		return lockUserByName(ctx, tx, r.name)
+	}
+	return lockUserByID(ctx, tx, r.id)
+}
+
 // lockUserByID locks the user row FOR UPDATE and reads active in the same
 // statement.
 func lockUserByID(ctx context.Context, tx pgx.Tx, id int64) (lockedUser, error) {

@@ -32,12 +32,21 @@ func createInvitesTx(ctx context.Context, tx pgx.Tx, ownerID int64, n int, expir
 
 // CreateInvites adds n invitations for the user.
 func (s *Store) CreateInvites(ctx context.Context, username string, n int, expiresIn *time.Duration) ([]string, error) {
+	return s.createInvites(ctx, userRef{name: username}, n, expiresIn)
+}
+
+// CreateInvitesByID is CreateInvites for the account with this id.
+func (s *Store) CreateInvitesByID(ctx context.Context, id int64, n int, expiresIn *time.Duration) ([]string, error) {
+	return s.createInvites(ctx, userRef{id: id}, n, expiresIn)
+}
+
+func (s *Store) createInvites(ctx context.Context, ref userRef, n int, expiresIn *time.Duration) ([]string, error) {
 	if n < 1 || n > 1000 || (expiresIn != nil && *expiresIn <= 0) {
 		return nil, invalid("invitation count or lifetime out of range")
 	}
 	var codes []string
 	err := s.inTx(ctx, "create-invites", func(tx pgx.Tx) error {
-		u, err := lockUserByName(ctx, tx, username)
+		u, err := ref.lock(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -150,6 +159,30 @@ func (s *Store) CheckInvite(ctx context.Context, code string) (bool, error) {
         WHERE i.code = $1 AND i.used_by IS NULL AND i.revoked_at IS NULL
           AND (i.expires_at IS NULL OR i.expires_at > now()) AND o.active)`, code).Scan(&ok)
 	return ok, err
+}
+
+// RevokeUnusedInvitesByID permanently revokes every unused, unrevoked
+// invitation of the user and returns how many. The user row is only read: the
+// lock order is invitation, then user, and locking the user first could
+// deadlock against a registration.
+func (s *Store) RevokeUnusedInvitesByID(ctx context.Context, id int64) (n int64, err error) {
+	err = s.inTx(ctx, "revoke-unused-invites", func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM magnetico_web.users WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		tag, err := tx.Exec(ctx, `UPDATE magnetico_web.invites SET revoked_at = now()
+            WHERE owner_id = $1 AND revoked_at IS NULL AND used_by IS NULL`, id)
+		n = tag.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // RevokeOutcome says what RevokeInvite did.

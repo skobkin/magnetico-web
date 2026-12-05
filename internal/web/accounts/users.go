@@ -181,8 +181,17 @@ func (s *Store) CreateUser(ctx context.Context, p CreateUserParams) (CreatedUser
 // so enabling restores them (never revokes). Idempotent. Returns the number
 // of sessions deleted.
 func (s *Store) Disable(ctx context.Context, username string) (sessions int64, err error) {
+	return s.disable(ctx, userRef{name: username})
+}
+
+// DisableByID is Disable for the account with this id.
+func (s *Store) DisableByID(ctx context.Context, id int64) (sessions int64, err error) {
+	return s.disable(ctx, userRef{id: id})
+}
+
+func (s *Store) disable(ctx context.Context, ref userRef) (sessions int64, err error) {
 	err = s.inTx(ctx, "disable", func(tx pgx.Tx) error {
-		u, err := lockUserByName(ctx, tx, username)
+		u, err := ref.lock(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -198,8 +207,17 @@ func (s *Store) Disable(ctx context.Context, username string) (sessions int64, e
 
 // Enable sets active=true and nothing else.
 func (s *Store) Enable(ctx context.Context, username string) error {
+	return s.enable(ctx, userRef{name: username})
+}
+
+// EnableByID is Enable for the account with this id.
+func (s *Store) EnableByID(ctx context.Context, id int64) error {
+	return s.enable(ctx, userRef{id: id})
+}
+
+func (s *Store) enable(ctx context.Context, ref userRef) error {
 	return s.inTx(ctx, "enable", func(tx pgx.Tx) error {
-		u, err := lockUserByName(ctx, tx, username)
+		u, err := ref.lock(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -229,9 +247,18 @@ func (s *Store) SetRole(ctx context.Context, username, role string) error {
 // completed until enable). Revocations happen at completion, not here. If the
 // transaction fails the previous link survives.
 func (s *Store) IssuePasswordLink(ctx context.Context, username string) (Link, error) {
+	return s.issuePasswordLink(ctx, userRef{name: username})
+}
+
+// IssuePasswordLinkByID is IssuePasswordLink for the account with this id.
+func (s *Store) IssuePasswordLinkByID(ctx context.Context, id int64) (Link, error) {
+	return s.issuePasswordLink(ctx, userRef{id: id})
+}
+
+func (s *Store) issuePasswordLink(ctx context.Context, ref userRef) (Link, error) {
 	var l Link
 	err := s.inTx(ctx, "issue-link", func(tx pgx.Tx) error {
-		u, err := lockUserByName(ctx, tx, username)
+		u, err := ref.lock(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -359,4 +386,32 @@ func (s *Store) RevokeAllTokens(ctx context.Context, username string) (api, rss 
 		return err
 	})
 	return api, rss, err
+}
+
+// RevokeAPITokensByID permanently revokes every API token of the user and
+// returns how many. RSS tokens, sessions and the account are untouched.
+func (s *Store) RevokeAPITokensByID(ctx context.Context, id int64) (int64, error) {
+	return s.revokeByType(ctx, "revoke-api-tokens", id, revokeAPITokensTx)
+}
+
+// RevokeRSSTokensByID permanently revokes every RSS token of the user (legacy
+// ones included) and returns how many. API tokens, sessions and the account are
+// untouched.
+func (s *Store) RevokeRSSTokensByID(ctx context.Context, id int64) (int64, error) {
+	return s.revokeByType(ctx, "revoke-rss-tokens", id, revokeRSSTokensTx)
+}
+
+func (s *Store) revokeByType(ctx context.Context, op string, id int64, revoke func(context.Context, pgx.Tx, int64) (int64, error)) (n int64, err error) {
+	err = s.inTx(ctx, op, func(tx pgx.Tx) error {
+		u, err := lockUserByID(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		n, err = revoke(ctx, tx, u.id)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
