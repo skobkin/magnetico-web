@@ -18,6 +18,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/buildinfo"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
+	"github.com/skobkin/magnetico-web/internal/web/admin/manage"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/server"
 	"github.com/skobkin/magnetico-web/internal/web/ui"
@@ -54,7 +55,7 @@ func TestAdminRoutesReadWithGetAndChangeThroughAdminForm(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
 	srv.Router().SetGuard(server.AdminForm, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	var n int
 	for _, r := range srv.Router().Routes() {
 		if !strings.Contains(r.Pattern, " /admin") {
@@ -105,7 +106,7 @@ func TestMutatingMethodsAreRefusedAndRunNoHandler(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, count)
 	srv.Router().SetGuard(server.AdminJSON, count)
 	srv.Router().SetGuard(server.AdminForm, count)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH"} {
 		for _, p := range []string{"/admin", "/admin/api/overview", "/admin/api/series"} {
 			req := httptest.NewRequest(m, "https://magnet.example.org"+p, strings.NewReader("x=1"))
@@ -127,7 +128,7 @@ func TestHandlersRefuseARequestThatDidNotPassTheGuard(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
 	srv.Router().SetGuard(server.AdminForm, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	for _, p := range []string{"/admin", "/admin/api/overview", "/admin/api/series?chart=queue&g=day"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org"+p, nil)
 		req.RemoteAddr = "203.0.113.9:1"

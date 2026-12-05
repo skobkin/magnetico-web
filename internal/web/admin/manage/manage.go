@@ -15,6 +15,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
+	webtrackers "github.com/skobkin/magnetico-web/internal/web/trackers"
 )
 
 // ErrSelf is an administrator disabling their own account.
@@ -25,7 +26,13 @@ type Config struct {
 	Accounts *accounts.Store
 	// Crawlers writes magnetico_ingest.crawlers through the web database.
 	Crawlers *crawlercred.Store
-	Logger   *slog.Logger
+	// Trackers edits the public tracker list; TrackersChanged is called after
+	// a change, so that this process serves the new list at once.
+	Trackers        *webtrackers.Editor
+	TrackersChanged func()
+	// Checks runs tracker checks; nil when they are turned off.
+	Checks Checker
+	Logger *slog.Logger
 }
 
 // Manager performs the changes.

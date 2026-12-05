@@ -1,0 +1,14 @@
+{{define "title"}}Edit tracker · Administration{{end}}
+{{define "nav"}}{{template "navbar" .}}{{end}}
+{{define "user"}}{{template "userbox" .}}{{end}}
+{{define "content"}}
+<div class="page-intro"><div class="page-title-wrap"><h1>Edit tracker {{.ID}}</h1><p>A changed URL starts with no check results.</p></div></div>
+{{template "admintabs" .}}
+<section class="section-card"><div class="section-card-body">
+<form method="post" action="{{.Action}}">{{template "csrf" .CSRFToken}}
+<label class="field">URL<input type="text" name="url" value="{{.URL}}" maxlength="2048" required autocomplete="off" spellcheck="false"></label>
+<label class="field">Position<input type="number" name="position" value="{{.Position}}" min="1" max="500"></label>
+<div class="form-actions"><button type="submit" class="btn primary">Save</button><a class="btn ghost" href="/admin/trackers">Cancel</a></div>
+</form>
+</div></section>
+{{end}}

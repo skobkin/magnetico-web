@@ -14,6 +14,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/telemetry"
 	"github.com/skobkin/magnetico-web/internal/web/admin/access"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
+	"github.com/skobkin/magnetico-web/internal/web/admin/manage"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/server"
 	"github.com/skobkin/magnetico-web/internal/web/ui"
@@ -32,7 +33,7 @@ func TestTelemetryRoutesRefuseWithoutAPrincipal(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
 	srv.Router().SetGuard(server.AdminForm, passThrough)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	for _, p := range []string{"/admin/crawlers/" + crawlerUUID, "/admin/api/crawlers/" + crawlerUUID + "/series?group=dht&range=day"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org"+p, nil)
 		req.RemoteAddr = "203.0.113.9:1"
@@ -51,7 +52,7 @@ func TestTelemetryRoutesParseStrictly(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
 	srv.Router().SetGuard(server.AdminForm, withPrincipal)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	for _, p := range []string{
 		"/admin/crawlers/not-a-uuid",
 		"/admin/crawlers/11111111-2222-4333-8444-55555555555A",
@@ -213,7 +214,7 @@ func TestCrawlerPageRefusesAnUnknownView(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
 	srv.Router().SetGuard(server.AdminForm, withPrincipal)
-	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	for _, q := range []string{"?view=other", "?view=charts&view=details", "?x=1",
 		"?view=charts&%zz", "?view=%zz", "?view=details;x=1", "?view=charts&view=%zz"} {
 		req := httptest.NewRequest("GET", "https://magnet.example.org/admin/crawlers/"+crawlerUUID+q, nil)

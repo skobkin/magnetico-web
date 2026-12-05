@@ -175,8 +175,14 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 	// Tracker availability check (#74): optional (on by default), scheduled in
 	// the background and never during startup; the results are shown on the
 	// administrator trackers page.
+	// An administrator can also ask for a check (#94); turning the check off
+	// means this service does not reach trackers at all.
+	var manualChecks adminmanage.Checker // stays a nil interface when off
 	if o.TrackerCheckOn {
 		srv.AddBackground(trackercheck.NewJob(backend.Pool(), o.TrackerCheckInterval, logger).Run)
+		manual := trackercheck.NewManual(backend.Pool(), logger)
+		srv.AddBackground(manual.Run)
+		manualChecks = manual
 	}
 
 	if _, err := webtorrents.Install(srv, webtorrents.Deps{
@@ -213,6 +219,7 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 		webadmin.Actions{
 			Manager: adminmanage.New(adminmanage.Config{
 				Accounts: accountStore, Crawlers: crawlercred.New(backend.Pool()), Logger: logger,
+				Trackers: webtrackers.NewEditor(backend.Pool()), TrackersChanged: trackerCache.Invalidate, Checks: manualChecks,
 			}),
 			PublicBase: o.PublicBaseURL,
 		})

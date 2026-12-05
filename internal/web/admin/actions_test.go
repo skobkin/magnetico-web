@@ -40,6 +40,7 @@ type actionEnv struct {
 	actions Actions
 	// readPool, when set, is what the pages read through.
 	readPool *pgxpool.Pool
+	check    TrackerCheck
 }
 
 func newActionEnv(t *testing.T, tune ...func(*actionEnv)) *actionEnv {
@@ -79,7 +80,7 @@ func newActionEnv(t *testing.T, tune ...func(*actionEnv)) *actionEnv {
 	if e.readPool != nil {
 		read = e.readPool
 	}
-	Install(e.srv, stats.NewService(read), data.New(read), TrackerCheck{}, nil, e.actions)
+	Install(e.srv, stats.NewService(read), data.New(read), e.check, nil, e.actions)
 	return e
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
 	"github.com/skobkin/magnetico-web/internal/web/admin/diagnostics"
+	"github.com/skobkin/magnetico-web/internal/web/admin/manage"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/auth"
 	"github.com/skobkin/magnetico-web/internal/web/password"
@@ -74,7 +75,7 @@ func TestAdminNoticesAreStackCallouts(t *testing.T) {
 	stale := warningHTML(staleText)
 	problem := warningHTML("the problem")
 	noStats := warningHTML("Statistics are unavailable, so only the registry is shown (no activity).")
-	disabled := infoHTML("The scheduled availability check is turned off (<code>MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false</code>): " +
+	disabled := infoHTML("The availability check is turned off (<code>MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false</code>), also for this page: " +
 		"the results below come only from <code>magnetico web tracker check</code>.")
 	never := infoHTML("No availability check has completed yet. The first scheduled check runs a few minutes after the web " +
 		"service starts; if this notice stays, the web service log shows why (tracker check warnings).")
@@ -228,7 +229,7 @@ func (e *adminEnv) server(mailEnabled bool, diag *diagnostics.Set) *server.Serve
 	if _, err := auth.Install(srv, auth.Config{Store: e.store, Verifier: e.passwords, Lifetimes: testLifetimes, RecoveryLink: mailEnabled}); err != nil {
 		e.t.Fatal(err)
 	}
-	Install(srv, stats.NewService(e.pool), data.New(e.pool), TrackerCheck{}, diag, Actions{})
+	Install(srv, stats.NewService(e.pool), data.New(e.pool), TrackerCheck{}, diag, Actions{Manager: manage.New(manage.Config{})})
 	return srv
 }
 
@@ -282,9 +283,9 @@ func TestAdminPagesWarnAboutAnUnverifiedEmail(t *testing.T) {
 				if want == 1 && !strings.HasPrefix(stack, `<div class="callout callout-warning">`) {
 					t.Errorf("%s %s: the warning does not lead the stack: %s", u.name, path, stack)
 				}
-				// The section changes nothing itself: the only POST forms are the
-				// site frame's, sign-out and the warning's resend (web-v1 §11.6).
-				if got := strings.Count(body, `method="post"`); got != 1+want ||
+				// Besides the section's own changes (#94), the only POST forms are
+				// the site frame's, sign-out and the warning's resend (web-v1 §11.6).
+				if got := strings.Count(body, `method="post"`) - strings.Count(body, `method="post" action="/admin/`); got != 1+want ||
 					strings.Count(body, `<form method="post" action="/logout">`) != 1 ||
 					strings.Count(body, `<form method="post" action="/account/email/resend">`) != want {
 					t.Errorf("%s %s mail=%v: %d POST forms, want sign-out and %d resend", u.name, path, mailEnabled, got, want)

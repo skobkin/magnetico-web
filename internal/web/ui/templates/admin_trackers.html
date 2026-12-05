@@ -1,20 +1,25 @@
 {{define "title"}}Trackers · Administration{{end}}
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="{{asset "admin.css"}}"><script src="{{asset "admin.js"}}" defer></script>{{end}}
 {{define "stack"}}
-{{- if .CheckDisabled}}{{template "callout" (callout "info" "The scheduled availability check is turned off (" (code "MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false") "): the results below come only from " (code "magnetico web tracker check") ".")}}{{end}}
+{{- if .CheckDisabled}}{{template "callout" (callout "info" "The availability check is turned off (" (code "MAGNETICO_WEB_TRACKER_CHECK_ENABLED=false") "), also for this page: the results below come only from " (code "magnetico web tracker check") ".")}}{{end}}
+{{- if .Running}}{{template "callout" (callout "info" "A check is running. Reload the page to see its results.")}}{{end}}
 {{- if .NeverChecked}}{{template "callout" (callout "info" "No availability check has completed yet. The first scheduled check runs a few minutes after the web service starts; if this notice stays, the web service log shows why (tracker check warnings).")}}{{end}}
 {{- with .StaleSince}}{{template "callout" (callout "warning" "The newest check result is from " . ", more than twice the check interval ago: the scheduled check may be failing (see the web service log).")}}{{end -}}
 {{end}}
 {{define "content"}}
-<div class="page-intro"><div class="page-title-wrap"><h1>Trackers</h1><p>The public tracker list added to magnet links and the latest availability check of each tracker · read-only (managed with <code>magnetico web tracker</code>; check now with <code>magnetico web tracker check</code>)</p></div></div>
+<div class="page-intro"><div class="page-title-wrap"><h1>Trackers</h1><p>The public tracker list added to magnet links and the latest availability check of each tracker · also managed with <code>magnetico web tracker</code></p></div></div>
 {{template "admintabs" .}}
-<section class="section-card"><div class="section-card-body">
+<section class="section-card"><div class="section-card-head"><div><h2>Add a tracker</h2><p>Without a position it goes to the end.{{with .NoWrite}} {{.}}{{end}}</p></div></div><div class="section-card-body">
+<form method="post" action="/admin/trackers" class="form-actions">{{template "csrf" .CSRFToken}}<label class="field">URL<input type="text" name="url" maxlength="2048" required autocomplete="off" spellcheck="false" placeholder="udp://tracker.example.org:6969/announce"{{if .NoWrite}} disabled{{end}}></label><label class="field">Position<input type="number" name="position" min="1" max="500"{{if .NoWrite}} disabled{{end}}></label><button type="submit" class="btn primary"{{if .NoWrite}} disabled{{end}}>Add tracker</button></form>
+</div></section>
+<section class="section-card"><div class="section-card-head"><div><h2>List</h2></div><form method="post" action="/admin/trackers/check">{{template "csrf" .CSRFToken}}<button type="submit" class="btn small"{{if .CheckDisabled}} disabled{{end}}>Check all</button></form></div><div class="section-card-body">
 {{if .Items}}
 <div class="table-wrap"><table class="data-table admin-table">
 <caption class="sr-only">Public trackers and their latest availability check</caption>
-<thead><tr><th class="num col-id" scope="col">Position</th><th scope="col">URL</th><th scope="col">Status</th><th scope="col">Checked</th><th scope="col">Last answer</th><th class="num" scope="col">Failed runs</th><th class="num" scope="col">Latency</th></tr></thead>
-<tbody>{{range .Items}}<tr><td class="num">{{.Position}}</td><td class="wrap">{{.URL}}</td><td>{{if .Title}}<span class="status {{.StatusClass}} tip" title="{{.Title}}">{{.Status}}</span>{{else}}<span class="status {{.StatusClass}}">{{.Status}}</span>{{end}}</td><td>{{with .Checked}}{{if .Title}}<span class="tip" title="{{.Title}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</td><td>{{with .LastOK}}{{if .Title}}<span class="tip" title="{{.Title}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</td><td class="num">{{.Failures}}</td><td class="num">{{.Latency}}</td></tr>{{end}}</tbody>
+<thead><tr><th class="num col-id" scope="col">Position</th><th scope="col">URL</th><th scope="col">Status</th><th scope="col">Checked</th><th scope="col">Last answer</th><th class="num" scope="col">Failed runs</th><th class="num" scope="col">Latency</th><th scope="col">Actions</th></tr></thead>
+<tbody>{{range .Items}}<tr><td class="num">{{.Position}}</td><td class="wrap">{{.URL}}</td><td>{{if .Title}}<span class="status {{.StatusClass}} tip" title="{{.Title}}">{{.Status}}</span>{{else}}<span class="status {{.StatusClass}}">{{.Status}}</span>{{end}}</td><td>{{with .Checked}}{{if .Title}}<span class="tip" title="{{.Title}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</td><td>{{with .LastOK}}{{if .Title}}<span class="tip" title="{{.Title}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}</td><td class="num">{{.Failures}}</td><td class="num">{{.Latency}}</td><td><div class="row-actions"><form method="post" action="/admin/trackers/{{.ID}}/check">{{template "csrf" $.CSRFToken}}<button type="submit" class="btn small"{{if $.CheckDisabled}} disabled{{end}}>Check</button></form>{{with .Edit}}<a class="btn small" href="{{.}}">Edit</a>{{end}}{{with .Remove}}{{template "confirm" .}}{{end}}</div></td></tr>{{end}}</tbody>
 </table></div>
 {{else}}<p class="subtext">The tracker list is empty.</p>{{end}}
 </div></section>

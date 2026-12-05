@@ -18,6 +18,7 @@ import (
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/web/admin/data"
+	"github.com/skobkin/magnetico-web/internal/web/admin/manage"
 	"github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	"github.com/skobkin/magnetico-web/internal/web/server"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -97,7 +98,7 @@ func TestTelemetrySeriesRouteDistinguishesUnavailableFromEmpty(t *testing.T) {
 	srv.Router().SetGuard(server.Admin, withPrincipal)
 	srv.Router().SetGuard(server.AdminJSON, withPrincipal)
 	srv.Router().SetGuard(server.AdminForm, withPrincipal)
-	Install(srv, stats.NewService(pool, stats.WithClock(clk.now)), data.New(nil), TrackerCheck{}, nil, Actions{})
+	Install(srv, stats.NewService(pool, stats.WithClock(clk.now)), data.New(nil), TrackerCheck{}, nil, Actions{Manager: manage.New(manage.Config{})})
 	get := func(path string) seriesAnswer {
 		t.Helper()
 		rec := httptest.NewRecorder()

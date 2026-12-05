@@ -1673,3 +1673,4 @@ a.table-sort:hover{text-decoration:none}
 .confirm-dialog::backdrop{background:#0008}
 .confirm-dialog h2{margin:0 0 8px;font-size:16px}
 .confirm-dialog .form-actions{justify-content:flex-end}
+.row-actions{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}

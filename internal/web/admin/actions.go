@@ -70,6 +70,11 @@ var notices = map[string]string{
 
 	"crawler-disabled": "The crawler was disabled. " + propagation,
 	"crawler-enabled":  "The crawler was enabled. " + propagation,
+
+	"tracker-added":   "The tracker was added.",
+	"tracker-updated": "The tracker was saved.",
+	"tracker-removed": "The tracker was removed.",
+	"check-started":   "The check was started. Reload the page in a minute to see the results.",
 }
 
 // withNotice adds the success callout of the redirect that led here.

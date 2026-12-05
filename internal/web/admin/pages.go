@@ -450,11 +450,18 @@ type trackersPage struct {
 	CheckDisabled bool
 	NeverChecked  bool
 	StaleSince    string // the newest result, when older than twice the interval
+	// NoWrite says why the list cannot be changed; Running: a check asked for
+	// here is going on (trackeractions.go).
+	NoWrite string
+	Running bool
 }
 
 // trackerView is one row: the tracker and its latest availability check.
 // The status tooltip carries the check's detail.
 type trackerView struct {
+	ID                         int64
+	Edit                       string        // the edit page; empty without the privilege
+	Remove                     *confirmation // nil without the privilege
 	Position                   int32
 	URL                        string
 	Status, StatusClass, Title string
@@ -470,7 +477,7 @@ var trackerStatusText = map[string]string{
 }
 
 func buildTrackerView(t data.TrackerRow, now time.Time) trackerView {
-	v := trackerView{Position: t.Position, URL: t.URL, Status: "never checked", StatusClass: "pending",
+	v := trackerView{ID: t.ID, Position: t.Position, URL: t.URL, Status: "never checked", StatusClass: "pending",
 		Checked: tipped{Text: dash}, LastOK: tipped{Text: dash}, Failures: dash, Latency: dash}
 	if t.Outcome == nil {
 		return v
@@ -518,12 +525,7 @@ func (h *Handlers) trackersPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := h.store.Trackers(r.Context(), p)
-	if err != nil {
-		h.unavailable(w, r, err)
-		return
-	}
-	h.render(w, r, http.StatusOK, "admin_trackers", buildTrackersPage(h.chrome(r, "trackers"), rows, h.trackerCheck, time.Now()))
+	h.renderTrackers(w, r, p, http.StatusOK, withNotice(h.chrome(r, "trackers"), r))
 }
 
 func buildTrackersPage(c chrome, rows []data.TrackerRow, tc TrackerCheck, now time.Time) trackersPage {
