@@ -47,6 +47,14 @@ func NewService(db opstats.DB, opts ...Option) *Service {
 	return s
 }
 
+// InvalidateCrawlers forgets what was read of the crawler registry, after the
+// administrator section changed it.
+func (s *Service) InvalidateCrawlers() {
+	s.overview.purge()
+	s.crawlers.purge()
+	s.crawler.purge()
+}
+
 func (s *Service) freshness(o Overview, at time.Time, stale bool) Freshness {
 	f := Freshness{FetchedAt: at, Stale: stale}
 	switch o.Schema {

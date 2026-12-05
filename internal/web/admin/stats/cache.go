@@ -57,6 +57,7 @@ type cache[K comparable, V any] struct {
 	order    *list.List
 	inflight map[K]*flight[V]
 	slots    chan struct{} // created on first use, capacity maxLoads
+	gen      uint64        // advanced by purge
 }
 
 func newCache[K comparable, V any](ttl time.Duration, max int, now func() time.Time) *cache[K, V] {
@@ -91,7 +92,7 @@ func (c *cache[K, V]) get(ctx context.Context, key K, load func(ctx context.Cont
 		}
 		f = &flight[V]{done: make(chan struct{})}
 		c.inflight[key] = f
-		go c.run(key, f, load)
+		go c.run(key, f, c.gen, load)
 	}
 	c.mu.Unlock()
 
@@ -131,7 +132,7 @@ func (c *cache[K, V]) slotChan() chan struct{} {
 	return c.slots
 }
 
-func (c *cache[K, V]) run(key K, f *flight[V], load func(ctx context.Context) (V, error)) {
+func (c *cache[K, V]) run(key K, f *flight[V], gen uint64, load func(ctx context.Context) (V, error)) {
 	lctx, cancel := context.WithTimeout(context.Background(), c.loadTimeout)
 	defer cancel()
 	slots := c.slotChan()
@@ -150,10 +151,14 @@ func (c *cache[K, V]) run(key K, f *flight[V], load func(ctx context.Context) (V
 		f.err = lctx.Err()
 	}
 	c.mu.Lock()
-	delete(c.inflight, key)
+	if c.inflight[key] == f { // a purge may have started another load of key
+		delete(c.inflight, key)
+	}
 	if f.err == nil {
 		f.at = c.now()
-		c.storeLocked(key, f.v, f.at)
+		if gen == c.gen {
+			c.storeLocked(key, f.v, f.at)
+		}
 	}
 	c.mu.Unlock()
 	close(f.done)
@@ -186,4 +191,16 @@ func (c *cache[K, V]) pending() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.inflight)
+}
+
+// purge forgets every value after a change of what it was read from. A load
+// already running answers the callers that wait for it, but is neither stored
+// nor joined by later ones.
+func (c *cache[K, V]) purge() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	clear(c.items)
+	c.order.Init()
+	clear(c.inflight)
 }
