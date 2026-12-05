@@ -87,6 +87,10 @@ func TestNameSearchSQLHasNoInfoHashPredicate(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	r := NewReader(pool, codec.DefaultLimits())
+	// The counts below must not depend on the server's speed: a walk cut off
+	// at the default budget would add the fallback statement. The walk still
+	// takes the same path as in production.
+	r.walkBudget = 10 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 

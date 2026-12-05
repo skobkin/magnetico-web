@@ -129,7 +129,8 @@ func TestSearchFallsBackWhenTheOrderedWalkIsSlow(t *testing.T) {
 	// Time for the walk is not enough by itself: after it, a second statement
 	// must still be able to start. The reader's clock reports the budget plus
 	// 130 ms as left, so the walk would fit and a statement after it would not.
-	r.walkBudget = time.Second
+	// The budget is generous because that time also bounds the one statement.
+	r.walkBudget = 30 * time.Second
 	deadline, _ := searchCtx.Deadline()
 	r.now = func() time.Time { return deadline.Add(-r.walkBudget - 130*time.Millisecond) }
 	rec.reset()

@@ -24,6 +24,10 @@ func measureWalkBudget(t *testing.T, r *Reader) *Reader {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// statement_timeout counts whole milliseconds, and 0 means no limit.
+		if d < time.Millisecond {
+			t.Fatalf("MAGNETICO_MEASURE_WALK_BUDGET=%s: the least budget is 1ms", v)
+		}
 		r.walkBudget = d
 	}
 	return r
@@ -38,6 +42,7 @@ func TestMeasureRealSearch(t *testing.T) {
 
 	// A fresh one-connection pool per shape, so no shape inherits the cached
 	// plans of another.
+	var budget time.Duration // of the last reader; the same for all
 	reader := func(t *testing.T) (*Reader, *pgxpool.Pool) {
 		cfg, err := pgxpool.ParseConfig(dsn)
 		if err != nil {
@@ -48,7 +53,9 @@ func TestMeasureRealSearch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return measureWalkBudget(t, NewReader(pool, codec.DefaultLimits())), pool
+		r := measureWalkBudget(t, NewReader(pool, codec.DefaultLimits()))
+		budget = r.walkBudget
+		return r, pool
 	}
 
 	// Keyset anchors 43 % into each order, as explain-sample.sh takes them.
@@ -132,4 +139,6 @@ func TestMeasureRealSearch(t *testing.T) {
 			t.Logf("| %-28s | %3d rows | %9.1f ms |", shape.name, rows, float64(took[1].Microseconds())/1000)
 		}
 	}
+	// With a '|', so that reader.sh keeps it: an exported override shows.
+	t.Logf("| walk budget: %v |", budget)
 }
