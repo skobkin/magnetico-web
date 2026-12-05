@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/codec"
 )
@@ -141,6 +143,99 @@ func TestSearchFallsBackWhenTheOrderedWalkIsSlow(t *testing.T) {
 		}
 	}
 }
+
+// A request whose time runs out between the walk and the second statement
+// reports a spent budget, not a storage failure.
+func TestSearchBudgetSpentByTheWalkIsNotAStorageError(t *testing.T) {
+	e := newReaderEnv(t)
+	rec := &sqlRecorder{}
+	cfg, err := pgxpool.ParseConfig(e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = rec
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	r := NewReader(pool, codec.DefaultLimits())
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// Once the walk is rolled back, the reader's clock leaves no room for
+	// another statement.
+	r.now = func() time.Time {
+		if slices.ContainsFunc(rec.sqls, isSavepointRollback) {
+			return deadline.Add(-100 * time.Millisecond)
+		}
+		return time.Now()
+	}
+	lockTorrents(t, e.dsn) // so the walk runs into its budget
+
+	_, err = r.SearchTorrents(ctx, SearchSpec{Terms: []string{"needle"}, Sort: SortDiscovered, Limit: 5})
+	if !errors.Is(err, ErrBudgetExhausted) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStorageIO) {
+		t.Fatalf("err = %v, want a spent budget that is not a storage error", err)
+	}
+}
+
+// A connection lost at the walk's rollback is a storage failure, although the
+// walk itself had been cut off by its budget.
+func TestSearchFailedSavepointRollbackIsAStorageError(t *testing.T) {
+	e := newReaderEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	cfg, err := pgxpool.ParseConfig(e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	killer := &killOnSavepointRollback{t: t, admin: admin}
+	cfg.ConnConfig.Tracer = killer
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	lockTorrents(t, e.dsn) // so the walk runs into its budget
+
+	_, err = NewReader(pool, codec.DefaultLimits()).SearchTorrents(ctx,
+		SearchSpec{Terms: []string{"needle"}, Sort: SortDiscovered, Limit: 5})
+	if killer.killed != 1 {
+		t.Fatalf("%d connections ended, want the walk's (err = %v)", killer.killed, err)
+	}
+	if !errors.Is(err, ErrStorageIO) || errors.Is(err, ErrStatementTimeout) {
+		t.Fatalf("err = %v, want a storage error that is not a statement timeout", err)
+	}
+}
+
+func isSavepointRollback(sql string) bool { return strings.HasPrefix(sql, "rollback to savepoint") }
+
+// killOnSavepointRollback ends the server process of a connection that is
+// about to roll back a savepoint.
+type killOnSavepointRollback struct {
+	t      *testing.T
+	admin  *pgx.Conn
+	killed int
+}
+
+func (k *killOnSavepointRollback) TraceQueryStart(ctx context.Context, c *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if isSavepointRollback(d.SQL) {
+		var gone bool
+		// Waits until the process has ended, so the rollback cannot reach it.
+		if err := k.admin.QueryRow(ctx, `SELECT pg_terminate_backend($1, 10000)`, int32(c.PgConn().PID())).Scan(&gone); err != nil || !gone {
+			k.t.Errorf("end the server process: ended=%v, %v", gone, err)
+		}
+		k.killed++
+	}
+	return ctx
+}
+
+func (k *killOnSavepointRollback) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // The fallback must be able to use the trigram index and nothing ordered: if it
 // could walk idx_torrents_discovered_on or idx_torrents_total_size, a rare pair

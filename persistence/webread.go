@@ -133,8 +133,9 @@ func (r *Reader) remaining(ctx context.Context) time.Duration {
 }
 
 // classify maps a failure: typed errors pass through; a dead request context
-// wins (cancel vs deadline stay distinguishable); SQLSTATE 57014 with a live
-// context is a statement timeout; everything else is ErrStorageIO.
+// wins (cancel vs deadline stay distinguishable); otherwise a spent budget
+// passes through too, SQLSTATE 57014 is a statement timeout and everything else
+// is ErrStorageIO.
 func (r *Reader) classify(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, ErrTorrentNotFound), errors.Is(err, ErrIntegrityMissingBlob),
@@ -144,6 +145,10 @@ func (r *Reader) classify(ctx context.Context, err error) error {
 	}
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
+	}
+	// The database did not fail: too little time was left to ask it again.
+	if errors.Is(err, ErrBudgetExhausted) {
+		return err
 	}
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "57014" {
@@ -598,7 +603,9 @@ func (r *Reader) walkOrFallBack(ctx context.Context, tx pgx.Tx, spec SearchSpec)
 	// The savepoint is rolled back either way: it read only, and this restores
 	// the transaction's statement_timeout (after an error, the transaction too).
 	if err := walk.Rollback(ctx); err != nil {
-		return nil, errors.Join(walkErr, err)
+		// walkErr is only quoted: it is usually the walk's own cut-off, and
+		// wrapping it would report this failure as a statement timeout.
+		return nil, fmt.Errorf("roll back the search savepoint: %w (the walk: %v)", err, walkErr)
 	}
 	var pe *pgconn.PgError
 	if !errors.As(walkErr, &pe) || pe.Code != "57014" || ctx.Err() != nil {
