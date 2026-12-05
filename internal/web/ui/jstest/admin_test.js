@@ -37,6 +37,48 @@ const series = {
   ],
 };
 
+// ---- confirmations (#94) ----
+function click(match, extra) {
+  const ev = Object.assign({ button: 0, prevented: false, preventDefault() { this.prevented = true; },
+    target: { closest: (sel) => match[sel] || null } }, extra);
+  return ev;
+}
+
+test("aConfirmationLinkOpensItsDialog", () => {
+  let shown = 0;
+  const dialog = { showModal() { shown++; } };
+  const page = { getElementById: (id) => id === "disable" ? dialog : null };
+  const link = { getAttribute: () => "disable" };
+  const ev = click({ "a[data-confirm]": link });
+  assert.strictEqual(pure.openConfirm(ev, page), true);
+  assert.ok(ev.prevented && shown === 1);
+});
+
+test("theConfirmationLinkIsFollowedWhenNoDialogCanOpen", () => {
+  const link = { getAttribute: () => "disable" };
+  const old = { getElementById: () => ({}) }; // no showModal
+  const modern = { getElementById: () => ({ showModal() { throw new Error("must not open"); } }) };
+  for (const [ev, page] of [
+    [click({ "a[data-confirm]": link }), old],
+    [click({ "a[data-confirm]": link }, { ctrlKey: true }), modern],
+    [click({ "a[data-confirm]": link }, { button: 1 }), modern],
+    [click({}), modern],
+  ]) {
+    assert.strictEqual(pure.openConfirm(ev, page), false);
+    assert.strictEqual(ev.prevented, false);
+  }
+});
+
+test("cancelClosesTheDialogAndIsAPlainLinkOutsideOne", () => {
+  let closed = 0;
+  const inside = click({ "[data-cancel]": { closest: () => ({ close() { closed++; } }) } });
+  assert.strictEqual(pure.closeConfirm(inside), true);
+  assert.ok(inside.prevented && closed === 1);
+  const outside = click({ "[data-cancel]": { closest: () => null } });
+  assert.strictEqual(pure.closeConfirm(outside), false);
+  assert.strictEqual(outside.prevented, false);
+});
+
 test("nullBucketsRenderAsGaps", () => {
   const xs = pure.bucketSeconds(series);
   assert.deepStrictEqual(xs, [1779580800, 1779584400, 1779588000, 1779591600].map((_, i) => Date.parse(series.buckets[i]) / 1000));

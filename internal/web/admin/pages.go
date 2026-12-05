@@ -298,6 +298,24 @@ func (h *Handlers) quarantinePage(w http.ResponseWriter, r *http.Request) {
 
 type userView struct {
 	ID, Username, Email, EmailState, Role, Active, ActiveClass, Created, LastLogin, InvitedBy string
+	InvitedByID                                                                               int64 // 0 if none
+}
+
+func buildUserView(u data.UserRow) userView {
+	v := userView{ID: strconv.FormatInt(u.ID, 10), Username: u.Username, Email: orDash(u.Email), Role: u.Role, Created: ts(u.CreatedAt),
+		LastLogin: optTS(u.LastLoginAt), InvitedBy: orDash(u.InvitedBy), InvitedByID: u.InvitedByID, Active: "active", ActiveClass: "ok"}
+	switch {
+	case u.Email == "":
+		v.EmailState = "none"
+	case u.EmailVerifiedAt != nil:
+		v.EmailState = "verified"
+	default:
+		v.EmailState = "unverified"
+	}
+	if !u.Active {
+		v.Active, v.ActiveClass = "disabled", "warning"
+	}
+	return v
 }
 
 type usersPage struct {
@@ -338,20 +356,7 @@ func (h *Handlers) usersPage(w http.ResponseWriter, r *http.Request) {
 	}
 	pg := usersPage{chrome: h.chrome(r, "users"), Query: q}
 	for _, u := range page.Items {
-		v := userView{ID: strconv.FormatInt(u.ID, 10), Username: u.Username, Email: orDash(u.Email), Role: u.Role, Created: ts(u.CreatedAt),
-			LastLogin: optTS(u.LastLoginAt), InvitedBy: orDash(u.InvitedBy), Active: "active", ActiveClass: "ok"}
-		switch {
-		case u.Email == "":
-			v.EmailState = "none"
-		case u.EmailVerifiedAt != nil:
-			v.EmailState = "verified"
-		default:
-			v.EmailState = "unverified"
-		}
-		if !u.Active {
-			v.Active, v.ActiveClass = "disabled", "warning"
-		}
-		pg.Items = append(pg.Items, v)
+		pg.Items = append(pg.Items, buildUserView(u))
 	}
 	if page.Next != 0 {
 		href := "/admin/users?after=" + encodeID(page.Next)
@@ -367,6 +372,14 @@ func (h *Handlers) usersPage(w http.ResponseWriter, r *http.Request) {
 
 type invitationView struct {
 	ID, Owner, UsedBy, Status, StatusClass, Created, Used, Expires, Revoked string
+	OwnerID, UsedByID                                                       int64
+	Revoke                                                                  *confirmation // nil: not revocable
+}
+
+func buildInvitationView(i data.InvitationRow) invitationView {
+	cls := map[string]string{"used": "ok", "unused": "ok", "expired": "warning", "revoked": "error"}[i.Status]
+	return invitationView{ID: strconv.FormatInt(i.ID, 10), Owner: i.Owner, UsedBy: orDash(i.UsedBy), Status: i.Status, StatusClass: cls,
+		Created: ts(i.CreatedAt), Used: optTS(i.UsedAt), Expires: optTS(i.ExpiresAt), Revoked: optTS(i.RevokedAt), OwnerID: i.OwnerID, UsedByID: i.UsedByID}
 }
 
 type invitationsPage struct {
@@ -395,11 +408,14 @@ func (h *Handlers) invitationsPage(w http.ResponseWriter, r *http.Request) {
 		h.unavailable(w, r, err)
 		return
 	}
-	pg := invitationsPage{chrome: h.chrome(r, "invitations")}
+	pg := invitationsPage{chrome: withNotice(h.chrome(r, "invitations"), r)}
 	for _, i := range page.Items {
-		cls := map[string]string{"used": "ok", "unused": "ok", "expired": "warning", "revoked": "error"}[i.Status]
-		pg.Items = append(pg.Items, invitationView{ID: strconv.FormatInt(i.ID, 10), Owner: i.Owner, UsedBy: orDash(i.UsedBy), Status: i.Status, StatusClass: cls,
-			Created: ts(i.CreatedAt), Used: optTS(i.UsedAt), Expires: optTS(i.ExpiresAt), Revoked: optTS(i.RevokedAt)})
+		v := buildInvitationView(i)
+		if i.UsedByID == 0 && i.RevokedAt == nil {
+			c := revokeInvitationConfirmation(i.ID, "/admin/invitations", "", pg.CSRFToken)
+			v.Revoke = &c
+		}
+		pg.Items = append(pg.Items, v)
 	}
 	if page.Next != 0 {
 		pg.NextHref = "/admin/invitations?after=" + encodeID(page.Next)

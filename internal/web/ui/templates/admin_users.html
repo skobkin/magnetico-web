@@ -2,7 +2,7 @@
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
 {{define "content"}}
-<div class="page-intro"><div class="page-title-wrap"><h1>Users</h1><p>Accounts · read-only · times in UTC · passwords, tokens and sessions are never shown</p></div></div>
+<div class="page-intro"><div class="page-title-wrap"><h1>Users</h1><p>Accounts · open one to manage it · times in UTC · passwords, tokens and sessions are never shown</p></div></div>
 {{template "admintabs" .}}
 <form method="get" action="/admin/users" class="searchbox" role="search"><label class="subtext" for="user-q">Search username or email</label>
 <input id="user-q" type="search" name="q" value="{{.Query}}" maxlength="64" autocomplete="off"> <button type="submit" class="btn small">Search</button>{{if .Query}} <a class="btn small ghost" href="/admin/users">Clear</a>{{end}}</form>
@@ -11,7 +11,7 @@
 <div class="table-wrap"><table class="data-table admin-table">
 <caption class="sr-only">User accounts</caption>
 <thead><tr><th class="num col-id" scope="col">Id</th><th scope="col">Username</th><th scope="col">Role</th><th scope="col">State</th><th scope="col">Email</th><th scope="col">Email state</th><th scope="col">Created</th><th scope="col">Last sign-in</th><th scope="col">Invited by</th></tr></thead>
-<tbody>{{range .Items}}<tr><td class="num">{{.ID}}</td><td>{{.Username}}</td><td>{{.Role}}</td><td><span class="status {{.ActiveClass}}">{{.Active}}</span></td><td>{{.Email}}</td><td>{{.EmailState}}</td><td>{{.Created}}</td><td>{{.LastLogin}}</td><td>{{.InvitedBy}}</td></tr>{{end}}</tbody>
+<tbody>{{range .Items}}<tr><td class="num">{{.ID}}</td><td><a href="/admin/users/{{.ID}}">{{.Username}}</a></td><td>{{.Role}}</td><td><span class="status {{.ActiveClass}}">{{.Active}}</span></td><td>{{.Email}}</td><td>{{.EmailState}}</td><td>{{.Created}}</td><td>{{.LastLogin}}</td><td>{{if .InvitedByID}}<a href="/admin/users/{{.InvitedByID}}">{{.InvitedBy}}</a>{{else}}{{.InvitedBy}}{{end}}</td></tr>{{end}}</tbody>
 </table></div>
 {{if .NextHref}}<p><a class="btn small" href="{{.NextHref}}">Next page</a></p>{{end}}
 {{else}}<p class="subtext">{{if .Query}}No account matches the search.{{else}}There are no accounts.{{end}}</p>{{end}}

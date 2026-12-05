@@ -1,0 +1,8 @@
+{{define "title"}}Confirm · Administration{{end}}
+{{define "nav"}}{{template "navbar" .}}{{end}}
+{{define "user"}}{{template "userbox" .}}{{end}}
+{{define "content"}}
+<div class="page-intro"><div class="page-title-wrap"><h1>{{.C.Title}}</h1></div></div>
+{{template "admintabs" .}}
+<section class="section-card"><div class="section-card-body">{{template "confirmform" .C}}</div></section>
+{{end}}

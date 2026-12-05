@@ -1,0 +1,43 @@
+{{define "title"}}{{.User.Username}} · Users · Administration{{end}}
+{{define "nav"}}{{template "navbar" .}}{{end}}
+{{define "user"}}{{template "userbox" .}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="{{asset "admin.css"}}"><script src="{{asset "admin.js"}}" defer></script>{{end}}
+{{define "content"}}
+<div class="page-intro"><div class="page-title-wrap"><h1>{{.User.Username}}</h1><p>Account {{.User.ID}} · times in UTC · passwords, token values and invitation codes are never shown{{if .Self}} · this is your account{{end}}</p></div></div>
+{{template "admintabs" .}}
+<section class="section-card"><div class="section-card-head"><div><h2>Account</h2></div></div><div class="section-card-body">
+<dl class="kv-grid">
+<div><dt>Role</dt><dd>{{.User.Role}}</dd></div>
+<div><dt>State</dt><dd><span class="status {{.User.ActiveClass}}">{{.User.Active}}</span></dd></div>
+<div><dt>Email</dt><dd>{{.User.Email}}</dd></div>
+<div><dt>Email state</dt><dd>{{.User.EmailState}}</dd></div>
+<div><dt>Created</dt><dd>{{.User.Created}}</dd></div>
+<div><dt>Last sign-in</dt><dd>{{.User.LastLogin}}</dd></div>
+<div><dt>Invited by</dt><dd>{{if .User.InvitedByID}}<a href="/admin/users/{{.User.InvitedByID}}">{{.User.InvitedBy}}</a>{{else}}{{.User.InvitedBy}}{{end}}</dd></div>
+</dl>
+<div class="form-actions">
+{{if .Enable}}<form method="post" action="{{.Enable}}">{{template "csrf" .CSRFToken}}<button type="submit" class="btn small">Enable account</button></form>{{end}}
+{{range .Actions}}{{template "confirm" .}}{{end}}
+</div>
+</div></section>
+{{range .Tokens}}
+<section class="section-card"><div class="section-card-head"><div><h2>{{.Title}}</h2></div>{{with .Revoke}}{{template "confirm" .}}{{end}}</div><div class="section-card-body">
+{{if .Items}}
+<div class="table-wrap"><table class="data-table admin-table">
+<caption class="sr-only">{{.Caption}}</caption>
+<thead><tr><th scope="col">Label</th><th scope="col">State</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th></tr></thead>
+<tbody>{{range .Items}}<tr><td class="wrap">{{.Label}}</td><td><span class="status {{.StateClass}}">{{.State}}</span></td><td>{{.Created}}</td><td>{{.LastUsed}}</td><td>{{.Expires}}</td></tr>{{end}}</tbody>
+</table></div>
+{{else}}<p class="subtext">None.</p>{{end}}
+</div></section>
+{{end}}
+<section class="section-card"><div class="section-card-head"><div><h2>Invitations</h2><p>Invitations this account owns.{{if .MoreInvites}} The newest are listed.{{end}}</p></div><div class="form-actions">{{range .InviteActions}}{{template "confirm" .}}{{end}}<button type="button" class="btn small" disabled title="Not available yet">Invite graph</button></div></div><div class="section-card-body">
+{{if .Invites}}
+<div class="table-wrap"><table class="data-table admin-table">
+<caption class="sr-only">Invitations of the account</caption>
+<thead><tr><th class="num col-id" scope="col">Id</th><th scope="col">Status</th><th scope="col">Used by</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Revoked</th><th scope="col">Actions</th></tr></thead>
+<tbody>{{range .Invites}}<tr><td class="num">{{.ID}}</td><td><span class="status {{.StatusClass}}">{{.Status}}</span></td><td>{{if .UsedByID}}<a href="/admin/users/{{.UsedByID}}">{{.UsedBy}}</a>{{else}}{{.UsedBy}}{{end}}</td><td>{{.Created}}</td><td>{{.Expires}}</td><td>{{.Revoked}}</td><td>{{with .Revoke}}{{template "confirm" .}}{{end}}</td></tr>{{end}}</tbody>
+</table></div>
+{{else}}<p class="subtext">None.</p>{{end}}
+</div></section>
+{{end}}

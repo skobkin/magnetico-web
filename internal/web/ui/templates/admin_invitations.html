@@ -1,15 +1,16 @@
 {{define "title"}}Invitations · Administration{{end}}
 {{define "nav"}}{{template "navbar" .}}{{end}}
 {{define "user"}}{{template "userbox" .}}{{end}}
+{{define "head"}}<link rel="stylesheet" href="{{asset "admin.css"}}"><script src="{{asset "admin.js"}}" defer></script>{{end}}
 {{define "content"}}
-<div class="page-intro"><div class="page-title-wrap"><h1>Invitations</h1><p>Newest first · read-only · times in UTC · invitation codes are never shown</p></div></div>
+<div class="page-intro"><div class="page-title-wrap"><h1>Invitations</h1><p>Newest first · add invitations on an account page · times in UTC · invitation codes are never shown</p></div></div>
 {{template "admintabs" .}}
 <section class="section-card"><div class="section-card-body">
 {{if .Items}}
 <div class="table-wrap"><table class="data-table admin-table">
 <caption class="sr-only">Invitations</caption>
-<thead><tr><th class="num col-id" scope="col">Id</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Used by</th><th scope="col">Created</th><th scope="col">Used</th><th scope="col">Expires</th><th scope="col">Revoked</th></tr></thead>
-<tbody>{{range .Items}}<tr><td class="num">{{.ID}}</td><td>{{.Owner}}</td><td><span class="status {{.StatusClass}}">{{.Status}}</span></td><td>{{.UsedBy}}</td><td>{{.Created}}</td><td>{{.Used}}</td><td>{{.Expires}}</td><td>{{.Revoked}}</td></tr>{{end}}</tbody>
+<thead><tr><th class="num col-id" scope="col">Id</th><th scope="col">Owner</th><th scope="col">Status</th><th scope="col">Used by</th><th scope="col">Created</th><th scope="col">Used</th><th scope="col">Expires</th><th scope="col">Revoked</th><th scope="col">Actions</th></tr></thead>
+<tbody>{{range .Items}}<tr><td class="num">{{.ID}}</td><td><a href="/admin/users/{{.OwnerID}}">{{.Owner}}</a></td><td><span class="status {{.StatusClass}}">{{.Status}}</span></td><td>{{if .UsedByID}}<a href="/admin/users/{{.UsedByID}}">{{.UsedBy}}</a>{{else}}{{.UsedBy}}{{end}}</td><td>{{.Created}}</td><td>{{.Used}}</td><td>{{.Expires}}</td><td>{{.Revoked}}</td><td>{{with .Revoke}}{{template "confirm" .}}{{end}}</td></tr>{{end}}</tbody>
 </table></div>
 {{if .NextHref}}<p><a class="btn small" href="{{.NextHref}}">Older</a></p>{{end}}
 {{else}}<p class="subtext">There are no invitations.</p>{{end}}

@@ -463,6 +463,37 @@
     seriesWindow: seriesWindow, windowEnd: windowEnd, commonWindow: commonWindow, windowsAligned: windowsAligned, combinedFreshness: combinedFreshness,
     freshnessCaption: freshnessCaption, utcTzDate: utcTzDate, periodLabel: periodLabel, bucketLabel: bucketLabel, problemMessage: problemMessage, fmtBytes: fmtBytes,
     seriesURL: seriesURL, isolatedPoints: isolatedPoints, yRange: yRange, NO_DATA: NO_DATA, TELEMETRY_UNAVAILABLE: TELEMETRY_UNAVAILABLE };
+  // ---- confirmations ------------------------------------------------------------
+  // A change that asks to be confirmed is a link to its confirmation page; with
+  // this script the same form opens in a dialog of the page instead.
+
+  // openConfirm opens the dialog of a clicked confirmation link. It leaves the
+  // click alone (the link is followed) when it cannot: a modified click, or a
+  // browser without dialog.showModal.
+  function openConfirm(ev, page) {
+    if (ev.defaultPrevented || ev.button || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
+    var a = ev.target && ev.target.closest ? ev.target.closest("a[data-confirm]") : null;
+    var dlg = a && page.getElementById(a.getAttribute("data-confirm"));
+    if (!dlg || typeof dlg.showModal !== "function") return false;
+    ev.preventDefault();
+    dlg.showModal();
+    return true;
+  }
+
+  // closeConfirm closes the dialog whose cancel link was clicked. Outside a
+  // dialog the link is followed.
+  function closeConfirm(ev) {
+    var c = ev.target && ev.target.closest ? ev.target.closest("[data-cancel]") : null;
+    var dlg = c && c.closest("dialog");
+    if (!dlg) return false;
+    ev.preventDefault();
+    dlg.close();
+    return true;
+  }
+
+  api.openConfirm = openConfirm;
+  api.closeConfirm = closeConfirm;
+
   if (typeof module === "object" && module && module.exports) { module.exports = api; }
   if (typeof document === "undefined" || !document.querySelectorAll) return;
 
@@ -990,6 +1021,8 @@
     });
     load(PIPELINE_RANGES[1]);
   }
+
+  doc.addEventListener("click", function (ev) { if (!openConfirm(ev, doc)) closeConfirm(ev); });
 
   var cards = [];
   function start() {

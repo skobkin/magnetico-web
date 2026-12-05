@@ -17,6 +17,7 @@ import (
 	webadmin "github.com/skobkin/magnetico-web/internal/web/admin"
 	admindata "github.com/skobkin/magnetico-web/internal/web/admin/data"
 	admindiag "github.com/skobkin/magnetico-web/internal/web/admin/diagnostics"
+	adminmanage "github.com/skobkin/magnetico-web/internal/web/admin/manage"
 	adminstats "github.com/skobkin/magnetico-web/internal/web/admin/stats"
 	webapidocs "github.com/skobkin/magnetico-web/internal/web/apidocs"
 	webapiv2 "github.com/skobkin/magnetico-web/internal/web/apiv2"
@@ -201,13 +202,17 @@ func Web(o *opflags.WebOptions, backend *webdb.Backend, logger *slog.Logger, dia
 		return nil, err
 	}
 
-	// Administrator section (read-only): the ingestion statistics dashboard and
-	// listings. Its schemas are optional: the web service starts without them and
-	// the pages say what is missing. The overview also runs the diagnostics of
-	// the instance (#100).
+	// Administrator section: the ingestion statistics dashboard, listings and
+	// management (#94). The ingest and statistics schemas are optional: the web
+	// service starts without them and the pages say what is missing. The overview
+	// also runs the diagnostics of the instance (#100).
 	webadmin.Install(srv, adminstats.NewService(backend.Pool()), admindata.New(backend.Pool()),
 		webadmin.TrackerCheck{Enabled: o.TrackerCheckOn, Interval: o.TrackerCheckInterval},
-		admindiag.New(admindiag.SMTPUnconfigured(o.SMTPConfigured())))
+		admindiag.New(admindiag.SMTPUnconfigured(o.SMTPConfigured())),
+		webadmin.Actions{
+			Manager:    adminmanage.New(adminmanage.Config{Accounts: accountStore, Logger: logger}),
+			PublicBase: o.PublicBaseURL,
+		})
 
 	// Public API documentation (W7): landing page, the vendored interactive
 	// renderer and the embedded OpenAPI documents.

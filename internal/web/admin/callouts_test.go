@@ -228,7 +228,7 @@ func (e *adminEnv) server(mailEnabled bool, diag *diagnostics.Set) *server.Serve
 	if _, err := auth.Install(srv, auth.Config{Store: e.store, Verifier: e.passwords, Lifetimes: testLifetimes, RecoveryLink: mailEnabled}); err != nil {
 		e.t.Fatal(err)
 	}
-	Install(srv, stats.NewService(e.pool), data.New(e.pool), TrackerCheck{}, diag)
+	Install(srv, stats.NewService(e.pool), data.New(e.pool), TrackerCheck{}, diag, Actions{})
 	return srv
 }
 

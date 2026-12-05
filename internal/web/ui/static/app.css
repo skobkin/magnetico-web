@@ -1668,3 +1668,8 @@ a.table-sort:hover{text-decoration:none}
 @media(max-width:900px){.profile-grid{grid-template-columns:1fr}.account-row{grid-template-columns:1.4fr 1fr auto}.account-row .date.last-used{display:none}}
 @media(max-width:680px){.tabs .tab{padding:9px 10px;font-size:12px}.form-grid{grid-template-columns:1fr;gap:0}.account-row{grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:10px 12px}.account-row .date{display:none}.mobile-token-meta{display:block}.account-row .actions{align-items:center}.token-form{padding:12px}.token-form .form-grid{grid-template-columns:1fr;gap:10px}.token-form .btn{width:100%}.secret-reveal{margin:12px;padding:12px}.account-row .btn.small{padding:5px 8px}}
 @media(max-width:360px){.badge{margin-left:2px}}
+/* A confirmation of an administrator change (#94). */
+.confirm-dialog{background:var(--surface);color:var(--text);border:1px solid var(--border-strong);border-radius:10px;padding:18px;width:440px;max-width:calc(100vw - 32px);box-shadow:var(--shadow);text-align:left;white-space:normal;font-weight:400;font-size:14px}
+.confirm-dialog::backdrop{background:#0008}
+.confirm-dialog h2{margin:0 0 8px;font-size:16px}
+.confirm-dialog .form-actions{justify-content:flex-end}

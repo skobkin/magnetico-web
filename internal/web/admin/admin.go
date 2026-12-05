@@ -1,9 +1,11 @@
-// Package admin is the read-only administrator section: a dashboard of the
-// ingestion statistics and (see pages.go) listings of crawlers, quarantine,
-// users, invitations and trackers. Every route is registered with the Admin or
-// AdminJSON access class, so the role is enforced by the router for every
-// request, and every data-access call takes the access.Principal that only the
-// guard can produce. Nothing here mutates anything.
+// Package admin is the administrator section: a dashboard of the ingestion
+// statistics, (see pages.go) listings of crawlers, quarantine, users,
+// invitations and trackers, and (see actions.go) the management of accounts,
+// invitations, crawler credentials and trackers. Reads are registered with the
+// Admin or AdminJSON access class and changes with AdminForm (POST with a CSRF
+// token), so the role is enforced by the router for every request, and every
+// data access and change takes the access.Principal that only the guard can
+// produce. Changes go through package manage.
 package admin
 
 import (
@@ -34,6 +36,7 @@ type Handlers struct {
 	store        *data.Store
 	trackerCheck TrackerCheck
 	diagnostics  *diagnostics.Set
+	actions      Actions
 }
 
 // TrackerCheck describes the web service's scheduled tracker availability
@@ -43,17 +46,17 @@ type TrackerCheck struct {
 	Interval time.Duration
 }
 
-// Install registers the administrator routes: all GET, all behind the Admin or
-// AdminJSON guard of the auth package. The overview shows what diag finds; nil
-// has no checks.
-func Install(srv *server.Server, svc *stats.Service, store *data.Store, tc TrackerCheck, diag *diagnostics.Set) *Handlers {
-	h := &Handlers{srv: srv, stats: svc, store: store, trackerCheck: tc, diagnostics: diag}
+// Install registers the administrator routes behind the administrator guards of
+// the auth package. The overview shows what diag finds; nil has no checks.
+func Install(srv *server.Server, svc *stats.Service, store *data.Store, tc TrackerCheck, diag *diagnostics.Set, actions Actions) *Handlers {
+	h := &Handlers{srv: srv, stats: svc, store: store, trackerCheck: tc, diagnostics: diag, actions: actions}
 	rt := srv.Router()
 	rt.Handle("GET /admin", server.KindRequest, server.Admin, http.HandlerFunc(h.overview))
 	rt.Handle("GET /admin/api/overview", server.KindRequest, server.AdminJSON, http.HandlerFunc(h.overviewJSON))
 	rt.Handle("GET /admin/api/series", server.KindRequest, server.AdminJSON, http.HandlerFunc(h.seriesJSON))
 	h.installPages(rt)
 	h.installTelemetry(rt)
+	h.installActions(rt)
 	return h
 }
 
