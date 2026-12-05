@@ -90,8 +90,10 @@ The first run and the screenshots found five layout faults, fixed here; each fai
   runs with the check off. The real public trackers stay unverified from the development machine.
 - The browser check (§3.1) used headless Chrome only: no Firefox or Safari, no screen reader, and the disabled
   controls (check turned off, missing grants) were not viewed. Its driver was temporary and is not in the repository.
-- A dialog without a count field opens with the focus on its confirming button (the browser's default), so pressing
-  Enter on the trigger and again confirms. Left as it is.
+- A dialog without a count field opens with the focus on Cancel (owner decision after the browser check, in place of
+  the browser's default, the confirming button), so pressing Enter on the trigger and again changes nothing. The count
+  dialog keeps the focus on its field, where Enter submits. Checked after the change by the script self-test and in
+  headless Chrome with a static page and the real `admin.js`; the 290 checks of §3.1 were not run again.
 - Not every test was written before its code: the account-store operations by id, the first handlers and templates,
   the dialog's Node tests and the end-to-end tests were written with or after the implementation.
 - Minor, left as they are: the confirmation page for revoking an invitation renders for an id that does not exist (the

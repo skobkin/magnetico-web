@@ -46,12 +46,25 @@ function click(match, extra) {
 
 test("aConfirmationLinkOpensItsDialog", () => {
   let shown = 0;
-  const dialog = { showModal() { shown++; } };
+  const dialog = { showModal() { shown++; }, querySelector: () => null };
   const page = { getElementById: (id) => id === "disable" ? dialog : null };
   const link = { getAttribute: () => "disable" };
   const ev = click({ "a[data-confirm]": link });
   assert.strictEqual(pure.openConfirm(ev, page), true);
   assert.ok(ev.prevented && shown === 1);
+});
+
+// Enter on the trigger and Enter again must not make a change: focus starts on Cancel,
+// unless the dialog asks for a number, where the browser's focus on the field is kept.
+test("aDialogWithoutAFieldStartsOnCancel", () => {
+  for (const [field, want] of [[null, ["show", "focus Cancel"]], [{}, ["show"]]]) {
+    const done = [];
+    const found = { 'input[type="number"]': field, "[data-cancel]": { focus() { done.push("focus Cancel"); } } };
+    const dialog = { showModal() { done.push("show"); }, querySelector: (sel) => found[sel] };
+    const link = { getAttribute: () => "x" };
+    pure.openConfirm(click({ "a[data-confirm]": link }), { getElementById: () => dialog });
+    assert.deepStrictEqual(done, want);
+  }
 });
 
 test("theConfirmationLinkIsFollowedWhenNoDialogCanOpen", () => {

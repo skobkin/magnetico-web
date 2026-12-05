@@ -469,7 +469,9 @@
 
   // openConfirm opens the dialog of a clicked confirmation link. It leaves the
   // click alone (the link is followed) when it cannot: a modified click, or a
-  // browser without dialog.showModal.
+  // browser without dialog.showModal. A dialog that asks for a number keeps the
+  // browser's focus on that field; any other starts on Cancel, so that Enter on
+  // the link and Enter again changes nothing.
   function openConfirm(ev, page) {
     if (ev.defaultPrevented || ev.button || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return false;
     var a = ev.target && ev.target.closest ? ev.target.closest("a[data-confirm]") : null;
@@ -477,6 +479,8 @@
     if (!dlg || typeof dlg.showModal !== "function") return false;
     ev.preventDefault();
     dlg.showModal();
+    var cancel = !dlg.querySelector('input[type="number"]') && dlg.querySelector("[data-cancel]");
+    if (cancel) cancel.focus();
     return true;
   }
 
