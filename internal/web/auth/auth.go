@@ -135,6 +135,9 @@ func Install(srv *server.Server, cfg Config) (*Auth, error) {
 		server.SessionJSON: a.sessionJSONGuard,
 		server.Admin:       a.adminGuard,
 		server.AdminJSON:   a.adminJSONGuard,
+		// The Admin policy: its session guard already checks the CSRF token of
+		// every non-safe method.
+		server.AdminForm: a.adminGuard,
 	})
 	rt.Handle("GET /login", server.KindRequest, server.PublicForm, http.HandlerFunc(a.getLogin))
 	rt.Handle("POST /login", server.KindRequest, server.PublicForm, http.HandlerFunc(a.postLogin))

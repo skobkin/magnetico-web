@@ -47,10 +47,13 @@ func newServer(t *testing.T) *server.Server {
 // handlers must still refuse (defence in depth).
 func passThrough(next http.Handler) http.Handler { return next }
 
-func TestAdminRoutesAreGetOnlyAndInTheAdminClasses(t *testing.T) {
+// Reads are Admin or AdminJSON routes and answer GET only; a change is a POST
+// of the AdminForm class, which checks the CSRF token.
+func TestAdminRoutesReadWithGetAndChangeThroughAdminForm(t *testing.T) {
 	srv := newServer(t)
 	srv.Router().SetGuard(server.Admin, passThrough)
 	srv.Router().SetGuard(server.AdminJSON, passThrough)
+	srv.Router().SetGuard(server.AdminForm, passThrough)
 	Install(srv, stats.NewService(nil), data.New(nil), TrackerCheck{}, nil)
 	var n int
 	for _, r := range srv.Router().Routes() {
@@ -58,10 +61,17 @@ func TestAdminRoutesAreGetOnlyAndInTheAdminClasses(t *testing.T) {
 			continue
 		}
 		n++
-		if !strings.HasPrefix(r.Pattern, "GET ") {
-			t.Errorf("admin route %q is not GET-only", r.Pattern)
-		}
-		if r.Access != server.Admin && r.Access != server.AdminJSON {
+		method, _, _ := strings.Cut(r.Pattern, " ")
+		switch r.Access {
+		case server.Admin, server.AdminJSON:
+			if method != http.MethodGet {
+				t.Errorf("admin route %q of class %v is not GET-only", r.Pattern, r.Access)
+			}
+		case server.AdminForm:
+			if method != http.MethodPost {
+				t.Errorf("admin change %q is not a POST", r.Pattern)
+			}
+		default:
 			t.Errorf("admin route %q has access class %v", r.Pattern, r.Access)
 		}
 		if strings.Contains(r.Pattern, "/api/") && r.Access != server.AdminJSON {
@@ -71,7 +81,7 @@ func TestAdminRoutesAreGetOnlyAndInTheAdminClasses(t *testing.T) {
 	if n < 3 {
 		t.Fatalf("only %d admin routes registered", n)
 	}
-	// Registering a state-changing admin route is a programming error.
+	// Registering a change in a read class is a programming error.
 	for _, a := range []server.Access{server.Admin, server.AdminJSON} {
 		for _, p := range []string{"POST /admin/x", "PUT /admin/x", "DELETE /admin/x", "PATCH /admin/x", "/admin/x"} {
 			func() {

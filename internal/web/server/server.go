@@ -129,9 +129,8 @@ const (
 	// Admin routes are the administrator pages: a session cookie of an enabled
 	// account whose role is admin (checked against the database on every
 	// request). API and RSS tokens are never read. They answer safe methods only
-	// (enforced at registration): the administrator section is read-only. An
-	// anonymous request is redirected to /login, a signed-in non-administrator
-	// gets 403.
+	// (enforced at registration): changes go through AdminForm. An anonymous
+	// request is redirected to /login, a signed-in non-administrator gets 403.
 	Admin
 	// AdminJSON routes are the JSON endpoints of the administrator section: the
 	// Admin policy with application/problem+json failures (401 anonymous, 403
@@ -143,6 +142,10 @@ const (
 	// (which transports, which failure envelope), so the v1 and v2 feeds can
 	// never share transports by accident.
 	Feed
+	// AdminForm routes are the administrator section's state changes: the Admin
+	// policy with the session CSRF token, POST only (enforced at registration),
+	// so that no change can be registered where no token is checked.
+	AdminForm
 )
 
 func (a Access) String() string {
@@ -163,6 +166,8 @@ func (a Access) String() string {
 		return "admin-json"
 	case Feed:
 		return "feed"
+	case AdminForm:
+		return "admin-form"
 	}
 	return "unknown"
 }
@@ -214,7 +219,10 @@ func safeMethod(m string) bool { return m == http.MethodGet || m == http.MethodH
 func (r *Router) Handle(pattern string, k Kind, a Access, h http.Handler) {
 	method, _, hasMethod := strings.Cut(pattern, " ")
 	if (a == Public || a == SessionJSON || a == APIToken || a == Feed || a == Admin || a == AdminJSON) && (!hasMethod || !safeMethod(method)) {
-		panic("server: " + a.String() + " route " + pattern + " must be GET or HEAD only; state-changing routes need PublicForm or Session")
+		panic("server: " + a.String() + " route " + pattern + " must be GET or HEAD only; state-changing routes need PublicForm, Session or AdminForm")
+	}
+	if a == AdminForm && (!hasMethod || method != http.MethodPost) {
+		panic("server: " + a.String() + " route " + pattern + " must be POST only")
 	}
 	if a != Public {
 		g := r.guards[a]

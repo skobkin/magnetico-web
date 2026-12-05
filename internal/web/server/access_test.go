@@ -442,3 +442,18 @@ func TestSeveralBackgroundTasksRunAndAreAllAwaitedBeforeTheBackendCloses(t *test
 		t.Fatal("the backend closed while a background task was still running")
 	}
 }
+
+// AdminForm is the administrator section's state-changing class: POST only,
+// so a mutation cannot be registered under a method that is not CSRF-checked.
+func TestAdminFormRoutesArePostOnly(t *testing.T) {
+	f := newFixture(t, nil)
+	rt := f.srv.Router()
+	rt.SetGuard(AdminForm, func(next http.Handler) http.Handler { return next })
+	for _, p := range []string{"GET /x", "HEAD /x", "PUT /x", "DELETE /x", "PATCH /x", "/x"} {
+		mustPanic(t, "AdminForm "+p, func() { rt.Handle(p, KindRequest, AdminForm, http.HandlerFunc(ok)) })
+	}
+	rt.Handle("POST /x", KindRequest, AdminForm, http.HandlerFunc(ok))
+	if AdminForm.String() != "admin-form" {
+		t.Errorf("String() = %q", AdminForm.String())
+	}
+}
