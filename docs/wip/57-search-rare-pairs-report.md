@@ -37,8 +37,10 @@ No query-only candidate makes the long-run case fast for very common words: read
 `persistence/webread.go`, only for searches with at least one word sorted by date or size:
 
 1. The search runs as before inside a savepoint, with `statement_timeout` set to 50 ms (`searchWalkBudget`).
-2. If PostgreSQL cancels it, it runs again with `ORDER BY discovered_on + 0 …, id + 0 …` (or `total_size + 0`). No ordered index applies to those expressions, so the matches come from the trigram index. The rows, their order and keyset pagination are the same.
+2. If its statement timeout cancels it, it runs again with `ORDER BY discovered_on + 0 …, id + 0 …` (or `total_size + 0`). No ordered index applies to those expressions, so the matches come from the trigram index. The rows, their order and keyset pagination are the same.
 3. Both statements are sent unnamed (`pgx.QueryExecModeDescribeExec`), so they are always planned for the actual words. This costs one extra round trip to the database per statement. The one-round-trip mode (`QueryExecModeExec`) was tried first and dropped: it returns text results, which pgx cannot read when the server has `bytea_output = escape`.
+
+A cancellation by someone else (`pg_cancel_backend`) has the same SQLSTATE 57014 as a statement timeout, and only the localized message says which it was. So the search runs again only when the walk's budget had passed when the cancellation arrived; an earlier one ends the search. One that arrives after the budget but before the timeout fires, which needs the description to have used part of the time, is still taken for the timeout.
 
 A request without time left for the walk and a statement after it runs once. The sort by name, empty queries, info-hash lookups, the schema and the indexes are unchanged.
 
@@ -114,6 +116,7 @@ The criteria approved with the plan could not all be met; the owner accepted the
 ## Tests
 
 - `persistence/webread_search_fallback_test.go`: the fallback runs when the walk exceeds its budget, returns the right page, keeps `LIMIT n+1` and the bans, lowers the statement timeout to the time left; sorts by name, empty queries and requests without room for a second statement run once; the second form's plan uses the trigram index and no ordered index.
+- Added after a second review: a walk cancelled with `pg_cancel_backend` is not run again (the test fails without the check).
 - `persistence/webread_search_plan_cache_test.go`: date- and size-ordered word searches leave no prepared statement, and searches work with `bytea_output = escape`.
 - `TestSearchKeysetWalksAllSortsAndDirections` also walks the second form; the timeout and cancellation tests also run with a search word.
 - Seven mutations (second form on plain columns, no fallback, timeout not recomputed, no room check, room check ignoring the walk, text results, named statements) each failed a test.

@@ -214,6 +214,57 @@ func TestSearchFailedSavepointRollbackIsAStorageError(t *testing.T) {
 	}
 }
 
+// Someone else's cancellation carries the SQLSTATE of a statement timeout, but
+// only the walk's own timeout is a reason to search again: an operator who
+// cancels the statement must not see it restarted.
+func TestSearchDoesNotRetryAnExternallyCancelledWalk(t *testing.T) {
+	e := newReaderEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	admin, err := pgx.Connect(ctx, e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	rec := &sqlRecorder{}
+	cfg, err := pgxpool.ParseConfig(e.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = rec
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	r := NewReader(pool, codec.DefaultLimits())
+	r.walkBudget = 10 * time.Second // far longer than the cancellation takes
+	lockTorrents(t, e.dsn)          // so the walk waits until it is cancelled
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.SearchTorrents(ctx, SearchSpec{Terms: []string{"needle"}, Sort: SortDiscovered, Limit: 5})
+		done <- err
+	}()
+	for cancelled := false; !cancelled; {
+		err := admin.QueryRow(ctx, `SELECT count(pg_cancel_backend(pid)) > 0 FROM pg_stat_activity
+		    WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`).Scan(&cancelled)
+		if err != nil {
+			t.Fatalf("cancel the walk: %v", err)
+		}
+		if !cancelled {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	if err := <-done; !errors.Is(err, ErrStatementTimeout) {
+		t.Fatalf("err = %v, want the cancelled statement's", err)
+	}
+	if sqls, _ := rec.payload(); len(sqls) != 1 {
+		t.Errorf("%d data statements, want the cancelled walk only", len(sqls))
+	}
+}
+
 func isSavepointRollback(sql string) bool { return strings.HasPrefix(sql, "rollback to savepoint") }
 
 // killOnSavepointRollback ends the server process of a connection that is

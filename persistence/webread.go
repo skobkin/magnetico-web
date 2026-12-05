@@ -591,6 +591,11 @@ func querySearch(ctx context.Context, tx pgx.Tx, spec SearchSpec, form searchFor
 // walkBudget, in a savepoint, and runs it again without one if the budget ends
 // it. A request without time for the walk and a statement after it runs the
 // search once.
+//
+// SQLSTATE 57014 also reports a cancellation by someone else, such as
+// pg_cancel_backend, and only the message, which follows the server's
+// lc_messages, says which it was. The walk's timeout cannot end it before the
+// budget has passed, so an earlier cancellation is not retried.
 func (r *Reader) walkOrFallBack(ctx context.Context, tx pgx.Tx, spec SearchSpec) ([]Torrent, error) {
 	if _, ok := StatementTimeout(r.remaining(ctx) - r.walkBudget); !ok {
 		return querySearch(ctx, tx, spec, searchRowValue)
@@ -602,7 +607,10 @@ func (r *Reader) walkOrFallBack(ctx context.Context, tx pgx.Tx, spec SearchSpec)
 	if err := setStatementTimeout(ctx, walk, r.walkBudget); err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	items, walkErr := querySearch(ctx, walk, spec, searchRowValue)
+	// The server was told the budget in whole milliseconds.
+	spent := time.Since(start) >= r.walkBudget.Truncate(time.Millisecond)
 	// The savepoint is rolled back either way: it read only, and this restores
 	// the transaction's statement_timeout (after an error, the transaction too).
 	if err := walk.Rollback(ctx); err != nil {
@@ -611,7 +619,7 @@ func (r *Reader) walkOrFallBack(ctx context.Context, tx pgx.Tx, spec SearchSpec)
 		return nil, fmt.Errorf("roll back the search savepoint: %w (the walk: %v)", err, walkErr)
 	}
 	var pe *pgconn.PgError
-	if !errors.As(walkErr, &pe) || pe.Code != "57014" || ctx.Err() != nil {
+	if !errors.As(walkErr, &pe) || pe.Code != "57014" || !spent || ctx.Err() != nil {
 		return items, walkErr
 	}
 	st, ok := StatementTimeout(r.remaining(ctx))
