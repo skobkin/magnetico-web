@@ -21,7 +21,9 @@ func TestHelperLeftover(t *testing.T) {
 	if mode == "" {
 		t.Skip("helper of TestTestDatabaseFailsATestThatLeavesConnectionsOpen")
 	}
-	leftoverGrace = 500 * time.Millisecond // nothing here is waiting to close
+	if mode != "close" { // that mode waits for a backend to exit: keep the real grace
+		leftoverGrace = 500 * time.Millisecond // nothing here is waiting to close
+	}
 	dsn := IntegrationCluster(t).TestDatabase(t)
 	t.Logf("test database: %s", dsn[strings.LastIndex(dsn, "/")+1:])
 	open := func(marker string) *pgx.Conn {

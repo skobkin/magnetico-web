@@ -173,7 +173,47 @@ func exec(t *testing.T, conn *pgx.Conn, stmts ...string) {
 // makeRC2 creates the synthetic schema as RC2 did: the baseline without history.
 func makeRC2(t *testing.T, dsn string) {
 	t.Helper()
-	exec(t, connect(t, dsn), synthBaselineSQL...)
+	conn := connect(t, dsn)
+	exec(t, conn, synthBaselineSQL...)
+	conn.Close(context.Background()) // its statistics are flushed when the backend exits
+}
+
+// waitSessionsGone waits until the only client sessions left in the database of
+// dsn are keep's. A closed connection's backend exits asynchronously: until it
+// has, a rollback sees another session, and its writes may still be missing
+// from the statistics views.
+func waitSessionsGone(t *testing.T, dsn string, keep ...*pgx.Conn) {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Polled from another database, so the poll is not one of the sessions.
+	admin, err := pgx.Connect(ctx, pgtest.IntegrationCluster(t).AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	pids := []int32{}
+	for _, c := range keep {
+		pids = append(pids, int32(c.PgConn().PID()))
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var n int
+		if err := admin.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+WHERE datname = $1 AND backend_type = 'client backend' AND NOT pid = ANY($2)`, cfg.Database, pids).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d other sessions still connected to %s", n, cfg.Database)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func opts(l *lineLog) Options {
@@ -208,12 +248,13 @@ WHERE n.nspname = 'synth' AND c.relkind = 'r' ORDER BY 1`)
 }
 
 // writeCounters is the sum of the write counters of every table in synth and
-// the catalog's relation count: proof that nothing was written.
-func writeCounters(t *testing.T, conn *pgx.Conn) string {
+// the catalog's relation count: proof that nothing was written. keep are the
+// sessions besides conn that the test holds open and that wrote nothing.
+func writeCounters(t *testing.T, conn *pgx.Conn, keep ...*pgx.Conn) string {
 	t.Helper()
-	// The statistics counters are flushed asynchronously, so the history's
-	// row count and the relation inventory (read directly) are the proof; the
-	// counters are an extra.
+	// A session's counters are complete once it has exited: wait for that, or
+	// writes made before this call may show up only in a later one.
+	waitSessionsGone(t, conn.Config().ConnString(), append(keep, conn)...)
 	var w, rels, hist int64
 	if err := conn.QueryRow(context.Background(), `SELECT
 COALESCE((SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_user_tables WHERE schemaname = 'synth'), 0),

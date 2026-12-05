@@ -538,9 +538,15 @@ func TestOnlyTheConsumerOwnerSamplesSharedGaugesAndFailoverLeavesAGap(t *testing
 	e.owner.v.Store(true)
 	waitFor(t, "samples from the owner", func() bool { return count() >= 3 })
 	e.owner.v.Store(false) // failover: the new owner is another process
-	time.Sleep(60 * time.Millisecond)
+	// The sampler loop is sequential: once it was refused again, a sample that
+	// was still running at the failover has finished and been added.
+	ticks := func(k int64) {
+		from := e.owner.refusals.Load()
+		waitFor(t, "sampler ticks without ownership", func() bool { return e.owner.refusals.Load() >= from+k })
+	}
+	ticks(1)
 	n := count()
-	time.Sleep(250 * time.Millisecond)
+	ticks(5)
 	if count() != n {
 		t.Fatalf("sampling continued after ownership was lost (%d → %d)", n, count())
 	}

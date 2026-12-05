@@ -304,14 +304,14 @@ func TestRunLockedSchemaIsPostponedWhileALegacyOperationRuns(t *testing.T) {
 	legacy := connect(t, dsn)
 	exec(t, legacy, `SELECT pg_advisory_lock(4048864026886105453)`)
 	conn := connect(t, dsn)
-	before := writeCounters(t, conn)
+	before := writeCounters(t, conn, legacy)
 	l := &lineLog{}
 	set := synthSet(t, []Def{synthBaseline(), synthM2Def()}, nil, runLocked())
 	_, err := Migrate(context.Background(), dsn, []*Set{set}, opts(l))
 	if !errors.Is(err, ErrLegacyOperationRunning) {
 		t.Fatalf("err %v", err)
 	}
-	if after := writeCounters(t, conn); after != before {
+	if after := writeCounters(t, conn, legacy); after != before {
 		t.Fatalf("%s -> %s", before, after)
 	}
 	l.has(t, "schema migration synth: a legacy data migration operation is running on this database; the schema migration is postponed")

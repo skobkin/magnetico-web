@@ -208,6 +208,11 @@ func TestSchemaMissingDisablesWriterWithOneWarning(t *testing.T) {
 		o.Logger = log.New(&lockedWriter{mu: &mu, b: &logs}, "", 0)
 	})
 	submitN(t, r, 1, 5)
+	eventually(t, "the first warning", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(logs.String(), "statistics: persisting failed")
+	})
 	time.Sleep(1500 * time.Millisecond) // dozens of retry ticks
 	mu.Lock()
 	l := logs.String()
@@ -259,6 +264,11 @@ func TestGracefulShutdownFlushesWithinBudget(t *testing.T) {
 	dsn := prepareDBWithStats(t)
 	r := startService(t, dsn, func(o *Options) {
 		o.statsWriter = func(w *stats.WriterOptions) { w.FlushInterval = time.Hour }
+	})
+	// The writer flushes once as it starts. That flush registers the instance
+	// after taking its data, so events recorded from here on cannot be in it.
+	eventually(t, "the writer's initial flush", func() bool {
+		return countRows(t, dsn, `SELECT count(*) FROM magnetico_stats.ingest_instances`) == 1
 	})
 	submitN(t, r, 1, 15)
 	eventually(t, "the consumer", func() bool { return countRows(t, dsn, `SELECT count(*) FROM magneticod.torrents`) == 15 })

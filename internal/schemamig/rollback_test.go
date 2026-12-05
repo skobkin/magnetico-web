@@ -60,6 +60,7 @@ func TestRollbackForwardRollbackForward(t *testing.T) {
 	top := snapshot(t, dsn)
 
 	l := &lineLog{}
+	waitSessionsGone(t, dsn)
 	out, err := Rollback(context.Background(), dsn, reg, synthM3, ropts(l))
 	if err != nil || out != RolledBack {
 		t.Fatalf("rollback m3: %v %v", out, err)
@@ -126,6 +127,7 @@ func TestRollbackRepeatedIsANoOp(t *testing.T) {
 	all := []Def{synthBaseline(), synthM2Def()}
 	dsn := atVersion(t, all...)
 	reg, _ := synthRegistry(t, all...)
+	waitSessionsGone(t, dsn)
 	if _, err := Rollback(context.Background(), dsn, reg, synthM2, ropts(&lineLog{})); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +150,7 @@ func TestRollbackFailureKeepsHistoryAndRetrySucceeds(t *testing.T) {
 	reg, _ := synthRegistry(t, synthBaseline(), broken)
 	before := snapshot(t, dsn)
 	l := &lineLog{}
+	waitSessionsGone(t, dsn)
 	if _, err := Rollback(context.Background(), dsn, reg, synthM2, ropts(l)); err == nil || !strings.Contains(err.Error(), "22012") {
 		t.Fatalf("err %v", err)
 	}
@@ -157,6 +160,7 @@ func TestRollbackFailureKeepsHistoryAndRetrySucceeds(t *testing.T) {
 	}
 	// A fixed Down (same checksum here: the synthetic sources are per id).
 	reg, _ = synthRegistry(t, synthBaseline(), synthM2Def())
+	waitSessionsGone(t, dsn)
 	if out, err := Rollback(context.Background(), dsn, reg, synthM2, ropts(&lineLog{})); err != nil || out != RolledBack {
 		t.Fatalf("retry: %v %v", out, err)
 	}
@@ -170,6 +174,7 @@ func TestRollbackInSequenceAndOutOfOrder(t *testing.T) {
 		t.Fatalf("second before first: %v", err)
 	}
 	for _, id := range []string{synthM3, synthM2} {
+		waitSessionsGone(t, dsn)
 		if out, err := Rollback(context.Background(), dsn, reg, id, ropts(&lineLog{})); err != nil || out != RolledBack {
 			t.Fatalf("%s: %v %v", id, out, err)
 		}
@@ -243,7 +248,7 @@ func TestDropHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := ropts(&lineLog{})
-		o.AllowOtherSessions = true // makeRC2's connection is still open
+		o.AllowOtherSessions = true
 		o.DryRun = true
 		if out, err := DropHistory(context.Background(), dsn, set, o); err != nil || out != WouldRemoveHistory {
 			t.Fatalf("dry run: %v %v", out, err)
@@ -277,6 +282,7 @@ func TestDropHistory(t *testing.T) {
 		exec(t, conn, `CREATE TABLE synth.extra (x int)`)
 		conn.Close(context.Background())
 		before := snapshot(t, dsn)
+		waitSessionsGone(t, dsn)
 		if _, err := DropHistory(context.Background(), dsn, set, ropts(&lineLog{})); !errors.Is(err, ErrRC2Mismatch) {
 			t.Fatalf("err %v", err)
 		}

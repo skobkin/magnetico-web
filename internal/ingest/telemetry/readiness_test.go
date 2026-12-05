@@ -156,9 +156,9 @@ func TestReadinessCheckIsBounded(t *testing.T) {
 	if !isUnavailable(err, RetryTransient) || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("hung readiness check: %v", err)
 	}
-	begin = time.Now()
-	if _, err := e.submit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1)); !isUnavailable(err, RetryTransient) || time.Since(begin) > 100*time.Millisecond {
-		t.Fatalf("during the backoff: %v after %v", err, time.Since(begin))
+	// The reason shows that this one did not run the check again.
+	if _, err := e.submit(crawlerA, rep(wire.NewSessionID(), 1, 1000, 1)); !isUnavailable(err, RetryTransient) || !strings.Contains(err.Error(), "backing off") {
+		t.Fatalf("during the backoff: %v", err)
 	}
 	_ = lock.Rollback(bg)
 	now = now.Add(backoffMin + time.Second)

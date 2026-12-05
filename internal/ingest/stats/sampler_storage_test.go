@@ -3,9 +3,12 @@ package stats
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 )
 
@@ -165,29 +168,59 @@ func TestStorageSampleKeepsTheFlaggedFirstReadWhenTheRetryDoesNotFitTheDeadline(
 	for m := opstats.Measure(0); m < opstats.NumMeasures; m++ {
 		qs[m] = storageQueries[m]
 	}
-	// the total is always one byte off: a genuine mismatch on every attempt
-	qs[opstats.MMagneticodTotal] = "SELECT (" + sqlMagneticodTotal + ") + 1"
+	// The total announces every read of it (a notice is delivered even if the
+	// transaction is abandoned) and is always one byte off: a genuine mismatch.
+	e.exec(`CREATE FUNCTION public.announced(v bigint) RETURNS bigint LANGUAGE plpgsql AS
+'BEGIN RAISE NOTICE ''total read''; RETURN v; END'`)
+	qs[opstats.MMagneticodTotal] = "SELECT public.announced((" + sqlMagneticodTotal + ") + 1)"
 	// four measures pause 0.5 s each: one attempt takes about 2 s, two would take 4 s
 	for _, m := range []opstats.Measure{opstats.MTorrentsTable, opstats.MBlobsTable, opstats.MIndexes, opstats.MOther} {
 		qs[m] = pausedMeasure(storageQueries[m], 0.5)
 	}
-	lim := samplerLimits{statement: 10 * time.Second, lock: time.Second, cycle: 3 * time.Second}
-	start := time.Now()
-	s, err := sampleStorageQueries(bg, e.w.samplePool, e.clock.Now(), lim, qs)
-	elapsed := time.Since(start)
+	var totalReads atomic.Int64
+	cfg, err := pgxpool.ParseConfig(e.dsn)
 	if err != nil {
-		t.Fatalf("a flagged first read must be returned, not an error: %v", err)
+		t.Fatal(err)
 	}
-	if elapsed > lim.cycle+500*time.Millisecond {
-		t.Fatalf("the sample took %v: the retry ran past the %v deadline of the whole sample", elapsed, lim.cycle)
+	cfg.MaxConns = 1
+	cfg.ConnConfig.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		if n.Message == "total read" {
+			totalReads.Add(1)
+		}
+	}
+	pool, err := pgxpool.NewWithConfig(bg, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	lim := samplerLimits{statement: 10 * time.Second, lock: time.Second, cycle: 3 * time.Second}
+	reconciled := []opstats.Measure{opstats.MTorrentsTable, opstats.MBlobsTable, opstats.MIndexes, opstats.MOther, opstats.MMagneticodTotal}
+	var s opstats.StorageState
+	for attempt := 1; ; attempt++ {
+		totalReads.Store(0)
+		if s, err = sampleStorageQueries(bg, pool, e.clock.Now(), lim, qs); err != nil {
+			t.Fatalf("a flagged first read must be returned, not an error: %v", err)
+		}
+		complete := true
+		for _, m := range reconciled {
+			complete = complete && s.Valid[m]
+		}
+		if complete {
+			break
+		}
+		// On a slow machine the first read itself may not fit in the deadline,
+		// and then there is no first read to keep: repeat the scenario.
+		if attempt == 5 {
+			t.Fatalf("no sample returned a complete read: %+v", s)
+		}
+	}
+	// The retry has under a second left for four 0.5 s pauses: it cannot get to
+	// the total unless it escaped the deadline of the whole sample.
+	if n := totalReads.Load(); n != 1 {
+		t.Fatalf("the total was read %d times: the retry ran past the %v deadline of the whole sample", n, lim.cycle)
 	}
 	if s.Reconciliation != opstats.ReconMismatch {
 		t.Fatalf("reconciliation = %v, want the mismatch of the first read kept", s.Reconciliation)
-	}
-	for _, m := range []opstats.Measure{opstats.MTorrentsTable, opstats.MBlobsTable, opstats.MIndexes, opstats.MOther, opstats.MMagneticodTotal} {
-		if !s.Valid[m] {
-			t.Errorf("measure %s of the first read was dropped", m.Name())
-		}
 	}
 }
 

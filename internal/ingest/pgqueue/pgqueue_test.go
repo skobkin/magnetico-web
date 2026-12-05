@@ -516,8 +516,9 @@ func TestConsumerStoresAndAcknowledges(t *testing.T) {
 	if _, err := q.Admit(context.Background(), items); err != nil {
 		t.Fatal(err)
 	}
-	runConsumer(t, c)
+	stop := runConsumer(t, c)
 	waitFor(t, "queue drain", func() bool { return mustStats(t, q).QueueRows == 0 })
+	stop() // OnStored runs after the row is gone: let the consumer finish it
 	if n := torrentCount(t, e); n != 3 {
 		t.Fatalf("torrents = %d, want 3", n)
 	}
@@ -555,8 +556,9 @@ func TestConsumerCrashAfterAddTorrentIsIdempotent(t *testing.T) {
 		t.Fatalf("row must remain after the crash: %+v", s)
 	}
 	c2 := NewConsumer(q, e.store, fastOpts(ConsumerOptions{}))
-	runConsumer(t, c2)
+	stop := runConsumer(t, c2)
 	waitFor(t, "reprocess", func() bool { return mustStats(t, q).QueueRows == 0 })
+	stop() // the outcome is counted after the row is gone
 	if n := torrentCount(t, e); n != 1 {
 		t.Fatalf("after reprocess torrents = %d, want exactly 1", n)
 	}
@@ -760,6 +762,8 @@ func TestConsumerSingleOwnerAndTakeoverAfterBackendKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "drain after takeover", func() bool { return mustStats(t, q).QueueRows == 0 })
+	stop1() // OnStored runs after the row is gone: let the owner finish it
+	stop2()
 	if n := torrentCount(t, e); n != 3 {
 		t.Fatalf("torrents = %d, want 3 (nothing lost or duplicated)", n)
 	}

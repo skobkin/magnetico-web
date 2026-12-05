@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skobkin/magnetico-web/internal/ingest/stats"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/telemetry"
 )
@@ -91,28 +92,39 @@ func TestShutdownStopsHousekeepingConcurrently(t *testing.T) {
 	dsn := prepareDBWithStats(t)
 	var st *stallStore
 	var begin time.Time
-	cancelled := make(chan time.Duration, 1)
+	cancelled := make(chan struct{})
+	returned := make(chan struct{})
 	r := startService(t, dsn, func(o *Options) {
 		shutdownOptions(&st, true)(o)
+		// The record stays stalled until the test releases it, so whatever is
+		// observed before that happened while the consumer was still running.
+		o.ConsumerGrace = time.Hour
 		o.housekeepingRun = func(ctx context.Context, _ func(context.Context)) {
 			<-ctx.Done()
-			cancelled <- time.Since(begin)
+			close(cancelled)
 			time.Sleep(400 * time.Millisecond)
+			close(returned)
 		}
 	})
+	t.Cleanup(func() { st.unblock() }) // runs before the service's cleanup
 	if code, b, err := r.post("/torrents", records(recJSON(t, 1))); err != nil || code != 202 {
 		t.Fatalf("submit: %v %d %s", err, code, b)
 	}
 	waitEntered(t, st)
 	begin = time.Now()
 	r.cancel()
+	for what, ch := range map[string]chan struct{}{"cancelled": cancelled, "finished": returned} {
+		select {
+		case <-ch:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("housekeeping was not %s while the consumer was still on its record", what)
+		}
+	}
+	st.unblock()
 	err, ok := r.wait(15 * time.Second)
 	took := time.Since(begin)
 	if !ok || err != nil {
 		t.Fatalf("Run = %v (returned %v), want a clean shutdown", err, ok)
-	}
-	if at := <-cancelled; at >= 300*time.Millisecond {
-		t.Errorf("housekeeping was cancelled %v after the shutdown signal, want before the consumer grace (300 ms) ends", at)
 	}
 	t.Logf("shutdown with a stalled record and slow housekeeping took %v", took.Round(time.Millisecond))
 }
@@ -128,6 +140,13 @@ func TestShutdownAbandonsStuckHousekeeping(t *testing.T) {
 		o.HTTPGrace = time.Second
 		o.HandlerGrace = time.Second
 		o.housekeepingRun = func(context.Context, func(context.Context)) { <-release }
+		o.statsWriter = func(w *stats.WriterOptions) { w.QueueInterval = time.Hour }
+	})
+	// The abandoned instance keeps its pools: a connection still being dialled
+	// when Run returns would appear after the waiver below. The first heartbeat
+	// comes after the writer's other start-up connection.
+	eventually(t, "the first heartbeat", func() bool {
+		return countRows(t, dsn, `SELECT count(*) FROM magnetico_stats.snapshot`) == 1
 	})
 	begin := time.Now()
 	r.cancel()

@@ -146,6 +146,7 @@ func TestHistoryRemovalReadFailureIsNotAMismatch(t *testing.T) {
 		return pgtest.ConnResetError()
 	}))
 	l := &lineLog{}
+	waitSessionsGone(t, dsn)
 	_, err := DropHistory(context.Background(), dsn, set, ropts(l))
 	if err == nil || errors.Is(err, ErrRC2Mismatch) {
 		t.Fatalf("history removal: %v, want the read failure", err)
@@ -207,6 +208,7 @@ func TestHistoryOrderIsBytewiseUnderAPunctuationIgnoringCollation(t *testing.T) 
 	if _, err := Rollback(context.Background(), dsn, reg, idAZ, ropts(l)); !errors.Is(err, ErrNotLatest) {
 		t.Fatalf("rollback of %s: %v, want ErrNotLatest", idAZ, err)
 	}
+	waitSessionsGone(t, dsn)
 	if out, err := Rollback(context.Background(), dsn, reg, idAB, ropts(l)); err != nil || out != RolledBack {
 		t.Fatalf("rollback of %s: %v, %v", idAB, out, err)
 	}
@@ -228,6 +230,7 @@ func TestCommitAnsweredWithRollbackIsAFailedStep(t *testing.T) {
 	dsn := atVersion(t, synthBaseline(), swallowing)
 	reg, _ := synthRegistry(t, synthBaseline(), swallowing)
 	l := &lineLog{}
+	waitSessionsGone(t, dsn)
 	_, err := Rollback(context.Background(), dsn, reg, synthM2, ropts(l))
 	if !errors.Is(err, pgx.ErrTxCommitRollback) || errors.Is(err, ErrCommitOutcomeUnknown) {
 		t.Fatalf("rollback: %v, want a failure rolled back at COMMIT", err)

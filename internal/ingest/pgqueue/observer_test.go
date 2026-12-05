@@ -86,8 +86,9 @@ func TestTorrentCreatedIsCountedAtTheCreationBoundaryEvenIfTheDeleteFails(t *tes
 	}
 	// The retry finds the torrent present: it settles as existing and creates nothing.
 	c2 := NewConsumer(q, e.store, fastOpts(ConsumerOptions{Observer: obs}))
-	runConsumer(t, c2)
+	stop := runConsumer(t, c2)
 	waitFor(t, "reprocess", func() bool { return mustStats(t, q).QueueRows == 0 })
+	stop() // the settlement is observed after the row is gone
 	g := obs.get()
 	if g.created != 1 || g.storedNew != 0 || g.storedExisting != 1 || g.attempts != 2 {
 		t.Fatalf("after the retry: %+v", g)
@@ -111,8 +112,9 @@ func TestSettlementOutcomesAreMutuallyExclusiveAtTheQueueBoundary(t *testing.T) 
 	if _, err := q.Admit(context.Background(), []Item{bad, good}); err != nil {
 		t.Fatal(err)
 	}
-	runConsumer(t, NewConsumer(q, fs, fastOpts(ConsumerOptions{Observer: obs})))
+	stop := runConsumer(t, NewConsumer(q, fs, fastOpts(ConsumerOptions{Observer: obs})))
 	waitFor(t, "drain", func() bool { s := mustStats(t, q); return s.QueueRows == 0 && s.QuarantineRows == 1 })
+	stop() // the settlements are observed after the rows are gone
 	g := obs.get()
 	if g.storedNew != 1 || g.quarantined != 1 || g.storedExisting != 0 || g.created != 1 || g.attempts != 2 {
 		t.Fatalf("outcomes: %+v", g)
@@ -145,8 +147,9 @@ func TestRetriesAndStorageErrorsAreObserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := fastOpts(ConsumerOptions{Observer: obs})
-	runConsumer(t, NewConsumer(q, fs, opts))
+	stop := runConsumer(t, NewConsumer(q, fs, opts))
 	waitFor(t, "retry then success", func() bool { return mustStats(t, q).QueueRows == 0 })
+	stop() // the settlement is observed after the row is gone
 	if g := obs.get(); g.retries != 1 || g.storageErrs < 1 || g.storedNew != 1 {
 		t.Fatalf("observer: %+v", g)
 	}

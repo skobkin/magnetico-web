@@ -24,9 +24,18 @@ func TestMain(m *testing.M) { os.Exit(pgtest.RunTests(m)) }
 
 var bg = context.Background()
 
-type ownerFlag struct{ v atomic.Bool }
+type ownerFlag struct {
+	v        atomic.Bool
+	refusals atomic.Int64 // Owns calls answered false
+}
 
-func (o *ownerFlag) Owns() bool { return o.v.Load() }
+func (o *ownerFlag) Owns() bool {
+	v := o.v.Load()
+	if !v {
+		o.refusals.Add(1)
+	}
+	return v
+}
 
 type wenv struct {
 	t     *testing.T

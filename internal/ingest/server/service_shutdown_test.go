@@ -86,7 +86,12 @@ func waitEntered(t *testing.T, s *stallStore) {
 func TestShutdownInterruptsStalledAddTorrent(t *testing.T) {
 	dsn := prepareDB(t, true)
 	var st *stallStore
-	r := startService(t, dsn, shutdownOptions(&st, true))
+	r := startService(t, dsn, func(o *Options) {
+		shutdownOptions(&st, true)(o)
+		// The interrupted consumer still unlocks and closes its connection: that
+		// is real database work, so keep the default budget for it.
+		o.AbortGrace = 0
+	})
 
 	if code, b, err := r.post("/torrents", records(recJSON(t, 1))); err != nil || code != 202 {
 		t.Fatalf("submit: %v %d %s", err, code, b)

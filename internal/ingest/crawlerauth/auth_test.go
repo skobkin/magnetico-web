@@ -280,10 +280,10 @@ func TestCoalescesConcurrentLookupsOfOneDigest(t *testing.T) {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute) // only a hang guard
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatal("condition not reached in 5 s")
+			t.Fatal("condition not reached in a minute")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -336,7 +336,7 @@ func TestOutstandingLookupStateIsBounded(t *testing.T) {
 	release := make(chan struct{})
 	l.hook = func(ctx context.Context) error { <-release; return nil }
 	a := newAuth(l, newClock())
-	a.slotWait = 5 * time.Second // keep digests waiting for slots so the maps fill
+	a.slotWait = time.Hour // digests waiting for slots must not expire, however slow the run
 	const n = 10000
 	var wg sync.WaitGroup
 	var busy atomic.Int64
@@ -400,13 +400,14 @@ func TestPendingDigestWaitsAtMostSlotWaitThenBusyAndLeavesNoState(t *testing.T) 
 	release := make(chan struct{})
 	l.hook = func(ctx context.Context) error { <-release; return nil }
 	a := newAuth(l, newClock())
-	a.slotWait = 50 * time.Millisecond
+	a.slotWait = time.Hour // the requests filling the slots must all get one
 	var wg sync.WaitGroup
 	for i := 0; i < UnknownActiveLookups; i++ {
 		wg.Add(1)
 		go func(i int) { defer wg.Done(); _, _ = a.Authenticate(context.Background(), tok(i)) }(i)
 	}
-	waitFor(t, func() bool { _, _, act := a.stateSizes(); return act == UnknownActiveLookups })
+	waitFor(t, func() bool { return l.active.Load() == UnknownActiveLookups })
+	a.slotWait = 50 * time.Millisecond
 	start := time.Now()
 	_, err := a.Authenticate(context.Background(), tok(500))
 	if !isBusy(err) {
@@ -450,7 +451,8 @@ func TestEveryLookupHasADeadline(t *testing.T) {
 
 func TestLookupSurvivesTheDepartureOfItsWaitersAndEndsWithinItsDeadline(t *testing.T) {
 	l := newLookup()
-	l.hook = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	left := make(chan struct{}) // closed once the waiter has gone
+	l.hook = func(ctx context.Context) error { <-left; <-ctx.Done(); return ctx.Err() }
 	a := newAuth(l, newClock())
 	a.lookupDeadline = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -461,6 +463,7 @@ func TestLookupSurvivesTheDepartureOfItsWaitersAndEndsWithinItsDeadline(t *testi
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled waiter: %v", err)
 	}
+	close(left)
 	waitFor(t, func() bool { c, w, act := a.stateSizes(); return c == 0 && w == 0 && act == 0 })
 }
 
@@ -797,7 +800,7 @@ func TestSlotWaitExpiryCountsEachRefusedRequestOnceAndNoExtraMiss(t *testing.T) 
 	l.hook = func(ctx context.Context) error { <-release; return nil }
 	obs := &countObserver{}
 	a := New(l, Options{Clock: newClock(), Logger: log.New(&bytes.Buffer{}, "", 0), Observer: obs})
-	a.slotWait = 20 * time.Millisecond
+	a.slotWait = time.Hour // the requests filling the slots must all get one
 
 	var blocked sync.WaitGroup
 	for i := 0; i < UnknownActiveLookups; i++ { // fill the share of the slots unknown digests may use
@@ -805,6 +808,7 @@ func TestSlotWaitExpiryCountsEachRefusedRequestOnceAndNoExtraMiss(t *testing.T) 
 		go func(i int) { defer blocked.Done(); _, _ = a.Authenticate(context.Background(), tok(7000+i)) }(i)
 	}
 	waitFor(t, func() bool { return l.active.Load() == UnknownActiveLookups })
+	a.slotWait = 20 * time.Millisecond
 
 	const joiners = 3 // three requests for one more unknown digest: one call, three waiters
 	var refused atomic.Int64

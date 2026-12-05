@@ -141,12 +141,19 @@ func TestSessionRateUsesSessionDelta(t *testing.T) {
 
 	// Resumed at 9000/10000; this session processed 500 in 2s.
 	s := Snapshot{Phase: "importing", Scanned: 9500, ExpectedTotal: 10000}
-	_, rate, eta, hasETA := sessionProgress(9000, s, time.Now().Add(-2*time.Second))
-	if math.Abs(rate-250) > 0.01 {
-		t.Fatalf("rate = %f, want 250 (session delta 500 over 2s, not 9500 cumulative)", rate)
+	// sessionProgress reads the clock itself, so the expected values follow the
+	// elapsed time it reports: 2 s plus whatever passed before it looked.
+	before := time.Now()
+	elapsed, rate, eta, hasETA := sessionProgress(9000, s, before.Add(-2*time.Second))
+	if since := time.Since(before); elapsed < 2*time.Second || elapsed > 2*time.Second+since {
+		t.Fatalf("elapsed = %v, want 2s plus at most %v", elapsed, since)
 	}
-	if !hasETA || absDuration(eta-2*time.Second) > time.Millisecond {
-		t.Fatalf("eta = (%v, %v), want 2s for the 500 remaining at 250/s", eta, hasETA)
+	if want := 500 / elapsed.Seconds(); math.Abs(rate-want) > 0.01 {
+		t.Fatalf("rate = %f, want %f (session delta 500 over %v, not 9500 cumulative)", rate, want, elapsed)
+	}
+	// 500 remain and 500 were done: the ETA equals the elapsed time.
+	if !hasETA || absDuration(eta-elapsed) > time.Millisecond {
+		t.Fatalf("eta = (%v, %v), want %v for the 500 remaining", eta, hasETA, elapsed)
 	}
 
 	// Complete or no-estimate cases: no remaining work, no rate, no elapsed.

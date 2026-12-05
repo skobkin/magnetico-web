@@ -46,13 +46,21 @@ func TestRunPassesEnvAndStdin(t *testing.T) {
 }
 
 func TestRunSignalAfterDeliversSIGTERM(t *testing.T) {
-	res := Run(t, "/bin/sh", RunOptions{
-		Args:        []string{"-c", `trap 'echo got-term; exit 7' TERM; echo ready; while :; do sleep 0.05; done`},
-		SignalAfter: 400 * time.Millisecond,
-		Timeout:     20 * time.Second,
-	})
-	if res.ExitCode != 7 || !strings.Contains(res.Output, "got-term") {
-		t.Fatalf("got exit=%d output=%q, want 7 and got-term", res.ExitCode, res.Output)
+	for attempt := 1; ; attempt++ {
+		res := Run(t, "/bin/sh", RunOptions{
+			Args:        []string{"-c", `trap 'echo got-term; exit 7' TERM; echo ready; while :; do sleep 0.05; done`},
+			SignalAfter: 400 * time.Millisecond,
+			Timeout:     20 * time.Second,
+		})
+		// A shell that was killed before it installed its trap says nothing
+		// about the delivery: run it again.
+		if res.ExitCode == -1 && !strings.Contains(res.Output, "ready") && attempt < 5 {
+			continue
+		}
+		if res.ExitCode != 7 || !strings.Contains(res.Output, "got-term") {
+			t.Fatalf("got exit=%d output=%q, want 7 and got-term", res.ExitCode, res.Output)
+		}
+		return
 	}
 }
 

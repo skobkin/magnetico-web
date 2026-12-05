@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/skobkin/magnetico-web/codec"
 	"github.com/skobkin/magnetico-web/internal/crawler"
@@ -556,7 +555,7 @@ func TestExistsConcurrentIdenticalMissesCollapse(t *testing.T) {
 		}()
 	}
 	<-f.started
-	time.Sleep(100 * time.Millisecond) // let the other requests join the in-flight lookup
+	eventually(t, "the other requests to join the in-flight lookup", func() bool { return svc.Stats().Joined == 7 })
 	close(f.release)
 	wg.Wait()
 	close(statuses)

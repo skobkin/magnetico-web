@@ -254,6 +254,7 @@ func TestAmbiguousCommitOfARollbackConverges(t *testing.T) {
 			reg, _ := synthRegistry(t, defs...)
 			proxied := startCommitProxy(t, dsn, mode, "proxy_arm_marker_down")
 			l := &lineLog{}
+			waitSessionsGone(t, dsn)
 			_, err := Rollback(context.Background(), proxied, reg, synthM2, ropts(l))
 			if mode == cutAfterCommit {
 				if !errors.Is(err, ErrCommitOutcomeUnknown) {
@@ -267,6 +268,7 @@ func TestAmbiguousCommitOfARollbackConverges(t *testing.T) {
 
 			// The same command converges and reverses nothing else.
 			l2 := &lineLog{}
+			waitSessionsGone(t, dsn) // the cut session ends asynchronously
 			out, err := Rollback(context.Background(), dsn, reg, synthM2, ropts(l2))
 			if err != nil {
 				t.Fatal(err)

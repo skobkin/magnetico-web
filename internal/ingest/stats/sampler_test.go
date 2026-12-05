@@ -2,6 +2,7 @@ package stats
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -107,24 +108,23 @@ func TestOldestIsTheTrueMinimumOfReceivedAtNotTheLowestID(t *testing.T) {
 // (O(1), exact) and the quarantine are still answered: the transaction was not
 // poisoned by the timeout.
 func TestFallbacksAreIndependentPerQuantityAndAStatementTimeoutDoesNotAbortTheTransaction(t *testing.T) {
-	if testing.Short() {
-		t.Skip("inserts 700k rows")
-	}
 	e := newWEnv(t, nil)
-	e.insertQueue(700_000, "")
+	e.insertQueue(1000, "")
 	e.exec(`ANALYZE magnetico_ingest.queue`)
-	lim := samplerLimits{statement: 15 * time.Millisecond, lock: time.Second, cycle: 10 * time.Second}
-	var q opstats.QueueState
-	for attempt := 0; attempt < 3; attempt++ { // the aggregate must really be slower than the budget
-		q = e.sampleQueue(lim)
-		if approx(q, opstats.GQueueRowsApprox) {
-			break
-		}
+	// Only the exact queue aggregate calls min(): a min() that sleeps, first on
+	// the sampler's search path, makes that query and no other exceed the budget.
+	e.exec(`CREATE SCHEMA stall`)
+	e.exec(`CREATE FUNCTION stall.pick(timestamptz, timestamptz) RETURNS timestamptz LANGUAGE sql STRICT AS 'SELECT LEAST($1, $2)'`)
+	e.exec(`CREATE FUNCTION stall.hold(timestamptz) RETURNS timestamptz LANGUAGE sql AS 'SELECT pg_sleep(60); SELECT $1'`)
+	e.exec(`CREATE AGGREGATE stall.min(timestamptz) (SFUNC = stall.pick, STYPE = timestamptz, FINALFUNC = stall.hold)`)
+	if _, err := e.w.samplePool.Exec(bg, `SET search_path = stall, pg_catalog`); err != nil {
+		t.Fatal(err)
 	}
+	q := e.sampleQueue(samplerLimits{statement: 2 * time.Second, lock: time.Second, cycle: time.Minute})
 	if !approx(q, opstats.GQueueRowsApprox) {
-		t.Skip("the aggregate over 700k rows finished within 15 ms on this machine")
+		t.Fatalf("the row count is not flagged as an estimate although the exact query cannot finish: %+v", q)
 	}
-	if !q.Valid[opstats.GQueueRows] || q.Values[opstats.GQueueRows] < 600_000 {
+	if !q.Valid[opstats.GQueueRows] || q.Values[opstats.GQueueRows] != 1000 {
 		t.Fatalf("estimated rows = %d (valid %v)", q.Values[opstats.GQueueRows], q.Valid[opstats.GQueueRows])
 	}
 	if q.Valid[opstats.GQueueBytes] {
@@ -137,7 +137,7 @@ func TestFallbacksAreIndependentPerQuantityAndAStatementTimeoutDoesNotAbortTheTr
 	if !q.Valid[opstats.GQuarantineRowsApprox] || approx(q, opstats.GQuarantineRowsApprox) {
 		t.Fatalf("the exact quarantine count must carry its own, unset flag: valid %v set %v", q.Valid[opstats.GQuarantineRowsApprox], approx(q, opstats.GQuarantineRowsApprox))
 	}
-	if !q.Valid[opstats.GQuotaUsedBytes] || q.Values[opstats.GQuotaUsedBytes] != 700_000 || !q.Valid[opstats.GQuarantineRows] || q.Values[opstats.GQuarantineRows] != 0 {
+	if !q.Valid[opstats.GQuotaUsedBytes] || q.Values[opstats.GQuotaUsedBytes] != 1000 || !q.Valid[opstats.GQuarantineRows] || q.Values[opstats.GQuarantineRows] != 0 {
 		t.Fatalf("the quota and the quarantine were not answered after the timeout: %+v", q)
 	}
 }
@@ -188,16 +188,39 @@ func TestSavepointRollbackKeepsTheSameSnapshot(t *testing.T) {
 
 func TestSamplingCycleHasATotalDeadlineAndTheConnectionIsDiscarded(t *testing.T) {
 	e := newWEnv(t, nil)
-	lim := samplerLimits{statement: 30 * time.Second, lock: time.Second, cycle: 400 * time.Millisecond}
-	var pid1 int64
-	start := time.Now()
-	err := runSampled(bg, e.w.samplePool, lim, func(s *sampledTx) error {
-		_ = s.try(`SELECT pg_backend_pid()`, nil, &pid1)
-		var x any
-		return s.try(`SELECT pg_sleep(10)::text`, nil, &x)
-	})
-	if err == nil || time.Since(start) > 3*time.Second {
-		t.Fatalf("err %v after %v: the cycle deadline did not cut the sleeping query", err, time.Since(start))
+	lim := samplerLimits{statement: 90 * time.Second, lock: time.Second, cycle: 400 * time.Millisecond}
+	var (
+		pid1    int64
+		err     error
+		elapsed time.Duration
+	)
+	// The short cycle bounds a query on an established connection. A cycle that
+	// ran out before the sleeping query was reached shows nothing: repeat it.
+	for guard, sleeping := time.Now().Add(30*time.Second), false; !sleeping; {
+		if time.Now().After(guard) {
+			t.Fatalf("no cycle reached the sleeping query: %v", err)
+		}
+		if err := runSampled(bg, e.w.samplePool, testLimits, func(s *sampledTx) error {
+			var x int
+			return s.try(`SELECT 1`, nil, &x)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		err = runSampled(bg, e.w.samplePool, lim, func(s *sampledTx) error {
+			if err := s.try(`SELECT pg_backend_pid()`, nil, &pid1); err != nil {
+				return err
+			}
+			sleeping = true
+			var x any
+			return s.try(`SELECT pg_sleep(60)::text`, nil, &x)
+		})
+		elapsed = time.Since(start)
+	}
+	// The statement budget (90 s) and the sleep (60 s) are far away: only the
+	// cycle deadline can end the query this early with this error.
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed >= 30*time.Second {
+		t.Fatalf("err %v after %v: the cycle deadline did not cut the sleeping query", err, elapsed)
 	}
 	var pid2 int64
 	if err := runSampled(bg, e.w.samplePool, testLimits, func(s *sampledTx) error {
@@ -208,10 +231,11 @@ func TestSamplingCycleHasATotalDeadlineAndTheConnectionIsDiscarded(t *testing.T)
 	if pid1 == 0 || pid1 == pid2 {
 		t.Fatalf("the connection was reused after a deadline (pid %d, then %d)", pid1, pid2)
 	}
-	var alive int64
-	if err := e.pool.QueryRow(bg, `SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, pid1).Scan(&alive); err != nil || alive != 0 {
-		t.Fatalf("the abandoned backend %d is still connected (%v)", pid1, err)
-	}
+	// The server ends the cancelled backend asynchronously. The guard is far
+	// below the 60 s sleep, so the query ending by itself cannot satisfy it.
+	waitFor(t, "the abandoned backend to be gone", func() bool {
+		return e.n(`SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, pid1) == 0
+	})
 }
 
 func TestQueueSamplerBacksOffWhenSlow(t *testing.T) {
@@ -240,28 +264,44 @@ func TestSlowSamplerNeverDelaysFlushOrHeartbeat(t *testing.T) {
 	e := newWEnv(t, nil)
 	e.ev(1)
 	e.mustFlush()
-	hold := make(chan struct{})
-	started := make(chan struct{})
+	// The sample waits for a table the test holds locked: it is still running
+	// for as long as the lock is held.
+	e.exec(`CREATE TABLE public.sampler_gate ()`)
+	gate, err := e.pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(bg) //nolint:errcheck
+	if _, err := gate.Exec(bg, `LOCK TABLE public.sampler_gate IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	sampled := make(chan error, 1)
 	go func() {
-		lim := samplerLimits{statement: 30 * time.Second, lock: time.Second, cycle: 30 * time.Second}
-		_ = runSampled(bg, e.w.samplePool, lim, func(s *sampledTx) error {
-			close(started)
-			var x any
-			return s.try(`SELECT pg_sleep(4)::text`, nil, &x)
+		lim := samplerLimits{statement: time.Minute, lock: time.Minute, cycle: time.Minute}
+		sampled <- runSampled(bg, e.w.samplePool, lim, func(s *sampledTx) error {
+			var n int64
+			return s.try(`SELECT count(*) FROM public.sampler_gate`, nil, &n)
 		})
-		close(hold)
 	}()
-	<-started
-	begin := time.Now()
+	waiting := func() bool {
+		return e.n(`SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+AND relation = 'public.sampler_gate'::regclass`) == 1
+	}
+	waitFor(t, "the sample to block", waiting)
 	e.ev(2)
 	e.mustFlush()
 	if _, err := e.w.hbPool.Exec(bg, opstats.UpsertSnapshotSQL(), func() []any { s := e.w.snapshotNow(); return s.Args() }()...); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(begin); d > 2*time.Second {
-		t.Fatalf("flush and heartbeat took %v while a sample was running", d)
+	if !waiting() {
+		t.Fatal("the sample was no longer running after the flush and the heartbeat: they waited for it")
 	}
-	<-hold
+	if err := gate.Rollback(bg); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sampled; err != nil {
+		t.Fatalf("the sample after the lock was released: %v", err)
+	}
 }
 
 func TestStalledFlushNeverDelaysTheHeartbeatAndReportsTheStall(t *testing.T) {
@@ -286,24 +326,26 @@ func TestStalledFlushNeverDelaysTheHeartbeatAndReportsTheStall(t *testing.T) {
 	e.ev(1)
 	flushDone := make(chan error, 1)
 	go func() { flushDone <- e.flush() }()
-	var first time.Time
+	waitFor(t, "the flush to stall on the row lock", func() bool {
+		return e.n(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+AND application_name = 'magnetico-stats-flush' AND wait_event_type = 'Lock'`) == 1
+	})
+	var first, last time.Time
 	if err := e.pool.QueryRow(bg, `SELECT published_at FROM magnetico_stats.snapshot`).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1500 * time.Millisecond) // the flush is stalled for all of this time
+	// The heartbeat must advance by a second (interval 60 ms) while the flush
+	// is still waiting; a flush that gave up on its lock timeout fails below.
+	waitFor(t, "the heartbeat to advance during the stall", func() bool {
+		if err := e.pool.QueryRow(bg, `SELECT published_at FROM magnetico_stats.snapshot`).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		return last.Sub(first) >= time.Second
+	})
 	select {
 	case err := <-flushDone:
 		t.Fatalf("the flush finished although the row was locked: %v", err)
 	default:
-	}
-	var last time.Time
-	var stalled int64
-	if err := e.pool.QueryRow(bg, `SELECT published_at, flush_stalled_s FROM magnetico_stats.snapshot`).Scan(&last, &stalled); err != nil {
-		t.Fatal(err)
-	}
-	_ = stalled
-	if beats := last.Sub(first); beats < 1000*time.Millisecond {
-		t.Fatalf("the heartbeat advanced only %v in 1.5 s of a stalled flush (interval 60 ms): it was delayed", beats)
 	}
 	_ = tx.Rollback(bg)
 	if err := <-flushDone; err != nil {

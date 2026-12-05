@@ -313,6 +313,9 @@ func TestRelatedCountersNeverSplitAcrossADrain(t *testing.T) {
 				default:
 				}
 				r.SubmitValidated(id, netip.Addr{}, 3)
+				// Yield with records in flight. Without it, on one CPU every drain
+				// waits for 32 whole time slices and the test takes minutes.
+				runtime.Gosched()
 				if i%3 == 0 {
 					r.SubmitRefused(id, 3, opstats.RejectQueueFull)
 				} else {
