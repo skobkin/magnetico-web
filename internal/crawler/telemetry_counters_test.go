@@ -231,6 +231,21 @@ func TestDeliveryFailingFollowsTheOutage(t *testing.T) {
 	}
 }
 
+// Each label of the verify group prints its own reason's count. The summary
+// line test cannot show that: every count there is zero.
+func TestVerifySummaryLabelsEachCount(t *testing.T) {
+	got := verifySummary(metadata.VerifyRejections{
+		InfohashMismatch: 1, TooDeep: 2, Decode: 3, V2Only: 4, Pieces: 5,
+		HybridPaddingOnly: 6, HybridSingleFileShape: 7, HybridEmptyNode: 8, HybridFilesMismatch: 9, HybridLayout: 10,
+		NoFiles: 11, Other: 12,
+	})
+	want := "verify infohash_mismatch=1 too_deep=2 decode=3 v2_only=4 pieces=5 hybrid_padding_only=6 hybrid_single_file_shape=7 " +
+		"hybrid_empty_node=8 hybrid_files_mismatch=9 hybrid_layout=10 no_files=11 other=12"
+	if got != want {
+		t.Fatalf("verify group:\n got %s\nwant %s", got, want)
+	}
+}
+
 // The #70 summary line keeps its format and counters; #89 appends the verify
 // group.
 func TestSummaryLineIsUnchanged(t *testing.T) {
