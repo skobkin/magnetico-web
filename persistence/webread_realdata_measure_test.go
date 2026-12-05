@@ -49,8 +49,13 @@ func TestMeasureRealSearch(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg.MaxConns = 1
+		cfg.AfterConnect = CalibrateSearchWalk
 		pool, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
+			t.Fatal(err)
+		}
+		// Connect and calibrate before anything is timed.
+		if err := pool.Ping(ctx); err != nil {
 			t.Fatal(err)
 		}
 		r := measureWalkBudget(t, NewReader(pool, codec.DefaultLimits()))

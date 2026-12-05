@@ -34,7 +34,7 @@ func runWeb(o *opflags.WebOptions) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	backend, err := webdb.Open(ctx, o.DatabaseURL, o.PoolMaxConns)
+	backend, err := webdb.Open(ctx, o.DatabaseURL, o.PoolMaxConns, webdb.WithAfterConnect(assemble.ConnectHook(o)))
 	if err != nil {
 		log.Fatalf("The web service could not start: database %s. %s",
 			redactDatabaseURL(o.DatabaseURL), controlledErrorDetail(err))

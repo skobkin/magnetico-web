@@ -16,17 +16,10 @@ func TestSearchDoesNotDependOnByteaOutput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	e.seed(t, "common needle", 1, 1, 1)
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MaxConns = 1
-	cfg.ConnConfig.RuntimeParams["bytea_output"] = "escape"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) {
+		cfg.MaxConns = 1
+		cfg.ConnConfig.RuntimeParams["bytea_output"] = "escape"
+	})
 	r := NewReader(pool, codec.DefaultLimits())
 	for _, spec := range []SearchSpec{
 		{Terms: []string{"needle"}, Sort: SortDiscovered, Desc: true, Limit: 5},
@@ -53,16 +46,7 @@ func TestWordSearchIsNeverPlannedGenerically(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	e.seed(t, "common needle", 1, 1, 1)
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MaxConns = 1
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) { cfg.MaxConns = 1 })
 	r := NewReader(pool, codec.DefaultLimits())
 	for _, sort := range []SortKey{SortDiscovered, SortSize} {
 		page, err := r.SearchTorrents(ctx, SearchSpec{Terms: []string{"needle"}, Sort: sort, Limit: 5})

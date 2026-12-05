@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/codec"
 )
@@ -31,20 +33,13 @@ func TestSearchFallsBackWhenTheOrderedWalkIsSlow(t *testing.T) {
 	}
 
 	rec := &sqlRecorder{}
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MaxConns = 1
-	cfg.ConnConfig.Tracer = rec
-	// The test table is small enough for the planner to choose the trigram
-	// index by itself; without bitmap scans the first form has to walk.
-	cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) {
+		cfg.MaxConns = 1
+		cfg.ConnConfig.Tracer = rec
+		// The test table is small enough for the planner to choose the trigram
+		// index by itself; without bitmap scans the first form has to walk.
+		cfg.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+	})
 	r := NewReader(pool, codec.DefaultLimits())
 	r.walkBudget = time.Millisecond
 
@@ -152,16 +147,7 @@ func TestSearchWalkBudgetOption(t *testing.T) {
 	e := newReaderEnv(t)
 	e.seed(t, "needle", 1, 1, 1)
 	rec := &sqlRecorder{}
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.ConnConfig.Tracer = rec
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = rec })
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -200,16 +186,7 @@ func TestSearchWalkBudgetOption(t *testing.T) {
 func TestSearchBudgetSpentByTheWalkIsNotAStorageError(t *testing.T) {
 	e := newReaderEnv(t)
 	rec := &sqlRecorder{}
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.ConnConfig.Tracer = rec
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = rec })
 	r := NewReader(pool, codec.DefaultLimits())
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -224,7 +201,7 @@ func TestSearchBudgetSpentByTheWalkIsNotAStorageError(t *testing.T) {
 	}
 	lockTorrents(t, e.dsn) // so the walk runs into its budget
 
-	_, err = r.SearchTorrents(ctx, SearchSpec{Terms: []string{"needle"}, Sort: SortDiscovered, Limit: 5})
+	_, err := r.SearchTorrents(ctx, SearchSpec{Terms: []string{"needle"}, Sort: SortDiscovered, Limit: 5})
 	if !errors.Is(err, ErrBudgetExhausted) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStorageIO) {
 		t.Fatalf("err = %v, want a spent budget that is not a storage error", err)
 	}
@@ -241,17 +218,8 @@ func TestSearchFailedSavepointRollbackIsAStorageError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
 	killer := &killOnSavepointRollback{t: t, admin: admin}
-	cfg.ConnConfig.Tracer = killer
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = killer })
 	lockTorrents(t, e.dsn) // so the walk runs into its budget
 
 	_, err = NewReader(pool, codec.DefaultLimits()).SearchTorrents(ctx,
@@ -266,8 +234,33 @@ func TestSearchFailedSavepointRollbackIsAStorageError(t *testing.T) {
 
 // Someone else's cancellation carries the SQLSTATE of a statement timeout, but
 // only the walk's own timeout is a reason to search again: an operator who
-// cancels the statement must not see it restarted.
+// cancels the statement must not see it restarted, however long it has taken
+// and whatever language the server speaks.
 func TestSearchDoesNotRetryAnExternallyCancelledWalk(t *testing.T) {
+	for _, messages := range []struct {
+		name        string
+		translate   func(string) string
+		userRequest string
+	}{
+		{"the server's messages", func(m string) string { return m }, ""},
+		{"translated messages", german, germanUserRequest},
+	} {
+		t.Run(messages.name+", before the budget", func(t *testing.T) {
+			testExternallyCancelledWalk(t, messages.translate, messages.userRequest, 10*time.Second, 0)
+		})
+		// The time the caller measures can pass the budget while the server's
+		// timer, which starts when the statement arrives, has not: here it is
+		// sent late.
+		t.Run(messages.name+", after the measured duration passed the budget", func(t *testing.T) {
+			testExternallyCancelledWalk(t, messages.translate, messages.userRequest, 2*time.Second, 2100*time.Millisecond)
+		})
+	}
+}
+
+// testExternallyCancelledWalk cancels a walk with pg_cancel_backend. The walk
+// is sent to the server after sendDelay and runs under budget there.
+// userRequest, when set, is what the server must be heard to say.
+func testExternallyCancelledWalk(t *testing.T, translate func(string) string, userRequest string, budget, sendDelay time.Duration) {
 	e := newReaderEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -277,19 +270,19 @@ func TestSearchDoesNotRetryAnExternallyCancelledWalk(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 	rec := &sqlRecorder{}
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
+	tracer := &delayedSearch{sqlRecorder: rec, delay: sendDelay}
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) {
+		translated(translate)(cfg)
+		cfg.ConnConfig.Tracer = tracer
+	})
+	timeoutMessage, ok := calibrated(t, pool)
+	if !ok {
+		t.Fatal("the connection is not calibrated")
 	}
-	cfg.ConnConfig.Tracer = rec
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	r := NewReader(pool, codec.DefaultLimits())
-	r.walkBudget = 10 * time.Second // far longer than the cancellation takes
-	lockTorrents(t, e.dsn)          // so the walk waits until it is cancelled
+	rec.reset()
+	tracer.serverError = "" // the calibration's
+	r := NewReader(pool, codec.DefaultLimits(), WithSearchWalkBudget(budget))
+	lockTorrents(t, e.dsn) // so the walk waits until it is cancelled
 
 	done := make(chan error, 1)
 	go func() {
@@ -310,9 +303,39 @@ func TestSearchDoesNotRetryAnExternallyCancelledWalk(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrStatementTimeout) {
 		t.Fatalf("err = %v, want the cancelled statement's", err)
 	}
+	// One data statement: no second run, and no calibration after the fact.
 	if sqls, _ := rec.payload(); len(sqls) != 1 {
-		t.Errorf("%d data statements, want the cancelled walk only", len(sqls))
+		t.Errorf("data statements = %q, want the cancelled walk only", sqls)
 	}
+	// The server's message shows that the cancellation, not its timer, ended
+	// the walk.
+	if tracer.serverError == "" || tracer.serverError == timeoutMessage || (userRequest != "" && tracer.serverError != userRequest) {
+		t.Errorf("the server reported %q, want a user's cancellation", tracer.serverError)
+	}
+}
+
+// delayedSearch records statements, holds back the first one that reads the
+// torrents for delay, and keeps the first message the server answered with.
+type delayedSearch struct {
+	*sqlRecorder
+	delay       time.Duration
+	once        sync.Once
+	serverError string
+}
+
+func (d *delayedSearch) TraceQueryEnd(_ context.Context, _ *pgx.Conn, q pgx.TraceQueryEndData) {
+	var pe *pgconn.PgError
+	if d.serverError == "" && errors.As(q.Err, &pe) {
+		d.serverError = pe.Message
+	}
+}
+
+func (d *delayedSearch) TraceQueryStart(ctx context.Context, c *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	ctx = d.sqlRecorder.TraceQueryStart(ctx, c, q)
+	if strings.Contains(q.SQL, "FROM magneticod.torrents") {
+		d.once.Do(func() { time.Sleep(d.delay) })
+	}
+	return ctx
 }
 
 func isSavepointRollback(sql string) bool { return strings.HasPrefix(sql, "rollback to savepoint") }

@@ -36,6 +36,7 @@ func newReaderEnv(t *testing.T) *readerEnv {
 		t.Fatal(err)
 	}
 	cfg.MaxConns = 8
+	cfg.AfterConnect = CalibrateSearchWalk
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

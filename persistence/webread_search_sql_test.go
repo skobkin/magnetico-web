@@ -75,17 +75,10 @@ func TestNameSearchSQLHasNoInfoHashPredicate(t *testing.T) {
 		e.seed(t, fmt.Sprintf("Ubuntu release %02d", i), int64(i+1), int64(1000+i), 1)
 	}
 	rec := &sqlRecorder{}
-	cfg, err := pgxpool.ParseConfig(e.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.MaxConns = 4
-	cfg.ConnConfig.Tracer = rec
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := searchPool(t, e.dsn, func(cfg *pgxpool.Config) {
+		cfg.MaxConns = 4
+		cfg.ConnConfig.Tracer = rec
+	})
 	r := NewReader(pool, codec.DefaultLimits())
 	// The counts below must not depend on the server's speed: a walk cut off
 	// at the default budget would add the fallback statement. The walk still

@@ -49,7 +49,7 @@ func startInprocWeb(t *testing.T, dsn string, mod func(o *opflags.WebOptions)) *
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	backend, err := webdb.Open(ctx, o.DatabaseURL, o.PoolMaxConns)
+	backend, err := webdb.Open(ctx, o.DatabaseURL, o.PoolMaxConns, webdb.WithAfterConnect(assemble.ConnectHook(o)))
 	if err != nil {
 		cancel()
 		t.Fatal(err)

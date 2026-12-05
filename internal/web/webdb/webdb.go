@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
 	"github.com/skobkin/magnetico-web/internal/web/webschema"
@@ -32,14 +33,26 @@ type Backend struct {
 	pool *pgxpool.Pool
 }
 
+// Option changes the pool's configuration before Open builds it.
+type Option func(*pgxpool.Config)
+
+// WithAfterConnect has each new connection prepared by hook (pgxpool's
+// AfterConnect); a nil hook prepares nothing.
+func WithAfterConnect(hook func(context.Context, *pgx.Conn) error) Option {
+	return func(c *pgxpool.Config) { c.AfterConnect = hook }
+}
+
 // Open connects with an explicit pool limit and pings. Errors are wrapped
 // with persistence.ErrStorageIO and never echo the URL.
-func Open(ctx context.Context, rawURL string, maxConns int) (*Backend, error) {
+func Open(ctx context.Context, rawURL string, maxConns int, opts ...Option) (*Backend, error) {
 	cfg, err := pgxpool.ParseConfig(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid database URL", persistence.ErrStorageIO)
 	}
 	cfg.MaxConns = int32(maxConns)
+	for _, opt := range opts {
+		opt(cfg)
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", persistence.ErrStorageIO, err)

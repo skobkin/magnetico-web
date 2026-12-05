@@ -25,6 +25,7 @@ func TestMeasureRealSearchSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.MaxConns = 1
+	cfg.AfterConnect = CalibrateSearchWalk
 	// One connection each, so that neither inherits the other's cached plans.
 	reader := func() *Reader {
 		pool, err := pgxpool.NewWithConfig(ctx, cfg.Copy())
@@ -32,6 +33,10 @@ func TestMeasureRealSearchSweep(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(pool.Close)
+		// Connect and calibrate before anything is timed.
+		if err := pool.Ping(ctx); err != nil {
+			t.Fatal(err)
+		}
 		return NewReader(pool, codec.DefaultLimits())
 	}
 	bounded, walkOnly := reader(), reader()

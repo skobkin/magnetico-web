@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/skobkin/magnetico-web/codec"
 	webaccount "github.com/skobkin/magnetico-web/internal/web/account"
 	"github.com/skobkin/magnetico-web/internal/web/accounts"
@@ -45,6 +46,16 @@ func searchOptions(o *opflags.WebOptions) []persistence.ReaderOption {
 		return []persistence.ReaderOption{persistence.WithSearchWalkBudget(o.SearchWalkBudget)}
 	}
 	return nil
+}
+
+// ConnectHook is what each new connection of the database backend runs under
+// the settings of o, or nil. Pass it to webdb.Open: without it the search
+// fallback (#57) stays off.
+func ConnectHook(o *opflags.WebOptions) func(context.Context, *pgx.Conn) error {
+	if o.SearchFallbackDisabled {
+		return nil
+	}
+	return persistence.CalibrateSearchWalk
 }
 
 // Sources are the live objects a diagnostic build may report on.
