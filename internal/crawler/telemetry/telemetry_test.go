@@ -242,29 +242,46 @@ func TestSeqCountsTransmittedReportsOnly(t *testing.T) {
 	}
 }
 
-func TestNoOverlappingSendsAndTheSamplerRuns(t *testing.T) {
+// waitUntil polls cond until it holds. The deadline only ends a test that
+// would otherwise hang: nothing is asserted about how long cond takes.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestNoOverlappingSends(t *testing.T) {
+	// Every send outlasts several reporter ticks.
 	rec := &recorder{hold: 30 * time.Millisecond}
-	r, _, s := newReporter(rec, 10*time.Millisecond, nil)
-	s.active.Store(3)
+	r, _, _ := newReporter(rec, 10*time.Millisecond, nil)
 	r.Start()
-	time.Sleep(300 * time.Millisecond)
+	defer r.Shutdown(false)
+	waitUntil(t, "three reports", func() bool { return len(rec.all()) >= 3 })
 	r.Shutdown(false)
 	if rec.overlap.Load() {
 		t.Fatal("two sends overlapped")
 	}
-	got := rec.all()
-	if len(got) < 3 {
-		t.Fatalf("only %d reports", len(got))
-	}
-	sampled := false
-	for _, rep := range got {
-		if g := rep.Gauges[wire.GaugeIndex("leech_active")]; g.Present && g.Last == 3 {
-			sampled = true
-		}
-	}
-	if !sampled {
-		t.Fatal("no report carried a 1 Hz sample")
-	}
+}
+
+// The samples are read from the accumulator, not from a report: a report
+// carries at most interval_ms/1000+2 samples of a 1 Hz gauge and sends null
+// above that, which the compressed sample period of the tests exceeds as soon
+// as a goroutine is scheduled late.
+func TestTheSamplerRuns(t *testing.T) {
+	r, _, s := newReporter(&recorder{}, time.Hour, nil)
+	s.active.Store(3)
+	r.Start()
+	defer r.Shutdown(false)
+	waitUntil(t, "a 1 Hz sample", func() bool {
+		r.acc.mu.Lock()
+		defer r.acc.mu.Unlock()
+		return r.acc.leech.g.Present && r.acc.leech.g.Last == 3
+	})
 }
 
 func TestAccumulatorCap(t *testing.T) {
