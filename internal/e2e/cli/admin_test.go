@@ -16,11 +16,23 @@ const adminPW = "admin-section-password-1"
 // mkUser creates an account through the operator CLI with the given role.
 func mkUser(t *testing.T, w *harnessWorld, name, role string) {
 	t.Helper()
-	for _, c := range []struct {
+	mkAccount(t, w.bin, w.dsn, name, role)
+}
+
+// mkAccount creates an account with the password adminPW through the operator
+// commands; an empty role keeps the default.
+func mkAccount(t *testing.T, bin, dsn, name, role string) {
+	t.Helper()
+	type step struct {
 		stdin string
 		args  []string
-	}{{"", []string{"user", "add", name}}, {adminPW + "\n", []string{"user", "set-password", name}}, {"", []string{"user", "set-role", name, role}}} {
-		if out, errOut, code := runWebAdminBinary(t, w.bin, w.dsn, c.stdin, nil, c.args...); code != 0 {
+	}
+	steps := []step{{"", []string{"user", "add", name}}, {adminPW + "\n", []string{"user", "set-password", name}}}
+	if role != "" {
+		steps = append(steps, step{"", []string{"user", "set-role", name, role}})
+	}
+	for _, c := range steps {
+		if out, errOut, code := runWebAdminBinary(t, bin, dsn, c.stdin, nil, c.args...); code != 0 {
 			t.Fatalf("web %v: exit %d\n%s%s", c.args, code, out, errOut)
 		}
 	}

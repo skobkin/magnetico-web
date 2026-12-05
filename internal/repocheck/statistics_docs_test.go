@@ -166,18 +166,35 @@ func TestAdministratorQueriesNeverNameACredentialOrContentColumn(t *testing.T) {
 // Every administrator route is documented in the web specification.
 func TestEveryAdministratorRouteIsInTheWebSpec(t *testing.T) {
 	spec := readRepo(t, "docs/specs/web-v1.md")
-	route := regexp.MustCompile(`"GET (/admin[^"]*)"`)
-	found := 0
-	for _, f := range []string{"internal/web/admin/admin.go", "internal/web/admin/pages.go"} {
-		for _, m := range route.FindAllStringSubmatch(readRepo(t, f), -1) {
+	route := regexp.MustCompile(`"((?:GET|POST) /admin[^"]*)"`)
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "web", "admin", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, changes := 0, 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range route.FindAllStringSubmatch(string(b), -1) {
 			found++
-			if !strings.Contains(spec, m[1]) {
+			method, path, _ := strings.Cut(m[1], " ")
+			// A path is documented in code quotes, so that a shorter route is not
+			// taken as documented by a longer one.
+			if !strings.Contains(spec, "`"+path+"`") && !strings.Contains(spec, "`"+method+" "+path+"`") && !strings.Contains(spec, "`"+path+"?") && !strings.Contains(spec, "`"+method+" "+path+"?") {
 				t.Errorf("route %s is not documented in docs/specs/web-v1.md", m[1])
+			}
+			if method == "POST" {
+				changes++
 			}
 		}
 	}
-	if found < 7 {
-		t.Fatalf("found %d admin routes, want at least 7", found)
+	if found < 25 || changes < 12 {
+		t.Fatalf("found %d admin routes, %d of them changes: the check lost its target", found, changes)
 	}
 }
 

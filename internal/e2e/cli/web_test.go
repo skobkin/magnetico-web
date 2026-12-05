@@ -365,14 +365,21 @@ func TestMigrateWebSchemaInitBinary(t *testing.T) {
 // exactly what operators are told to run.
 func docsGrants(t *testing.T) string {
 	t.Helper()
+	return docsGrantBlock(t, "grants")
+}
+
+// docsGrantBlock returns the SQL between the <!-- name:begin --> and
+// <!-- name:end --> markers of web-deployment.md.
+func docsGrantBlock(t *testing.T, name string) string {
+	t.Helper()
 	raw, err := os.ReadFile("../../../docs/web-deployment.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	a, b := strings.Index(s, "<!-- grants:begin -->"), strings.Index(s, "<!-- grants:end -->")
+	a, b := strings.Index(s, "<!-- "+name+":begin -->"), strings.Index(s, "<!-- "+name+":end -->")
 	if a < 0 || b < a {
-		t.Fatal("grants block missing")
+		t.Fatalf("%s block missing", name)
 	}
 	block := s[a:b]
 	i, j := strings.Index(block, "```sql"), strings.LastIndex(block, "```")

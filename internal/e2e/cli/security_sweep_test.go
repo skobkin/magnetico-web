@@ -255,6 +255,15 @@ func TestRouteTableAnonymousAndMethodRestrictions(t *testing.T) {
 			if loc := res.hdr.Get("Location"); res.status != 303 || !strings.HasPrefix(loc, "/login") {
 				t.Errorf("%s: %d %q, want 303 to /login", label, res.status, loc)
 			}
+		case server.AdminForm:
+			// A change: POST only, and an anonymous caller is sent to sign in
+			// without a next target, like any session form.
+			if method != "POST" {
+				t.Errorf("%s: an administrator change that is not POST", label)
+			}
+			if loc := res.hdr.Get("Location"); res.status != 303 || loc != "/login" {
+				t.Errorf("%s: %d %q, want 303 to /login", label, res.status, loc)
+			}
 		case server.AdminJSON:
 			if method != "GET" {
 				t.Errorf("%s: an administrator JSON route that is not GET", label)
@@ -414,7 +423,62 @@ func TestRouteTableCSRFAndCrossOrigin(t *testing.T) {
 	}
 }
 
-// --- an administrator has no extra mutating web capability: /admin is read-only ---
+// --- every administrator change: administrator, CSRF and same origin ---
+
+func TestAdministratorChangeRoutesNeedRoleAndCSRF(t *testing.T) {
+	// The in-process service runs with the tracker check off (the zero value of
+	// its options), so the check routes refuse and nothing is probed (§12.13).
+	s := newHarnessSec(t, nil)
+	user := s.login("alice", secUserPW)
+	user.get("/account")
+	userToken := user.token()
+	admin := s.login("boss", secAdminPW)
+	admin.get("/account")
+	good := admin.token()
+	other := s.login("boss", secAdminPW)
+	other.get("/account")
+	foreign := other.token()
+
+	origin := "http://" + s.web.addr
+	changes := 0
+	for _, r := range s.web.routes() {
+		_, pattern := splitPattern(r.Pattern)
+		if r.Access != server.AdminForm {
+			continue
+		}
+		changes++
+		path, label := concrete(pattern), r.Access.String()+" "+r.Pattern
+		post := func(b *webBrowser, token string, hdr ...string) *http.Response {
+			f := url.Values{}
+			if token != "" {
+				f.Set("csrf_token", token)
+			}
+			return b.post(path, f, hdr...)
+		}
+		for name, tok := range map[string]string{"missing": "", "foreign-session": foreign} {
+			if resp := post(admin, tok); resp.StatusCode != 403 {
+				t.Errorf("%s with a %s CSRF token: %d, want 403", label, name, resp.StatusCode)
+			}
+		}
+		if resp := post(admin, good, "Origin", "http://evil.example"); resp.StatusCode != 403 {
+			t.Errorf("%s cross-origin: %d, want 403", label, resp.StatusCode)
+		}
+		if resp := post(user, userToken, "Origin", origin); resp.StatusCode != 403 {
+			t.Errorf("%s by a plain user: %d, want 403", label, resp.StatusCode)
+		}
+		// The administrator reaches the handler. The ids do not exist and the
+		// forms are empty, so the answer is a refusal of the request itself.
+		resp := post(admin, good, "Origin", origin, "Sec-Fetch-Site", "same-origin")
+		if resp.StatusCode == 403 || resp.StatusCode == 401 || resp.StatusCode >= 500 && resp.StatusCode != 503 {
+			t.Errorf("%s with a valid token: %d", label, resp.StatusCode)
+		}
+	}
+	if changes < 12 {
+		t.Fatalf("the sweep saw %d administrator change routes", changes)
+	}
+}
+
+// --- the administrator section is the only administration surface ---
 
 func TestAdministratorHasNoExtraWebCapability(t *testing.T) {
 	s := newHarnessSec(t, nil)
@@ -448,10 +512,10 @@ func TestAdministratorHasNoExtraWebCapability(t *testing.T) {
 			t.Errorf("%s: user %d %q vs admin %d %q", r.Pattern, us, ul, as, al)
 		}
 	}
-	// The only administration surface is the read-only /admin section, linked
-	// for administrators and never for plain users; no other administration route
-	// exists and the section adds no state-changing control of its own. The site
-	// frame's remain: sign-out and, with SMTP and an unverified address, the
+	// The only administration surface is the /admin section, linked for
+	// administrators and never for plain users; no other administration route
+	// exists. Its overview page adds no state-changing control of its own. The
+	// site frame's remain: sign-out and, with SMTP and an unverified address, the
 	// warning's resend form (web-v1 §11.6; this harness has no SMTP).
 	for _, p := range []string{"/account", "/torrents"} {
 		admin.get(p)

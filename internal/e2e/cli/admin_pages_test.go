@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -108,7 +107,7 @@ func TestPaginationOfThePagesIsKeysetBoundedAndStable(t *testing.T) {
 			t.Fatalf("%s: %d", path, resp.StatusCode)
 		}
 		pages++
-		for _, m := range regexp.MustCompile(`<td>(bulk\d{4})</td>`).FindAllStringSubmatch(bob.body, -1) {
+		for _, m := range regexp.MustCompile(`<td><a href="/admin/users/\d+">(bulk\d{4})</a></td>`).FindAllStringSubmatch(bob.body, -1) {
 			if names[m[1]] {
 				t.Fatalf("%s listed twice", m[1])
 			}
@@ -193,49 +192,66 @@ VALUES ('\x01', 1, '\x00', 1, 'x', $1, 1, now())`, strings.Join(hostile, " "))
 	}
 }
 
-func TestAdminRoutesHaveNoMutationControls(t *testing.T) {
+// Every change of the section is a same-origin POST with the CSRF token to an
+// /admin path (web-v1 §6.1.2): a page holds no other form, reading it changes
+// nothing, and a POST without the token changes nothing.
+func TestAdminPagesChangeOnlyThroughGuardedPosts(t *testing.T) {
 	w, bob := pagesWorld(t)
 	registerCrawler(t, w.bin, w.dsn, "alpha")
+	state := func() string {
+		return sqlString(t, w.dsn, `SELECT concat_ws('|',
+  (SELECT count(*) FROM magnetico_web.users WHERE active),
+  (SELECT count(*) FROM magnetico_web.trackers),
+  (SELECT count(*) FROM magnetico_web.invites),
+  (SELECT string_agg(concat(name, enabled, encode(token_hash, 'hex')), ',' ORDER BY name) FROM magnetico_ingest.crawlers))`)
+	}
+	before := state()
+	forms := regexp.MustCompile(`(?s)<form[^>]*>.*?</form>`)
+	posted := 0
 	for _, p := range append([]string{"/admin"}, pageRoutes...) {
-		bob.get(p)
-		body := strings.ToLower(bob.body)
-		forms := regexp.MustCompile(`<form[^>]*>`).FindAllString(body, -1)
-		for _, f := range forms {
+		if resp := bob.get(p); resp.StatusCode != 200 {
+			t.Fatalf("%s: %d", p, resp.StatusCode)
+		}
+		for _, f := range forms.FindAllString(bob.body, -1) {
+			open := f[:strings.Index(f, ">")+1]
 			switch {
-			case strings.Contains(f, `action="/logout"`): // the site header
-			case strings.Contains(f, `method="get"`) && strings.Contains(f, `action="/admin/users"`): // the user search
+			case strings.Contains(open, `action="/logout"`): // the site header
+			case strings.Contains(open, `method="get"`) && strings.Contains(open, `action="/admin/users"`): // the user search
+			case strings.Contains(open, `method="post"`) && strings.Contains(open, `action="/admin/`):
+				posted++
+				if !strings.Contains(f, `name="csrf_token"`) {
+					t.Errorf("%s: a change form without the CSRF token: %s", p, open)
+				}
 			default:
-				t.Errorf("%s has a form that is neither sign-out nor the search: %s", p, f)
-			}
-		}
-		for _, bad := range []string{`name="csrf_token"`} {
-			if strings.Count(body, bad) != 1 { // only the sign-out form's token
-				t.Errorf("%s: %d CSRF tokens, want exactly the sign-out form's", p, strings.Count(body, bad))
-			}
-		}
-		if regexp.MustCompile(`(?i)(rotate|disable|enable|revoke|delete|remove|reset|create|add)[^<]{0,12}(token|crawler|invit|user|tracker)`).MatchString(strings.ReplaceAll(body, "magnetico ingest crawler add", "")) {
-			if !strings.Contains(p, "/admin/crawlers") && !strings.Contains(p, "/admin/trackers") {
-				t.Errorf("%s mentions a mutation", p)
+				t.Errorf("%s has an unexpected form: %s", p, open)
 			}
 		}
 	}
-	// No admin route accepts any state-changing method (405, and no data changed).
-	before := sqlCount(t, w.dsn, `SELECT count(*) FROM magnetico_web.users`)
+	if posted == 0 {
+		t.Fatal("no change form on any page: this test checks nothing")
+	}
+	// A POST without the token is refused, whatever the route; the other
+	// methods are not routed at all.
+	for _, p := range []string{"/admin/crawlers", "/admin/trackers", "/admin/trackers/1/remove", "/admin/users/1/disable", "/admin/users/1/add-invites"} {
+		req, _ := newRequest("POST", bob.base+p, "x=1&name=bravo&url=udp%3A%2F%2F127.0.0.1%3A1")
+		if resp := bob.do(req); resp.StatusCode != 403 {
+			t.Errorf("POST %s without a CSRF token: %d, want 403", p, resp.StatusCode)
+		}
+	}
 	for _, p := range pageRoutes {
-		for _, m := range []string{"POST", "PUT", "DELETE", "PATCH"} {
+		for _, m := range []string{"PUT", "DELETE", "PATCH"} {
 			req, _ := newRequest(m, bob.base+p, "x=1")
-			resp := bob.do(req)
-			if resp.StatusCode != 405 {
+			if resp := bob.do(req); resp.StatusCode != 405 {
 				t.Errorf("%s %s: %d, want 405", m, p, resp.StatusCode)
 			}
 		}
 	}
-	if sqlCount(t, w.dsn, `SELECT count(*) FROM magnetico_web.users`) != before {
-		t.Error("data changed")
+	if got := state(); got != before {
+		t.Errorf("data changed:\n%s\n%s", before, got)
 	}
 }
 
-func TestTrackersPageIsReadOnlyAndMatchesTheList(t *testing.T) {
+func TestTrackersPageMatchesTheList(t *testing.T) {
 	w, bob := pagesWorld(t)
 	n := sqlCount(t, w.dsn, `SELECT count(*) FROM magnetico_web.trackers`)
 	if resp := bob.get("/admin/trackers"); resp.StatusCode != 200 {
@@ -247,7 +263,6 @@ func TestTrackersPageIsReadOnlyAndMatchesTheList(t *testing.T) {
 	if !strings.Contains(bob.body, "udp://") && !strings.Contains(bob.body, "http") {
 		t.Error("no tracker URL shown")
 	}
-	_ = fmt.Sprint
 }
 
 func TestCrawlersAndQuarantinePagesExplainAnUnusableIngestSchema(t *testing.T) {
