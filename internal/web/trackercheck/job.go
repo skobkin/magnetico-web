@@ -24,7 +24,7 @@ const (
 	// host's clock) and still count for the schedule; a result further ahead
 	// is ignored, so that it cannot postpone the check by the difference.
 	maxClockSkew = 5 * time.Minute
-	// readFailed is the failure of the schedule read (the newest result).
+	// readFailed is the failure of the schedule read.
 	readFailed = "reading the newest tracker check failed"
 	// lockLost is the failure of a run whose run lock's session ended while
 	// it probed: it stops and records nothing, as another check may hold the
@@ -39,10 +39,11 @@ const (
 )
 
 // Job is the web service's scheduled check: it runs every interval (± 10 %),
-// counted from the newest stored result so that a restart does not check
-// again, and never earlier than FirstDelay after startup. After every wait it
-// looks at the stored results again, so a `magnetico web tracker check` run
-// in the meantime postpones it. It takes the run lock, so it never overlaps
+// counted from the last check of the whole list (the oldest stored result) so
+// that a restart does not check again and a check of one tracker does not
+// postpone it, and never earlier than FirstDelay after startup. After every
+// wait it looks at the stored results again, so a `magnetico web tracker
+// check` run in the meantime postpones it. It takes the run lock, so it never overlaps
 // that command or another instance's run (the overlapping run is skipped).
 type Job struct {
 	store    *Store
@@ -112,20 +113,20 @@ func (j *Job) Run(ctx context.Context) {
 	}
 }
 
-// untilDue is the time until the next run is due: the newest stored check or
-// the last run of this process, whichever is later, plus the cycle's
+// untilDue is the time until the next run is due: the last full check (see
+// OldestCheck) or the last run of this process, whichever is later, plus the cycle's
 // jittered interval; zero or less when a run is due (never checked: now). A
 // stored check more than maxClockSkew in the future is ignored.
 func (j *Job) untilDue(ctx context.Context) (time.Duration, error) {
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
-	newest, ok, err := j.store.NewestCheck(c)
+	full, ok, err := j.store.OldestCheck(c)
 	cancel()
 	if err != nil {
 		return 0, err
 	}
 	last := j.lastRun
-	if ok && newest.After(last) && !newest.After(j.now().Add(maxClockSkew)) {
-		last = newest
+	if ok && full.After(last) && !full.After(j.now().Add(maxClockSkew)) {
+		last = full
 	}
 	if last.IsZero() {
 		return 0, nil
@@ -199,6 +200,12 @@ func (j *Job) runOnce(ctx context.Context) bool {
 		return false
 	}
 	j.recovered()
+	logFinished(j.log, "tracker check finished", results, j.now().Sub(started))
+	return true
+}
+
+// logFinished logs the counts of a recorded run.
+func logFinished(log *slog.Logger, msg string, results []Checked, took time.Duration) {
 	var ok, failed, unchecked int
 	for _, r := range results {
 		switch r.Outcome {
@@ -210,9 +217,8 @@ func (j *Job) runOnce(ctx context.Context) bool {
 			failed++
 		}
 	}
-	j.log.Info("tracker check finished", "trackers", len(results), "ok", ok, "failed", failed, "not_checked", unchecked,
-		"duration", j.now().Sub(started).Round(time.Second).String())
-	return true
+	log.Info(msg, "trackers", len(results), "ok", ok, "failed", failed, "not_checked", unchecked,
+		"duration", took.Round(time.Second).String())
 }
 
 // fail logs a failure as a warning once while it repeats (then at debug

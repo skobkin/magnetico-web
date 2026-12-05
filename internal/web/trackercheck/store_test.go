@@ -139,8 +139,8 @@ func TestStoreRecordsStreaksAsTheRuntimeRole(t *testing.T) {
 	if err != nil || len(targets) != 3 || targets[0].ID != e.ids[0] || targets[2].Position != 3 {
 		t.Fatalf("targets %+v %v", targets, err)
 	}
-	if _, ok, err := s.NewestCheck(bg); ok || err != nil {
-		t.Fatalf("newest check on an empty table: %v %v", ok, err)
+	if _, ok, err := s.OldestCheck(bg); ok || err != nil {
+		t.Fatalf("oldest check on an empty table: %v %v", ok, err)
 	}
 	t0 := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	run := func(at time.Time, outcomes ...Outcome) {
@@ -175,8 +175,8 @@ func TestStoreRecordsStreaksAsTheRuntimeRole(t *testing.T) {
 	if second, _ := e.status(e.ids[1]); second.failures != 0 || second.lastOK == nil || !second.lastOK.Equal(t1.Add(24*time.Hour)) {
 		t.Fatalf("recovered row %+v", second)
 	}
-	if newest, ok, err := s.NewestCheck(bg); !ok || err != nil || !newest.Equal(t1.Add(24*time.Hour)) {
-		t.Fatalf("newest check %v %v %v", newest, ok, err)
+	if oldest, ok, err := s.OldestCheck(bg); !ok || err != nil || !oldest.Equal(t1.Add(24*time.Hour)) {
+		t.Fatalf("oldest check %v %v %v", oldest, ok, err)
 	}
 
 	// A result without latency or detail stores NULLs.
@@ -263,7 +263,7 @@ func testJob(e *dbEnv, probe func(context.Context, string) Result) *Job {
 	}
 }
 
-func TestJobSchedulesFromTheNewestCheck(t *testing.T) {
+func TestJobSchedulesFromTheLastFullCheck(t *testing.T) {
 	e := newDB(t)
 	j := testJob(e, nil)
 	due := func() time.Duration {
@@ -293,9 +293,11 @@ func TestJobSchedulesFromTheNewestCheck(t *testing.T) {
 		t.Fatalf("the last run is ignored: due in %v", d)
 	}
 	j.lastRun = time.Time{}
-	record(1, time.Now().Add(-3*time.Hour)) // an older result of another tracker does not move the schedule back
-	if d := due(); d < 39*time.Minute {
-		t.Fatalf("an older result moved the schedule: due in %v", d)
+	// A later check of one tracker does not move the schedule of the others.
+	record(1, time.Now().Add(-20*time.Minute))
+	record(1, time.Now())
+	if d := due(); d < 39*time.Minute || d > 40*time.Minute {
+		t.Fatalf("a check of one tracker moved the schedule: due in %v", d)
 	}
 	e.exec(`UPDATE magnetico_web.tracker_status SET checked_at = now() - interval '3 hours'`)
 	if d := due(); d > 0 {

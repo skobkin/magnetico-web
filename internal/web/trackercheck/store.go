@@ -129,10 +129,14 @@ func record(ctx context.Context, db beginner, checkedAt time.Time, results []Che
 	})
 }
 
-// NewestCheck returns the newest checked_at of the stored results, if any.
-func (s *Store) NewestCheck(ctx context.Context) (time.Time, bool, error) {
+// OldestCheck returns the oldest of the latest results of the trackers a run
+// checks that have one, if any: the time of the last check of the whole list.
+// A check of one tracker only makes its own result newer, and a tracker never
+// checked has no result.
+func (s *Store) OldestCheck(ctx context.Context) (time.Time, bool, error) {
 	var t *time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT max(checked_at) FROM magnetico_web.tracker_status`).Scan(&t); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT min(s.checked_at) FROM magnetico_web.tracker_status s
+        JOIN (SELECT id FROM magnetico_web.trackers ORDER BY position, id LIMIT $1) t ON t.id = s.tracker_id`, MaxTargets).Scan(&t); err != nil {
 		return time.Time{}, false, err
 	}
 	if t == nil {
