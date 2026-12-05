@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
@@ -68,7 +68,7 @@ func TestTelemetrySeriesRouteDistinguishesUnavailableFromEmpty(t *testing.T) {
 			t.Fatalf("%.80s: %v", sql, err)
 		}
 	}
-	c, err := crawlers.New(admin).Add(ctx, "tele")
+	c, err := crawlercred.New(admin).Add(ctx, "tele")
 	if err != nil {
 		t.Fatal(err)
 	}

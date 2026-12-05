@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -40,7 +40,7 @@ func TestMeasureCachedVersusUncachedAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	store := crawlers.New(pool)
+	store := crawlercred.New(pool)
 	created, err := store.Add(context.Background(), "bench")
 	if err != nil {
 		t.Fatal(err)

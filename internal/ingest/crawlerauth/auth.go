@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 )
 
 // The documented bounds (docs/specs/crawler-ingest-delivery-v1.md §5).
@@ -73,9 +73,9 @@ type Identity struct {
 	Name      string
 }
 
-// Lookup resolves a credential digest (*crawlers.Store).
+// Lookup resolves a credential digest (*crawlercred.Store).
 type Lookup interface {
-	LookupDigest(ctx context.Context, digest [32]byte) (crawlers.Record, error)
+	LookupDigest(ctx context.Context, digest [32]byte) (crawlercred.Record, error)
 }
 
 // Clock supplies time; production uses time.Now (with its monotonic reading).
@@ -167,9 +167,9 @@ func (a *Authenticator) Stats() Stats {
 }
 
 // wellFormed rejects anything that cannot be a credential minted by
-// crawlers.Store without touching the database.
+// crawlercred.Store without touching the database.
 func wellFormed(bearer string) bool {
-	body, ok := strings.CutPrefix(bearer, crawlers.TokenPrefix)
+	body, ok := strings.CutPrefix(bearer, crawlercred.TokenPrefix)
 	if !ok || len(body) < minTokenBody || len(body) > maxTokenBody {
 		return false
 	}
@@ -191,7 +191,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, bearer string) (Identi
 	if !wellFormed(bearer) {
 		return Identity{}, ErrUnauthorized
 	}
-	digest := crawlers.Digest(bearer)
+	digest := crawlercred.Digest(bearer)
 
 	a.mu.Lock()
 	if e, ok := a.cache[digest]; ok {
@@ -351,7 +351,7 @@ func (a *Authenticator) run(digest [32]byte, c *call) {
 		// for that crawler. It is never cached and never reaches the response.
 		id = Identity{CrawlerID: rec.ID, Name: rec.Name}
 		err = ErrUnauthorized
-	case errors.Is(lerr, crawlers.ErrNotFound):
+	case errors.Is(lerr, crawlercred.ErrNotFound):
 		err = ErrUnauthorized
 	default:
 		err = ErrUnavailable{}

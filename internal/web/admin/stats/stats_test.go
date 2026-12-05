@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
@@ -669,7 +669,7 @@ func pendingUntilMigrated(t *testing.T, setup func(e *env)) {
 
 func TestCrawlersListIncludesNeverConnectedAndDisabledCrawlers(t *testing.T) {
 	e := newEnv(t, flags{stats: true, ingest: true})
-	store := crawlers.New(e.pool)
+	store := crawlercred.New(e.pool)
 	var ids []string
 	for _, n := range []string{"alpha", "Bravo", "charlie"} {
 		c, err := store.Add(bg, n)
@@ -754,7 +754,7 @@ SELECT gen_random_uuid(), 'c' || lpad(g::text, 6, '0'), decode(md5(g::text) || m
 
 func TestCrawlersWorkWithoutTheStatsSchema(t *testing.T) {
 	e := newEnv(t, flags{ingest: true})
-	if _, err := crawlers.New(e.pool).Add(bg, "alpha"); err != nil {
+	if _, err := crawlercred.New(e.pool).Add(bg, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	page, _, err := e.svc.Crawlers(bg, admin, Cursor{})
@@ -826,7 +826,7 @@ func TestIngestProbeClassifiesMissingIncompatibleAndUnprivileged(t *testing.T) {
 	if st, _ := svc.IngestStatus(bg, admin); st.State != IngestOK {
 		t.Fatalf("with the documented grants: %+v", st)
 	}
-	if _, err := crawlers.New(e3.pool).Add(bg, "alpha"); err != nil {
+	if _, err := crawlercred.New(e3.pool).Add(bg, "alpha"); err != nil {
 		t.Fatal(err)
 	}
 	page, _, err := svc.Crawlers(bg, admin, Cursor{})

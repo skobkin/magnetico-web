@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/schemamig"
@@ -49,7 +49,7 @@ func registerCrawler(t *testing.T, dsn, name string) string {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	c, err := crawlers.New(pool).Add(context.Background(), name)
+	c, err := crawlercred.New(pool).Add(context.Background(), name)
 	if err != nil {
 		t.Fatal(err)
 	}

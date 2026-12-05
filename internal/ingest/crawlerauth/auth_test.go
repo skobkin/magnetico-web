@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 )
 
 type fakeClock struct {
@@ -38,7 +38,7 @@ func tok(i int) string { return fmt.Sprintf("mgc_%043d", i) }
 
 type fakeLookup struct {
 	mu        sync.Mutex
-	recs      map[[32]byte]crawlers.Record
+	recs      map[[32]byte]crawlercred.Record
 	err       error
 	calls     atomic.Int64
 	active    atomic.Int64
@@ -47,16 +47,16 @@ type fakeLookup struct {
 	hook func(ctx context.Context) error
 }
 
-func newLookup() *fakeLookup { return &fakeLookup{recs: map[[32]byte]crawlers.Record{}} }
+func newLookup() *fakeLookup { return &fakeLookup{recs: map[[32]byte]crawlercred.Record{}} }
 
-func (l *fakeLookup) set(token string, r crawlers.Record) {
+func (l *fakeLookup) set(token string, r crawlercred.Record) {
 	l.mu.Lock()
-	l.recs[crawlers.Digest(token)] = r
+	l.recs[crawlercred.Digest(token)] = r
 	l.mu.Unlock()
 }
 func (l *fakeLookup) del(token string) {
 	l.mu.Lock()
-	delete(l.recs, crawlers.Digest(token))
+	delete(l.recs, crawlercred.Digest(token))
 	l.mu.Unlock()
 }
 func (l *fakeLookup) fail(err error) {
@@ -65,7 +65,7 @@ func (l *fakeLookup) fail(err error) {
 	l.mu.Unlock()
 }
 
-func (l *fakeLookup) LookupDigest(ctx context.Context, d [32]byte) (crawlers.Record, error) {
+func (l *fakeLookup) LookupDigest(ctx context.Context, d [32]byte) (crawlercred.Record, error) {
 	l.calls.Add(1)
 	n := l.active.Add(1)
 	defer l.active.Add(-1)
@@ -77,22 +77,24 @@ func (l *fakeLookup) LookupDigest(ctx context.Context, d [32]byte) (crawlers.Rec
 	}
 	if l.hook != nil {
 		if err := l.hook(ctx); err != nil {
-			return crawlers.Record{}, err
+			return crawlercred.Record{}, err
 		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.err != nil {
-		return crawlers.Record{}, l.err
+		return crawlercred.Record{}, l.err
 	}
 	r, ok := l.recs[d]
 	if !ok {
-		return crawlers.Record{}, crawlers.ErrNotFound
+		return crawlercred.Record{}, crawlercred.ErrNotFound
 	}
 	return r, nil
 }
 
-func rec(id, name string) crawlers.Record { return crawlers.Record{ID: id, Name: name, Enabled: true} }
+func rec(id, name string) crawlercred.Record {
+	return crawlercred.Record{ID: id, Name: name, Enabled: true}
+}
 
 func newAuth(l Lookup, c Clock) *Authenticator {
 	return New(l, Options{Clock: c, Logger: log.New(&bytes.Buffer{}, "", 0)})
@@ -100,7 +102,7 @@ func newAuth(l Lookup, c Clock) *Authenticator {
 
 func TestMissingMalformedUnknownAndDisabledAreUnauthorizedAndMalformedNeverHitTheDatabase(t *testing.T) {
 	l := newLookup()
-	l.set(tok(1), crawlers.Record{ID: "u1", Name: "off", Enabled: false})
+	l.set(tok(1), crawlercred.Record{ID: "u1", Name: "off", Enabled: false})
 	a := newAuth(l, newClock())
 	for name, bearer := range map[string]string{
 		"missing": "", "wrong prefix": "xyz_" + strings.Repeat("a", 43), "too short": "mgc_abc",
@@ -209,7 +211,7 @@ func TestRevokedDisabledAndRotatedCredentialsWorkAtMostUntilTTL(t *testing.T) {
 		name   string
 		revoke func(l *fakeLookup)
 	}{
-		{"disabled", func(l *fakeLookup) { l.set(tok(1), crawlers.Record{ID: "id-1", Name: "a", Enabled: false}) }},
+		{"disabled", func(l *fakeLookup) { l.set(tok(1), crawlercred.Record{ID: "id-1", Name: "a", Enabled: false}) }},
 		{"deleted", func(l *fakeLookup) { l.del(tok(1)) }},
 		{"rotated", func(l *fakeLookup) { l.del(tok(1)); l.set(tok(2), rec("id-1", "a")) }},
 	} {
@@ -242,7 +244,7 @@ func TestRevokedDisabledAndRotatedCredentialsWorkAtMostUntilTTL(t *testing.T) {
 
 func TestOnlyEnabledCrawlersAreCached(t *testing.T) {
 	l := newLookup()
-	l.set(tok(1), crawlers.Record{ID: "id-1", Name: "a", Enabled: false})
+	l.set(tok(1), crawlercred.Record{ID: "id-1", Name: "a", Enabled: false})
 	a := newAuth(l, newClock())
 	for i := 0; i < 3; i++ {
 		_, _ = a.Authenticate(context.Background(), tok(1))
@@ -653,7 +655,7 @@ func TestConcurrentAuthentication(t *testing.T) {
 
 func TestDisabledCrawlerIdentityIsReturnedWithTheRefusalAndNeverCached(t *testing.T) {
 	l := newLookup()
-	l.set(tok(1), crawlers.Record{ID: "id-off", Name: "off", Enabled: false})
+	l.set(tok(1), crawlercred.Record{ID: "id-off", Name: "off", Enabled: false})
 	a := newAuth(l, newClock())
 	id, err := a.Authenticate(context.Background(), tok(1))
 	if !errors.Is(err, ErrUnauthorized) || id.CrawlerID != "id-off" {

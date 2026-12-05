@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skobkin/magnetico-web/internal/buildinfo"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/cache"
 	"github.com/skobkin/magnetico-web/internal/ingest/crawlerauth"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
 	"github.com/skobkin/magnetico-web/internal/ingest/existence"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	queuemig "github.com/skobkin/magnetico-web/internal/ingest/pgqueue/migrations"
@@ -276,7 +276,7 @@ func Run(ctx context.Context, o Options) error {
 	if rec != nil {
 		authOpt.Observer = rec
 	}
-	auth := crawlerauth.New(crawlers.New(authPool), authOpt)
+	auth := crawlerauth.New(crawlercred.New(authPool), authOpt)
 
 	if st, err := q.Stats(ctx); err == nil {
 		lg.Printf("ingest queue: %d pending (%d bytes), %d quarantined (%d bytes)",

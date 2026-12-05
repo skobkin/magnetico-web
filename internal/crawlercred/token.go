@@ -1,9 +1,10 @@
-// Package crawlers is the registry of ingest crawlers (docs/specs/
+// Package crawlercred is the registry of ingest crawlers (docs/specs/
 // crawler-ingest-delivery-v1.md §5): server-generated stable identifiers and
 // one revocable credential per crawler, stored as a SHA-256 digest in
 // magnetico_ingest.crawlers. The credential is the only source of a crawler's
-// identity.
-package crawlers
+// identity. It is outside internal/ingest because the web service's
+// administrator section manages the registry too (#94).
+package crawlercred
 
 import (
 	"crypto/rand"

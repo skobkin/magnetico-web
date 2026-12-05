@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/crawlercli"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/opflags"
 )
@@ -21,7 +21,7 @@ import (
 // sentinels carry fixed messages; a missing privilege and an invalid schema
 // are named; everything else goes through the database-error reduction.
 func crawlerErrorDetail(err error) string {
-	for _, known := range []error{crawlers.ErrNameTaken, crawlers.ErrNotFound, crawlers.ErrInvalidName, pgqueue.ErrSchemaMissing} {
+	for _, known := range []error{crawlercred.ErrNameTaken, crawlercred.ErrNotFound, crawlercred.ErrInvalidName, pgqueue.ErrSchemaMissing} {
 		if errors.Is(err, known) {
 			return err.Error()
 		}
@@ -64,7 +64,7 @@ func runIngestCrawler(o *opflags.IngestOptions) {
 		log.Fatalln(appendSchemaStateDetails(fmt.Sprintf("The crawler command cannot run: database %s. %s",
 			redactDatabaseURL(dsn), crawlerErrorDetail(err)), err))
 	}
-	env := &crawlercli.Env{Store: crawlers.New(pool), Out: os.Stdout}
+	env := &crawlercli.Env{Store: crawlercred.New(pool), Out: os.Stdout}
 	if err := dispatchIngestCrawler(ctx, env, o); err != nil {
 		pool.Close()
 		log.Fatalln("The crawler command failed: " + crawlerErrorDetail(err))

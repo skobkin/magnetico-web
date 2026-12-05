@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 )
 
 // TestOverviewCountsRegisteredEnabledAndRecentlyActiveCrawlers (Task 09A): the
@@ -15,7 +15,7 @@ import (
 // crawler and one that never connected are never active.
 func TestOverviewCountsRegisteredEnabledAndRecentlyActiveCrawlers(t *testing.T) {
 	e := newEnv(t, flags{stats: true, ingest: true})
-	store := crawlers.New(e.pool)
+	store := crawlercred.New(e.pool)
 	ids := map[string]string{}
 	for _, n := range []string{"alpha", "bravo", "charlie", "delta"} {
 		c, err := store.Add(bg, n)
@@ -58,7 +58,7 @@ func TestCrawlerCountsAreUnavailableWithoutTheIngestSchemaAndActivityWithoutStat
 		t.Fatalf("counts shown without an ingest schema: %+v", o.Crawlers)
 	}
 	e2 := newEnv(t, flags{ingest: true}) // registry readable, no statistics schema
-	if _, err := crawlers.New(e2.pool).Add(bg, "solo"); err != nil {
+	if _, err := crawlercred.New(e2.pool).Add(bg, "solo"); err != nil {
 		t.Fatal(err)
 	}
 	o2, _, err := e2.svc.Overview(bg, admin)
@@ -193,7 +193,7 @@ func TestAFutureLastSeenIsNotRecentActivity(t *testing.T) {
 
 func TestActiveCountIgnoresALastSeenFarInTheFuture(t *testing.T) {
 	e := newEnv(t, flags{stats: true, ingest: true})
-	store := crawlers.New(e.pool)
+	store := crawlercred.New(e.pool)
 	c, err := store.Add(bg, "skewed")
 	if err != nil {
 		t.Fatal(err)

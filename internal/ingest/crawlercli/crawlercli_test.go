@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/ingest/pgqueue"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/persistence"
@@ -32,7 +32,7 @@ func newEnv(t *testing.T) (*Env, *bytes.Buffer, *pgxpool.Pool) {
 	}
 	t.Cleanup(pool.Close)
 	var out bytes.Buffer
-	return &Env{Store: crawlers.New(pool), Out: &out}, &out, pool
+	return &Env{Store: crawlercred.New(pool), Out: &out}, &out, pool
 }
 
 func field(out, name string) string {
@@ -51,7 +51,7 @@ func TestCrawlerAddPrintsTokenOnceAndListNeverDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	token, id := field(out.String(), "token"), field(out.String(), "id")
-	if !strings.HasPrefix(token, crawlers.TokenPrefix) || id == "" {
+	if !strings.HasPrefix(token, crawlercred.TokenPrefix) || id == "" {
 		t.Fatalf("add output lacks the id/token:\n%s", out)
 	}
 	if strings.Count(out.String(), token) != 1 {
@@ -61,7 +61,7 @@ func TestCrawlerAddPrintsTokenOnceAndListNeverDoes(t *testing.T) {
 	if err := List(ctx, e); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), token) || strings.Contains(out.String(), crawlers.TokenPrefix) {
+	if strings.Contains(out.String(), token) || strings.Contains(out.String(), crawlercred.TokenPrefix) {
 		t.Fatalf("list leaks a token:\n%s", out)
 	}
 	if !strings.Contains(out.String(), "alpha") || !strings.Contains(out.String(), id) {
@@ -110,18 +110,18 @@ func TestDisableOneCrawlerLeavesOthersUntouched(t *testing.T) {
 	if !strings.Contains(out.String(), "60 seconds") {
 		t.Fatalf("the propagation delay is not stated:\n%s", out)
 	}
-	ra, err := e.Store.LookupDigest(ctx, crawlers.Digest(tokA))
+	ra, err := e.Store.LookupDigest(ctx, crawlercred.Digest(tokA))
 	if err != nil || ra.Enabled {
 		t.Fatalf("a: %+v %v", ra, err)
 	}
-	rb, err := e.Store.LookupDigest(ctx, crawlers.Digest(tokB))
+	rb, err := e.Store.LookupDigest(ctx, crawlercred.Digest(tokB))
 	if err != nil || !rb.Enabled {
 		t.Fatalf("b: %+v %v", rb, err)
 	}
 	if err := SetEnabled(ctx, e, "a", true); err != nil {
 		t.Fatal(err)
 	}
-	if ra, _ = e.Store.LookupDigest(ctx, crawlers.Digest(tokA)); !ra.Enabled {
+	if ra, _ = e.Store.LookupDigest(ctx, crawlercred.Digest(tokA)); !ra.Enabled {
 		t.Fatal("enable did not take effect")
 	}
 }

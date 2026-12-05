@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 	"github.com/skobkin/magnetico-web/internal/pgtest"
 	"github.com/skobkin/magnetico-web/internal/telemetry"
@@ -40,7 +40,7 @@ func TestTelemetryFreshnessPrecedence(t *testing.T) {
 // telEnv: statistics and ingest schemas, one registered crawler.
 func telEnv(t *testing.T) (*env, string) {
 	e := newEnv(t, flags{stats: true, ingest: true})
-	c, err := crawlers.New(e.pool).Add(bg, "tele")
+	c, err := crawlercred.New(e.pool).Add(bg, "tele")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestCrawlerDetail(t *testing.T) {
 
 func TestCrawlerListCarriesTelemetryAndVersion(t *testing.T) {
 	e, id := telEnv(t)
-	if _, err := crawlers.New(e.pool).Add(bg, "silent"); err != nil {
+	if _, err := crawlercred.New(e.pool).Add(bg, "silent"); err != nil {
 		t.Fatal(err)
 	}
 	e.telLatest(id, 10*time.Minute, false)

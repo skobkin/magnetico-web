@@ -11,7 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 )
 
 // propagationNote is printed by every command that changes what a running
@@ -20,7 +20,7 @@ const propagationNote = "Running ingest instances apply this within 60 seconds (
 
 // Env is what the commands need.
 type Env struct {
-	Store *crawlers.Store
+	Store *crawlercred.Store
 	Out   io.Writer
 }
 
@@ -35,7 +35,7 @@ func opt(t *time.Time) string {
 	return ts(*t)
 }
 
-func (e *Env) printCreated(verb string, c crawlers.Created) {
+func (e *Env) printCreated(verb string, c crawlercred.Created) {
 	e.printf("%s crawler %s\n", verb, c.Name)
 	e.printf("id: %s\n", c.ID)
 	e.printf("token: %s\n", c.Token)

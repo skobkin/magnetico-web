@@ -1,4 +1,4 @@
-package crawlers
+package crawlercred
 
 import (
 	"errors"

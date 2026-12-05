@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/skobkin/magnetico-web/internal/ingest/crawlers"
+	"github.com/skobkin/magnetico-web/internal/crawlercred"
 	"github.com/skobkin/magnetico-web/internal/opstats"
 )
 
@@ -490,7 +490,7 @@ func TestBlockedWriterDoesNotMisattributeEvents(t *testing.T) {
 
 func TestCrawlerActivitySurvivesRotationAndDisable(t *testing.T) {
 	e := newWEnv(t, nil)
-	store := crawlers.New(e.pool)
+	store := crawlercred.New(e.pool)
 	c, err := store.Add(bg, "alpha")
 	if err != nil {
 		t.Fatal(err)
